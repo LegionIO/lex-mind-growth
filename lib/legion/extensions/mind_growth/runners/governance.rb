@@ -11,6 +11,7 @@ module Legion
           extend self
 
           VOTE_VALUES = %i[approve reject].freeze
+          @votes_mutex = Mutex.new
 
           def submit_proposal(proposal_id:, **)
             proposal = Runners::Proposer.get_proposal_object(proposal_id)
@@ -29,7 +30,7 @@ module Legion
             vote_sym = vote.to_sym
             return { success: false, error: :invalid_vote } unless VOTE_VALUES.include?(vote_sym)
 
-            snapshot = votes_mutex.synchronize do
+            snapshot = @votes_mutex.synchronize do
               votes_store[proposal_id] ||= []
               votes_store[proposal_id] << { vote: vote_sym, agent_id: agent_id.to_s, rationale: rationale,
                                             cast_at: Time.now.utc }
@@ -58,9 +59,23 @@ module Legion
 
             case tally[:verdict]
             when :approved
-              log.info "[governance] build triggered for #{proposal_id}"
-              build_result = Runners::Builder.build_extension(proposal_id: proposal_id, base_path: base_path)
-              { action: :build_triggered, build: build_result, tally: tally }
+              proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
+              return { action: :not_found, tally: tally } unless proposal
+
+              if %i[proposed evaluating rejected].include?(proposal.status)
+                proposal.transition!(:approved)
+                Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+              end
+              result = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(
+                proposal_ids: [proposal_id], base_path: base_path, force: true
+              )
+              if result[:builds].empty?
+                log.info "[governance] build held for #{proposal_id}: #{result[:error] || result[:held]}"
+                { action: :build_held, result: result, tally: tally }
+              else
+                log.info "[governance] build triggered for #{proposal_id}"
+                { action: :build_triggered, build: result[:builds].first, tally: tally }
+              end
             when :rejected
               log.info "[governance] proposal rejected: #{proposal_id}"
               proposal = Runners::Proposer.get_proposal_object(proposal_id)
@@ -78,7 +93,7 @@ module Legion
           end
 
           def tally_votes(proposal_id:, **)
-            ballots = votes_mutex.synchronize { (votes_store[proposal_id] || []).dup }
+            ballots = @votes_mutex.synchronize { (votes_store[proposal_id] || []).dup }
 
             approve_count = ballots.count { |b| b[:vote] == :approve }
             reject_count  = ballots.count { |b| b[:vote] == :reject }
@@ -96,7 +111,7 @@ module Legion
               reject_count: reject_count, total: total, verdict: verdict }
           end
 
-          def approve_proposal(proposal_id:, _reason: nil, **)
+          def approve_proposal(proposal_id:, **)
             proposal = Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
@@ -119,7 +134,7 @@ module Legion
           end
 
           def governance_stats(**)
-            all_votes = votes_mutex.synchronize { votes_store.dup }
+            all_votes = @votes_mutex.synchronize { votes_store.dup }
 
             total_votes = all_votes.values.sum(&:size)
             proposals_with_votes = all_votes.size
@@ -154,12 +169,10 @@ module Legion
             @votes_store ||= begin
               persistence = Helpers::ProposalPersistence.new
               cached      = persistence.load_votes
-              cached.empty? ? {} : cached.transform_keys(&:to_s)
+              cached.transform_keys(&:to_s).transform_values do |ballots|
+                ballots.map { |ballot| ballot.merge(vote: ballot[:vote].to_sym) }
+              end
             end
-          end
-
-          def votes_mutex
-            @votes_mutex ||= Mutex.new
           end
         end
       end

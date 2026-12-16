@@ -24,15 +24,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       expect(result[:error]).to eq(:not_found)
     end
 
-    it 'returns success when proposal exists' do
+    it 'fails rather than claiming a build registered without the registry' do
       result = builder.build_extension(proposal_id: proposal_id)
-      expect(result[:success]).to be true
+      expect(result[:success]).to be false
     end
 
     it 'returns pipeline hash' do
       result = builder.build_extension(proposal_id: proposal_id)
       expect(result[:pipeline]).to be_a(Hash)
-      expect(result[:pipeline][:stage]).to eq(:complete)
+      expect(result[:pipeline][:stage]).to eq(:failed)
     end
 
     it 'returns proposal hash' do
@@ -40,16 +40,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       expect(result[:proposal]).to be_a(Hash)
     end
 
-    it 'transitions proposal to :passing on success' do
+    it 'transitions the proposal to :build_failed when registration is unavailable' do
       builder.build_extension(proposal_id: proposal_id)
       list = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals
       p = list[:proposals].find { |pr| pr[:id] == proposal_id }
-      expect(p[:status]).to eq(:passing)
+      expect(p[:status]).to eq(:build_failed)
     end
 
     it 'accepts optional base_path parameter' do
       result = builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
-      expect(result[:success]).to be true
+      expect(result[:proposal][:status]).to eq(:build_failed)
     end
 
     it 'ignores unknown keyword arguments' do
@@ -76,16 +76,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
   end
 
-  describe 'stage stubs (no dependencies loaded)' do
-    it 'progresses through all pipeline stages without error' do
+  describe 'missing registration dependency' do
+    it 'does not report a complete pipeline without registering the extension' do
       result = builder.build_extension(proposal_id: proposal_id)
       pipeline = result[:pipeline]
-      expect(pipeline[:errors]).to be_empty
-      expect(pipeline[:stage]).to eq(:complete)
+      expect(pipeline[:errors]).not_to be_empty
+      expect(pipeline[:stage]).to eq(:failed)
     end
   end
 
   describe 'wired stages' do
+    before do
+      stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
+      allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
+        .and_return({ success: true, name: 'lex-buildable', category: 'cognition' })
+    end
+
     describe 'scaffold_stage with codegen' do
       before do
         stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
@@ -198,20 +204,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
     describe 'register_stage with metacognition registry' do
       before do
-        stub_const('Legion::Extensions::Metacognition::Runners::Registry', Module.new)
-        allow(Legion::Extensions::Metacognition::Runners::Registry).to receive(:register_extension)
+        stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
+        allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
           .and_return({ success: true, name: 'lex-buildable', category: 'cognition' })
       end
 
       it 'registers the extension' do
         builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
-        expect(Legion::Extensions::Metacognition::Runners::Registry).to have_received(:register_extension)
+        expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to have_received(:register_extension)
           .with(hash_including(name: 'lex-buildable', category: 'cognition'))
       end
 
       it 'passes module_name and description' do
         builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
-        expect(Legion::Extensions::Metacognition::Runners::Registry).to have_received(:register_extension)
+        expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to have_received(:register_extension)
           .with(hash_including(module_name: anything, description: 'a buildable proposal'))
       end
     end
@@ -322,7 +328,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
       before do
         from_gap_mod = Module.new do
-          def self.implement_stub(file_path:, context: nil) # rubocop:disable Lint/UnusedMethodArgument
+          def self.implement_stub(file_path:, **)
             { success: true, code: "# frozen_string_literal: true\n\nmodule Impl; end\n", file_path: file_path }
           end
         end
@@ -385,7 +391,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
       before do
         from_gap_mod = Module.new do
-          def self.implement_stub(file_path:, context: nil) # rubocop:disable Lint/UnusedMethodArgument
+          def self.implement_stub(file_path:, **)
             { success: true, code: "# frozen_string_literal: true\n\nmodule Reviewed; end\n", file_path: file_path }
           end
         end
@@ -473,7 +479,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
-        stub_const('Legion::Extensions::Metacognition::Runners::Registry', Module.new)
+        stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
 
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: '/tmp/lex-buildable', files_created: 12 })
@@ -487,7 +493,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
           .and_return({ valid: true, missing: [], present: %w[Gemfile] })
         allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
           .and_return({ valid: true, issues: [] })
-        allow(Legion::Extensions::Metacognition::Runners::Registry).to receive(:register_extension)
+        allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
           .and_return({ success: true, name: 'lex-buildable' })
       end
 

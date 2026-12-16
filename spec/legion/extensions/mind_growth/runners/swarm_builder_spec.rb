@@ -226,6 +226,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
         expect(result[:charter_type]).to eq(:parallel_build)
       end
 
+      it 'leaves proposals unbuilt when unattended builds are not enabled' do
+        proposer = Legion::Extensions::MindGrowth::Runners::Proposer
+        proposer.instance_variable_set(:@proposal_store, nil)
+        proposal = proposer.propose_concept(name: 'lex-swarm-gated', category: :communication, enrich: false)
+        id = proposal[:proposal][:id]
+        proposer.evaluate_proposal(proposal_id: id)
+        stub_charter_status('gated', 'mind-growth-parallel_build')
+        allow(Legion::Settings).to receive(:dig).and_call_original
+        allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(false)
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
+          .and_return(success: true, entry: { value: [id] })
+
+        result = swarm_builder.execute_swarm_build(charter_id: 'gated', agent_id: 'builder')
+
+        expect(result[:results]).to contain_exactly(success: false, proposal_id: id, error: :autonomous_build_disabled)
+        expect(proposer.get_proposal_object(id).status).to eq(:approved)
+      end
+
       it 'dispatches to adversarial_review for that charter type' do
         stub_charter_status('c3', 'mind-growth-adversarial_review')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)

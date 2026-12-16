@@ -1,22 +1,32 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 
 RSpec.describe 'Self-Improvement Pipeline Integration' do
   let(:orchestrator) { Legion::Extensions::MindGrowth::Runners::Orchestrator }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
   let(:governance) { Legion::Extensions::MindGrowth::Runners::Governance }
 
+  around do |example|
+    Dir.mktmpdir('mind-growth-integration') do |directory|
+      @build_root = File.realpath(directory)
+      example.run
+    end
+  end
+
   before do
     proposer.instance_variable_set(:@proposal_store, nil)
     governance.instance_variable_set(:@votes_store, nil)
-    governance.instance_variable_set(:@votes_mutex, nil)
+    allow(Legion::Settings).to receive(:dig).and_call_original
+    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
+    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(@build_root)
   end
 
-  describe 'auto-approve path (force: true bypasses governance)' do
+  describe 'autonomous cycle risk gate' do
     it 'runs analyze → propose → evaluate → build' do
       result = orchestrator.run_growth_cycle(
-        existing_extensions: [],
+        existing_extensions: [:attention],
         max_proposals:       1,
         force:               true
       )
@@ -31,19 +41,21 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
       expect(step_names).to include(:build)
     end
 
-    it 'build step attempts at least one build when force: true' do
+    it 'does not bypass governance when force is true' do
       result = orchestrator.run_growth_cycle(
-        existing_extensions: [],
+        existing_extensions: [:attention],
         max_proposals:       1,
         force:               true
       )
       build_step = result[:trace][:steps].find { |s| s[:step] == :build }
-      expect(build_step[:attempted]).to be > 0
+      expect(build_step).to include(attempted: 0, held: 1)
+      expect(build_step[:decisions].first[:reason]).to eq(:governance)
+      expect(Dir.children(@build_root)).to be_empty
     end
 
     it 'holds proposals for governance review when force is false (default scores 0.7)' do
       result = orchestrator.run_growth_cycle(
-        existing_extensions: [],
+        existing_extensions: [:attention],
         max_proposals:       1,
         force:               false
       )

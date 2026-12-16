@@ -151,9 +151,14 @@ module Legion
             proposal_ids = proposals_entry[:success] ? Array(proposals_entry.dig(:entry, :value)) : []
             return [] if proposal_ids.empty?
 
-            results = proposal_ids.map do |proposal_id|
-              Runners::Builder.build_extension(proposal_id: proposal_id)
-            end
+            batch = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(proposal_ids: proposal_ids)
+            results = if batch[:success]
+                        batch[:builds] + batch[:held].map do |held|
+                          { success: false, proposal_id: held[:proposal_id], error: held[:reason] }
+                        end
+                      else
+                        proposal_ids.map { |id| { success: false, proposal_id: id, error: batch[:error] } }
+                      end
 
             Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
               charter_id: charter_id,

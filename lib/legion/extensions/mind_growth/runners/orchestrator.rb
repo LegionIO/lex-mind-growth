@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'pathname'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -17,6 +19,7 @@ module Legion
             gaps = Runners::Analyzer.recommend_priorities(existing_extensions: existing_extensions)
             trace[:steps] << { step: :analyze, result: gaps }
             return failure(trace, 'gap analysis failed') unless gaps[:success]
+            return failure(trace, 'extension inventory is empty') if gaps[:total_extensions].zero?
             return failure(trace, 'no priorities identified') if gaps[:priorities].empty?
 
             # Step 2: Propose concepts for the top priorities
@@ -27,7 +30,7 @@ module Legion
             # Step 3: Evaluate each proposal
             classify_and_trace_evaluations(evaluate_proposals(proposals), trace)
 
-            # Step 4: Build — auto-approved build immediately; regular approved only when forced
+            # Force bypasses score thresholds, never autonomous build policy.
             result = execute_build_step(trace, base_path, force)
             return result if result
 
@@ -37,6 +40,7 @@ module Legion
             log_cycle_summary(trace)
             { success: true, trace: trace }
           rescue StandardError => e
+            log.error "[mind_growth:orchestrator] growth cycle failed: #{e.message}"
             { success: false, error: e.message, trace: trace }
           end
 
@@ -76,7 +80,17 @@ module Legion
               model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
           end
 
-          def post_build_pipeline(proposal_id:, base_path: nil, **) # rubocop:disable Lint/UnusedMethodArgument
+          def build_autonomous_proposals(proposal_ids:, base_path: nil, force: false, **)
+            configuration = autonomous_build_path(base_path)
+            return configuration.merge(builds: [], held: []) unless configuration[:success]
+
+            held = []
+            buildable = select_buildable(proposal_ids, force, held)
+            builds = build_proposals(buildable, configuration[:path])
+            { success: true, builds: builds, held: held, base_path: configuration[:path] }
+          end
+
+          def post_build_pipeline(proposal_id:, **)
             proposal = Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, skipped: true, reason: 'proposal not found' } unless proposal
             return { success: false, skipped: true, reason: "not in :passing state (is #{proposal.status})" } unless proposal.status == :passing
@@ -202,35 +216,17 @@ module Legion
           end
 
           def execute_build_step(trace, base_path, force)
-            eval_step = trace[:steps].find { |s| s[:step] == :evaluate }
-            held_count = eval_step[:approved]
+            result = build_autonomous_proposals(
+              proposal_ids: proposal_ids_from_trace(trace), base_path: base_path, force: force
+            )
+            builds = result[:builds]
+            trace[:steps] << { step: :build, attempted: builds.size,
+                               succeeded: builds.count { |build| build[:success] },
+                               failed: builds.count { |build| !build[:success] },
+                               held: result[:held].size, decisions: result[:held] }
+            return failure(trace, result[:error]) unless result[:success]
 
-            # Collect buildable proposals from the store
-            all_evaluated = proposal_ids_from_trace(trace)
-            buildable = select_buildable(all_evaluated, force)
-
-            if buildable.empty? && held_count.positive?
-              trace[:steps] << { step: :build, attempted: 0, succeeded: 0, failed: 0,
-                                 held: held_count,
-                                 message: 'approved proposals held for governance review' }
-              nil
-            elsif buildable.empty?
-              failure(trace, 'no proposals approved')
-            else
-              builds = build_proposals(buildable, base_path)
-              trace[:steps] << { step: :build, attempted: builds.size,
-                                 succeeded: builds.count { |b| b[:success] },
-                                 failed:    builds.count { |b| !b[:success] },
-                                 held:      force ? 0 : held_count }
-              builds.each do |build|
-                next unless build[:success]
-
-                proposal_id = build[:proposal]&.dig(:id) || build[:proposal_id]
-                post_result = post_build_pipeline(proposal_id: proposal_id, base_path: base_path)
-                trace[:steps] << { step: :post_build, proposal_id: proposal_id, result: post_result }
-              end
-              nil
-            end
+            nil
           end
 
           def proposal_ids_from_trace(trace)
@@ -238,13 +234,65 @@ module Legion
             propose_step[:proposals]
           end
 
-          def select_buildable(proposal_ids, force)
+          def select_buildable(proposal_ids, force, held)
             proposal_ids.filter_map do |id|
-              proposal = Runners::Proposer.get_proposal_object(id)
-              next unless proposal&.status == :approved
+              proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(id)
+              unless proposal&.status == :approved
+                held << { proposal_id: id, reason: :not_approved }
+                next
+              end
 
-              { proposal: proposal.to_h } if force || proposal.auto_approvable?
+              risk = Legion::Extensions::MindGrowth::Runners::RiskAssessor.assess_risk(proposal_id: id)
+              reason = autonomous_hold_reason(id, risk)
+              reason ||= :score_threshold unless force || proposal.auto_approvable?
+              if reason
+                held << { proposal_id: id, reason: reason, risk: risk }
+                next
+              end
+
+              { proposal: proposal.to_h }
             end
+          end
+
+          def autonomous_hold_reason(proposal_id, risk)
+            return :risk_assessment_failed unless risk[:success]
+
+            case risk[:recommendation]
+            when :auto_approve, :governance
+              tally = Legion::Extensions::MindGrowth::Runners::Governance.tally_votes(proposal_id: proposal_id)
+              return :governance_failed unless tally[:success]
+              return :governance_rejected if tally[:verdict] == :rejected
+              return :governance if risk[:recommendation] == :governance && tally[:verdict] != :approved
+
+              nil
+            when :human_required, :blocked
+              risk[:recommendation]
+            else
+              :risk_assessment_failed
+            end
+          end
+
+          def autonomous_build_path(base_path)
+            return { success: false, error: :autonomous_build_disabled } unless Legion::Settings.dig(:mind_growth, :autonomous_build) == true
+
+            configured = Legion::Settings.dig(:mind_growth, :base_path)
+            return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
+
+            configured_path = Pathname.new(configured).realpath
+            target = base_path ? Pathname.new(base_path).realpath : configured_path
+            working_directory = Pathname.pwd.realpath
+            working_tree = working_directory.ascend.find { |directory| directory.join('.git').exist? } || working_directory
+            unless configured_path.directory? && target.directory? && target.ascend.include?(configured_path)
+              return { success: false, error: :invalid_base_path }
+            end
+            if configured_path.ascend.include?(working_tree) || target.ascend.include?(working_tree)
+              return { success: false, error: :base_path_in_working_tree }
+            end
+
+            { success: true, path: target.to_s }
+          rescue StandardError => e
+            log.warn "[mind_growth:orchestrator] invalid autonomous build path: #{e.message}"
+            { success: false, error: :invalid_base_path }
           end
 
           def evaluate_proposals(proposals)
@@ -256,7 +304,7 @@ module Legion
 
           def build_proposals(proposals, base_path)
             proposals.map do |a|
-              Runners::Builder.build_extension(
+              Legion::Extensions::MindGrowth::Runners::Builder.build_extension(
                 proposal_id: a[:proposal][:id],
                 base_path:   base_path
               )

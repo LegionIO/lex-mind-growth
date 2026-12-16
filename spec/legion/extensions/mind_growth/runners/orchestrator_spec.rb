@@ -1,11 +1,65 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   subject(:orchestrator) { described_class }
 
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
+  let(:governance) { Legion::Extensions::MindGrowth::Runners::Governance }
+  let(:low_risk_inventory) do
+    %i[attention global_workspace working_memory consciousness prediction free_energy
+       predictive_coding belief_revision active_inference error_monitoring intuition dual_process
+       inhibition executive_function cognitive_control emotion somatic_marker interoception
+       appraisal embodied_simulation episodic_buffer cognitive_load]
+  end
+
+  around do |example|
+    Dir.mktmpdir('mind-growth-build') do |directory|
+      @build_root = File.realpath(directory)
+      example.run
+    end
+  end
+
+  before do
+    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil)
+    stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', [:attention])
+    governance.instance_variable_set(:@votes_store, {})
+    allow(Legion::Settings).to receive(:dig).and_call_original
+    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
+    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(@build_root)
+    stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
+    allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension) do |base_path:, **|
+      File.write(File.join(base_path, 'generated.rb'), '# generated scaffold')
+      { success: false, error: 'fixture stops after writing the scaffold' }
+    end
+  end
+
+  def approved_proposal(category:, score: 0.95)
+    result = proposer.propose_concept(name: "lex-#{category}-test", category: category, enrich: false)
+    id = result[:proposal][:id]
+    scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |dimension| [dimension, score] }
+    proposer.evaluate_proposal(proposal_id: id, scores: scores)
+    proposer.get_proposal_object(id)
+  end
 
   describe '.run_growth_cycle' do
+    it 'refuses an unavailable inventory without creating proposals, even when forced' do
+      hide_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS')
+
+      result = orchestrator.run_growth_cycle(force: true)
+
+      expect(result).to include(success: false, error: 'extension inventory is empty')
+      expect(Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals[:proposals]).to be_empty
+    end
+
+    it 'refuses an explicitly empty inventory without creating proposals' do
+      result = orchestrator.run_growth_cycle(existing_extensions: [], force: true)
+
+      expect(result).to include(success: false, error: 'extension inventory is empty')
+      expect(Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals[:proposals]).to be_empty
+    end
+
     it 'returns success: true with a trace' do
       result = orchestrator.run_growth_cycle
       expect(result[:success]).to be true
@@ -42,10 +96,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       expect(eval_step[:evaluated]).to be > 0
     end
 
-    it 'builds approved proposals when forced' do
-      result = orchestrator.run_growth_cycle(force: true)
+    it 'builds low-risk approved proposals when forced' do
+      result = orchestrator.run_growth_cycle(existing_extensions: low_risk_inventory, force: true)
       build_step = result[:trace][:steps].find { |s| s[:step] == :build }
-      expect(build_step[:attempted]).to be > 0
+      expect(build_step[:attempted]).to eq(1)
+      expect(File.read(File.join(@build_root, 'generated.rb'))).to eq('# generated scaffold')
     end
 
     it 'respects max_proposals parameter' do
@@ -60,20 +115,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       expect(result[:success]).to be true
     end
 
-    it 'accepts base_path parameter' do
-      result = orchestrator.run_growth_cycle(max_proposals: 1, base_path: '/tmp')
+    it 'accepts an explicit path inside the configured build root' do
+      result = orchestrator.run_growth_cycle(max_proposals: 1, base_path: @build_root)
       expect(result[:success]).to be true
     end
 
-    it 'ignores unknown keyword arguments' do
-      expect { orchestrator.run_growth_cycle(max_proposals: 1, unknown: :val) }.not_to raise_error
-    end
-
-    it 'builds succeed in stub mode (no codegen/exec loaded)' do
-      result = orchestrator.run_growth_cycle(max_proposals: 1, force: true)
+    it 'reports scaffold failures instead of successful builds' do
+      result = orchestrator.run_growth_cycle(existing_extensions: low_risk_inventory, force: true)
       build_step = result[:trace][:steps].find { |s| s[:step] == :build }
-      expect(build_step[:attempted]).to be > 0
-      expect(build_step[:succeeded]).to eq(build_step[:attempted])
+      expect(build_step).to include(attempted: 1, succeeded: 0, failed: 1)
     end
 
     it 'assigns categories to proposals based on requirement mapping' do
@@ -109,10 +159,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
         expect(build_step[:attempted]).to eq(0)
       end
 
-      it 'reports held proposals in the build step message' do
+      it 'reports the risk decision that holds the proposal' do
         result = orchestrator.run_growth_cycle(max_proposals: 1)
         build_step = result[:trace][:steps].find { |s| s[:step] == :build }
-        expect(build_step[:message]).to include('governance review')
+        expect(build_step[:decisions].first).to include(reason: :governance, risk: include(recommendation: :governance))
       end
 
       it 'still succeeds when proposals are held' do
@@ -130,29 +180,171 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
         expect(eval_step[:held_for_review]).to be > 0
       end
 
-      it 'builds all approved proposals when force: true' do
+      it 'does not let force bypass a governance decision' do
         result = orchestrator.run_growth_cycle(max_proposals: 1, force: true)
         build_step = result[:trace][:steps].find { |s| s[:step] == :build }
-        expect(build_step[:attempted]).to be > 0
-        expect(build_step[:held]).to eq(0)
-      end
-
-      it 'auto-builds proposals with scores above auto-approve threshold' do
-        # Run a cycle to create proposals, then manually set high scores
-        proposer = Legion::Extensions::MindGrowth::Runners::Proposer
-        proposal_result = proposer.propose_concept(
-          name: 'lex-auto-test', category: :cognition,
-          description: 'Test auto-approve', enrich: false
-        )
-        high_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.95] }
-        eval_result = proposer.evaluate_proposal(proposal_id: proposal_result[:proposal][:id], scores: high_scores)
-        expect(eval_result[:auto_approved]).to be true
-
-        # Now run a fresh cycle — the manually created proposal won't be part of it,
-        # but we verify the auto_approvable? mechanism works
-        expect(eval_result[:approved]).to be true
+        expect(build_step).to include(attempted: 0, held: 1)
+        expect(Dir.children(@build_root)).to be_empty
       end
     end
+  end
+
+  describe '.build_autonomous_proposals' do
+    [nil, false, 'true'].each do |setting|
+      it "requires boolean opt-in, not #{setting.inspect}, even when forced" do
+        proposal = approved_proposal(category: :communication)
+        allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(setting)
+
+        result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+        expect(result).to include(success: false, error: :autonomous_build_disabled, builds: [])
+        expect(proposal.status).to eq(:approved)
+        expect(Dir.children(@build_root)).to be_empty
+      end
+    end
+
+    it 'does not substitute a request path for missing configuration' do
+      proposal = approved_proposal(category: :communication)
+      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(nil)
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], base_path: @build_root, force: true)
+
+      expect(result).to include(success: false, error: :base_path_required)
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to be_empty
+    end
+
+    it 'rejects paths inside the daemon repository, including symlinks' do
+      proposal = approved_proposal(category: :communication)
+      link = File.join(@build_root, 'daemon')
+      File.symlink(Dir.pwd, link)
+      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(link)
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result).to include(success: false, error: :base_path_in_working_tree)
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to eq(['daemon'])
+    end
+
+    it 'rejects a sibling of the daemon directory inside the same working tree' do
+      proposal = approved_proposal(category: :communication)
+      allow(Pathname).to receive(:pwd).and_return(Pathname.new(File.join(Dir.pwd, 'lib')))
+      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(File.join(Dir.pwd, 'spec'))
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result).to include(success: false, error: :base_path_in_working_tree)
+      expect(proposal.status).to eq(:approved)
+    end
+
+    it 'rejects symlinks escaping the configured build root' do
+      proposal = approved_proposal(category: :communication)
+      Dir.mktmpdir('mind-growth-other') do |other|
+        link = File.join(@build_root, 'outside')
+        File.symlink(other, link)
+        result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], base_path: link, force: true)
+
+        expect(result).to include(success: false, error: :invalid_base_path)
+        expect(Dir.children(other)).to be_empty
+      end
+      expect(proposal.status).to eq(:approved)
+    end
+
+    it 'holds low scores unless forced, then writes only in the configured root' do
+      proposal = approved_proposal(category: :communication, score: 0.7)
+      held = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id])
+      expect(held[:held]).to contain_exactly(include(proposal_id: proposal.id, reason: :score_threshold))
+      expect(Dir.children(@build_root)).to be_empty
+
+      built = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+      expect(built[:builds].first[:proposal][:status]).to eq(:build_failed)
+      expect(File.read(File.join(@build_root, 'generated.rb'))).to eq('# generated scaffold')
+    end
+
+    it 'requires governance quorum for medium risk even at high scores and with force' do
+      proposal = approved_proposal(category: :cognition)
+      held = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+      expect(held[:held]).to contain_exactly(include(reason: :governance))
+      expect(Dir.children(@build_root)).to be_empty
+
+      3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
+      built = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id])
+      expect(built[:builds].first[:proposal][:status]).to eq(:build_failed)
+      expect(File.exist?(File.join(@build_root, 'generated.rb'))).to be true
+    end
+
+    it 'honors rejected governance votes even for low-risk proposals' do
+      proposal = approved_proposal(category: :communication)
+      3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :reject, agent_id: "agent-#{index}") }
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result[:held]).to contain_exactly(include(reason: :governance_rejected))
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to be_empty
+    end
+
+    it 'leaves high-risk proposals for explicit human action regardless of quorum and force' do
+      proposal = approved_proposal(category: :safety)
+      3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result[:held]).to contain_exactly(include(reason: :human_required))
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to be_empty
+    end
+
+    it 'blocks critical risk without letting force override the risk owner' do
+      proposal = approved_proposal(category: :communication)
+      allow(Legion::Extensions::MindGrowth::Runners::RiskAssessor).to receive(:assess_risk)
+        .with(proposal_id: proposal.id).and_return(success: true, risk_tier: :critical, recommendation: :blocked)
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result[:held]).to contain_exactly(include(reason: :blocked))
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to be_empty
+    end
+
+    it 'fails closed when risk cannot be assessed' do
+      proposal = approved_proposal(category: :communication)
+      allow(Legion::Extensions::MindGrowth::Runners::RiskAssessor).to receive(:assess_risk)
+        .with(proposal_id: proposal.id).and_return(success: false, error: :unavailable)
+
+      result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
+
+      expect(result[:held]).to contain_exactly(include(reason: :risk_assessment_failed))
+      expect(proposal.status).to eq(:approved)
+      expect(Dir.children(@build_root)).to be_empty
+    end
+  end
+
+  it 'leaves a successful unattended build unwired until explicit activation' do
+    activated = []
+    allow(Legion::Extensions::MindGrowth::Runners::Builder).to receive(:build_extension) do |proposal_id:, **|
+      proposal = proposer.get_proposal_object(proposal_id)
+      proposal.transition!(:passing)
+      proposer.persist_proposal(proposal)
+      { success: true, proposal: proposal.to_h }
+    end
+    allow(Legion::Extensions::MindGrowth::Runners::Wirer).to receive(:wire_extension) do |extension_name:, **|
+      activated << extension_name
+      { success: true }
+    end
+    allow(Legion::Extensions::MindGrowth::Runners::IntegrationTester).to receive(:test_extension_in_tick)
+      .and_return(success: true)
+
+    result = orchestrator.run_growth_cycle(existing_extensions: low_risk_inventory, force: true)
+    proposal_id = result[:trace][:steps].find { |step| step[:step] == :propose }[:proposals].first
+    expect(result[:success]).to be true
+    expect(proposer.get_proposal_object(proposal_id).status).to eq(:passing)
+    expect(activated).to be_empty
+
+    expect(orchestrator.post_build_pipeline(proposal_id: proposal_id)[:activated]).to be true
+    expect(proposer.get_proposal_object(proposal_id).status).to eq(:active)
+    expect(activated).to eq(['lex-broadcasting'])
   end
 
   describe '.growth_status' do

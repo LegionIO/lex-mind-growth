@@ -6,7 +6,7 @@ module Legion
   module Extensions
     module MindGrowth
       module Actor
-        class GrowthCycle < Legion::Extensions::Actors::Every # rubocop:disable Legion/Extension/EveryActorRequiresTime
+        class GrowthCycle < Legion::Extensions::Actors::Every
           def runner_class
             Legion::Extensions::MindGrowth::Runners::Orchestrator
           end
@@ -20,7 +20,7 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            codegen_loaded? || exec_loaded?
+            Legion::Settings.dig(:mind_growth, :autonomous_build) == true && (codegen_loaded? || exec_loaded?)
           end
 
           def run_now?

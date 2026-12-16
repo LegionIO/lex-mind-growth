@@ -37,6 +37,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
   end
 
   describe '#enabled?' do
+    before do
+      allow(Legion::Settings).to receive(:dig).and_call_original
+      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
+    end
+
+    [nil, false, 'true'].each do |setting|
+      it "stays disabled with loaded codegen and autonomous_build=#{setting.inspect}" do
+        stub_const('Legion::Extensions::Codegen', Module.new)
+        allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(setting)
+        expect(actor.enabled?).to be false
+      end
+    end
+
     it 'returns false when neither codegen nor exec is loaded' do
       hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
       hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)

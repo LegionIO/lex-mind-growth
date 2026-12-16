@@ -93,8 +93,8 @@ module Legion
           end
 
           def current_extensions
-            if defined?(Legion::Extensions::Metacognition::Helpers::Constants::SUBSYSTEMS)
-              Legion::Extensions::Metacognition::Helpers::Constants::SUBSYSTEMS
+            if defined?(Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS)
+              Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS
             else
               []
             end
