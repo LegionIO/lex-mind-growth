@@ -212,15 +212,15 @@ module Legion
           end
 
           # --- Register Stage ---
-          # Delegates to lex-metacognition registry when loaded; stubs otherwise
+          # Delegates registration to the consolidated metacognition registry.
           def register_stage(proposal)
             unless registry_available?
-              return { success: true, stage: :register,
-                       message: 'registration requires lex-metacognition registry',
+              return { success: false, stage: :register,
+                       error: 'registration requires lex-agentic-self metacognition registry',
                        proposal_id: proposal_id_for(proposal) }
             end
 
-            result = Legion::Extensions::Metacognition::Runners::Registry.register_extension(
+            result = Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry.register_extension(
               name:        proposal.name,
               module_name: proposal.module_name,
               category:    proposal.category.to_s,
@@ -368,7 +368,7 @@ module Legion
           end
 
           def registry_available?
-            defined?(Legion::Extensions::Metacognition::Runners::Registry)
+            defined?(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry)
           end
 
           def llm_available?

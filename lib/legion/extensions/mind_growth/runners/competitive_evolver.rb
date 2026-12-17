@@ -10,6 +10,7 @@ module Legion
           COMPETITION_STATUSES  = %i[pending active evaluating decided cancelled].freeze
           ACTIVE_STATUSES       = %i[pending active evaluating].freeze
           MIN_TRIAL_ITERATIONS = 10
+          @mutex = Mutex.new
 
           def create_competition(gap:, proposal_ids:, **)
             ids = Array(proposal_ids)
@@ -129,35 +130,31 @@ module Legion
             @competitions ||= {}
           end
 
-          def mutex
-            @mutex ||= Mutex.new
-          end
-
           def store_competition(competition)
-            mutex.synchronize { competitions[competition[:id]] = competition }
+            @mutex.synchronize { competitions[competition[:id]] = competition }
           end
 
           def get_competition(id)
-            mutex.synchronize { competitions[id]&.dup }
+            @mutex.synchronize { competitions[id]&.dup }
           end
 
           def all_competitions
-            mutex.synchronize { competitions.values.map(&:dup) }
+            @mutex.synchronize { competitions.values.map(&:dup) }
           end
 
           def transition_competition(id, new_status)
-            mutex.synchronize do
+            @mutex.synchronize do
               competitions[id][:status] = new_status
               competitions[id][:decided_at] = Time.now.utc if new_status == :decided
             end
           end
 
           def set_winner(id, winner_name)
-            mutex.synchronize { competitions[id][:winner] = winner_name }
+            @mutex.synchronize { competitions[id][:winner] = winner_name }
           end
 
           def record_trial(competition_id, name, trial)
-            mutex.synchronize { competitions[competition_id][:trials][name] = trial }
+            @mutex.synchronize { competitions[competition_id][:trials][name] = trial }
           end
         end
       end

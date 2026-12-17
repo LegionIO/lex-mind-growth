@@ -38,6 +38,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer do
       expect(result[:total_extensions]).to eq(0)
     end
 
+    it 'recognizes consolidated subsystems in model coverage' do
+      stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS',
+                 %i[attention global_workspace broadcasting working_memory consciousness])
+
+      result = analyzer.cognitive_profile
+
+      expect(result[:total_extensions]).to eq(5)
+      workspace = result[:model_coverage].find { |model| model[:model] == :global_workspace }
+      expect(workspace).to include(coverage: 1.0, missing: [])
+      expect(analyzer.recommend_priorities[:priorities]).not_to include(:attention, :working_memory)
+    end
+
     it 'ignores unknown keyword arguments' do
       expect { analyzer.cognitive_profile(unknown: :value) }.not_to raise_error
     end

@@ -32,6 +32,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       expect(result[:recommendations].size).to be <= 10
     end
 
+    it 'does not propose capabilities present in the consolidated inventory' do
+      stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS',
+                 %i[attention working_memory executive_function])
+
+      result = proposer.analyze_gaps
+
+      expect(result[:recommendations]).not_to include(:attention, :working_memory, :executive_function)
+      memory = result[:models].find { |model| model[:model] == :working_memory }
+      expect(memory[:coverage]).to eq(0.6)
+    end
+
     it 'ignores unknown keyword arguments' do
       expect { proposer.analyze_gaps(unknown_key: true) }.not_to raise_error
     end

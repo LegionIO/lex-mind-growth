@@ -95,6 +95,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Client do
     end
 
     it 'builds a proposal end-to-end' do
+      registry = Module.new
+      stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', registry)
+      allow(registry).to receive(:register_extension).and_return(success: true)
       propose_result = client.propose_concept(name: 'lex-build-e2e', category: :safety, description: 'build e2e')
       proposal_id    = propose_result[:proposal][:id]
       build_result   = client.build_extension(proposal_id: proposal_id)

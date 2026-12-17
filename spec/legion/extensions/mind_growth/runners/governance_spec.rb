@@ -8,7 +8,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
   before do
     proposer.instance_variable_set(:@proposal_store, nil)
     governance.instance_variable_set(:@votes_store, nil)
-    governance.instance_variable_set(:@votes_mutex, nil)
   end
 
   def create_proposal(name: 'lex-gov-test', category: :cognition, status: nil)
@@ -206,6 +205,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
       3.times { |i| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "a#{i}") }
       result = governance.tally_votes(proposal_id: proposal.id)
       expect(result[:verdict]).to eq(:approved)
+    end
+
+    it 'preserves approval quorum after votes are reloaded from JSON persistence' do
+      3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
+      serialized = Legion::JSON.dump(governance.instance_variable_get(:@votes_store))
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = instance_double(persistence_class, load_votes: Legion::JSON.load(serialized))
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      governance.instance_variable_set(:@votes_store, nil)
+
+      expect(governance.tally_votes(proposal_id: proposal.id)).to include(approve_count: 3, reject_count: 0, verdict: :approved)
     end
 
     it 'returns :rejected verdict when reject_count >= approve_count and total >= QUORUM' do

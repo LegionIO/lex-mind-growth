@@ -10,7 +10,7 @@ module Legion
 
           extend self
 
-          def analyze_fit(extension_name:, category:, runner_module: nil, runner_methods: [], **) # rubocop:disable Lint/UnusedMethodArgument
+          def analyze_fit(extension_name:, category:, runner_methods: [], **)
             allocation = Helpers::PhaseAllocator.allocate_phase(
               category:       category,
               runner_methods: runner_methods

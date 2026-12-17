@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.2.8
+**Version**: 0.3.3
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -10,9 +10,9 @@ All 25 phases of the mind growth roadmap are complete.
 
 Provides an autonomous growth loop for the cognitive architecture across multiple dimensions:
 
-1. **Analyze** — compare loaded extensions against reference model requirements to find gaps
+1. **Analyze** — compare the consolidated `lex-agentic-self` metacognition subsystem catalog against reference model requirements to find gaps. An empty or unavailable inventory stops growth before proposal creation.
 2. **Propose** — generate concept proposals for missing capabilities, scored on novelty, fit, cognitive value, implementability, and composability. Optional LLM enrichment and redundancy checking.
-3. **Build** — execute the staged build pipeline (scaffold, implement, test, validate, register). Stages delegate to real implementations (`lex-codegen`, `legion-llm`, `lex-exec`) and fall back to stubs when unavailable.
+3. **Build** — execute the staged build pipeline (scaffold, implement, test, validate, register). Registration requires the consolidated metacognition registry. Other optional stages retain stub behavior when their dependencies are unavailable; a stub result is not evidence that code was generated or tested.
 4. **Validate** — confirm proposal structure and fitness of live extensions
 5. **Govern** — vote-based governance with quorum, cooldown, and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
@@ -73,7 +73,7 @@ client.evaluate_proposal(
 
 # Build the approved extension
 # Stages delegate to lex-codegen (scaffold/validate), legion-llm (implement), lex-exec (test),
-# and lex-metacognition (register). Each stage falls back to a stub when its dependency is absent.
+# and lex-agentic-self's metacognition registry (register). The registry must be available.
 client.build_extension(proposal_id: proposal_id)
 # => { success: true, pipeline: { stage: :complete, errors: [] }, proposal: { status: :passing } }
 
@@ -88,6 +88,47 @@ client.validate_fitness(extensions: [
 ])
 # => { success: true, ranked: [...], prune_candidates: 1, improvement_candidates: 0 }
 ```
+
+## Autonomous Build Policy
+
+Unattended builds are disabled by default. To opt in, configure Legion settings:
+
+```json
+{
+  "mind_growth": {
+    "autonomous_build": true,
+    "base_path": "/srv/legion-generated"
+  }
+}
+```
+
+Create the build directory before enabling the setting. It must be outside the daemon's
+Git working tree (or its working directory when not in Git). Symlinks are resolved;
+per-request `base_path` overrides must stay within the configured directory.
+
+The hourly actor, governance-quorum callbacks, and parallel swarm builds share the same
+orchestration gate. They assess each approved proposal with `RiskAssessor` before building:
+
+| Risk | Unattended behavior |
+|------|---------------------|
+| Low | Eligible at the auto-approval score threshold |
+| Medium | Held until governance quorum approves |
+| High | Held for explicit human action; quorum cannot substitute |
+| Critical | Blocked |
+
+`force: true` bypasses only the score threshold, never opt-in, path, risk, or governance
+checks. A quorum callback can release a lower-scoring approved proposal but still
+applies the same safety checks. Build traces include each held proposal's reason.
+
+Successful unattended builds stop at `:passing`; they never wire themselves into GAIA.
+After reviewing the generated code and approving activation, explicitly invoke:
+
+```ruby
+Legion::Extensions::MindGrowth::Runners::Orchestrator.post_build_pipeline(proposal_id: proposal_id)
+```
+
+Explicit `client.build_extension` calls remain manual operations with their existing
+path contract. The autonomous opt-in is not required for those calls.
 
 ## Development
 

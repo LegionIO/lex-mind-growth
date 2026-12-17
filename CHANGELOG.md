@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.3] - 2026-12-16
+### Fixed
+- Gap analysis reads the consolidated `lex-agentic-self` metacognition subsystem catalog; growth cycles stop before proposing when the inventory is unavailable or empty.
+- Build registration uses the consolidated metacognition registry and reports failure when that registry is unavailable.
+- Unattended growth, governance callbacks, and swarm builds require `mind_growth.autonomous_build: true` and an existing configured build directory outside the daemon working tree, resolving symlinks before checking boundaries.
+- Autonomous selection honors risk recommendations and governance votes; `force` bypasses only score thresholds. High-risk proposals require manual action, critical-risk proposals are blocked, and successful builds remain unwired until explicit activation.
+- Governance votes retain their meaning after JSON persistence, and rejected quorum events update proposal state without building.
+- Initialize governance and competition locks eagerly to avoid racing on their first use.
+
 ## [0.3.2] - 2026-06-01
 ### Fixed
 - `BuildPipeline` retry mechanism — `Builder#run_stage` now retries failed stages up to `MAX_FIX_ATTEMPTS` (3) instead of recording the error once and giving up.
