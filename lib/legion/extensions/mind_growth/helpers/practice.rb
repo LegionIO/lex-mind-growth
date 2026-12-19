@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -7,29 +9,25 @@ module Legion
         # A bounded projection of one relationship's verified, task-specific history.
         # Nothing here retains evidence between calls or grants authority to act.
         module Practice
-          HISTORY_LIMIT = 256
-          WINDOW_SECONDS = 2_592_000 # 30 days
-          ATTEMPT_LIMIT = 12
-          CITATION_LIMIT = 4
-          MIN_FAILURES = 2
           LABEL = /\A[a-z][a-z0-9_.-]{0,63}\z/
           EVENT_ID = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
 
           class << self
             def recommend(task:, outcomes:, now:, consumed_ids: [], **)
+              policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.practice
               task = token(task, LABEL)
               now = timestamp(now)
-              unless task && now && outcomes.is_a?(Array) && consumed_ids.is_a?(Array) && consumed_ids.size <= HISTORY_LIMIT
+              unless task && now && outcomes.is_a?(Array) && consumed_ids.is_a?(Array) && consumed_ids.size <= policy[:history_limit]
                 return { success: false, candidate: nil, error: :invalid_input }
               end
 
               consumed = consumed_ids.to_h { |id| [token(id, EVENT_ID), true] }
               return { success: false, candidate: nil, error: :invalid_input } if consumed.key?(nil)
 
-              records = outcomes.last(HISTORY_LIMIT).filter_map { |row| observation(row, task) }
+              records = outcomes.last(policy[:history_limit]).filter_map { |row| observation(row, task) }
               return { success: false, candidate: nil, error: :mixed_scope } if records.map { |record| record[:scope] }.uniq.size > 1
 
-              best = best_candidate(records, now, consumed)
+              best = best_candidate(records, now, consumed, policy)
               return { success: true, candidate: nil, reason: :insufficient_evidence } unless best
 
               { success: true, candidate: best }
@@ -84,21 +82,21 @@ module Legion
               end
             end
 
-            def best_candidate(records, now, consumed)
-              current = distinct_trials(records).select { |record| record[:at].between?(now - WINDOW_SECONDS, now) }
+            def best_candidate(records, now, consumed, policy)
+              current = distinct_trials(records).select { |record| record[:at].between?(now - policy[:window_seconds], now) }
               options = current.group_by { |record| record.values_at(:method, :focus) }.values.filter_map do |trials|
-                candidate_for(trials, consumed)
+                candidate_for(trials, consumed, policy)
               end
               options.min_by { |candidate| [-candidate[:priority], -candidate[:latest_at], candidate[:target], candidate[:focus]] }
             end
 
-            def candidate_for(trials, consumed)
-              recent = trials.sort_by { |row| [row[:at], row[:id]] }.last(ATTEMPT_LIMIT)
+            def candidate_for(trials, consumed, policy)
+              recent = trials.sort_by { |row| [row[:at], row[:id]] }.last(policy[:attempt_limit])
               # The last verified recovery or cited event closes the earlier episode.
               # Equal timestamps cannot establish a new failure after that boundary.
               boundary = recent.reverse_each.find { |row| row[:success] || consumed.key?(row[:id]) }
               failures = boundary ? recent.select { |row| row[:at] > boundary[:at] } : recent
-              return if failures.length < MIN_FAILURES
+              return if failures.length < policy[:min_failures]
 
               last = failures.last
               successes = recent.count { |row| row[:success] }
@@ -107,7 +105,7 @@ module Legion
                 target:       last[:method],
                 focus:        last[:focus],
                 action:       'practice_method',
-                evidence_ids: failures.last(CITATION_LIMIT).map { |row| row[:id] },
+                evidence_ids: failures.last(policy[:citation_limit]).map { |row| row[:id] },
                 latest_at:    last[:at],
                 attempts:     recent.length,
                 failures:     recent.length - successes,

@@ -6,6 +6,14 @@
 - The optional integration tester and extension wirer require `legion-gaia` 0.12.0 or later for named extension and runner arguments. The development Gemfile applies this requirement only to a local GAIA checkout.
 - Local development resolves all agentic peers and their companion privacy and knowledge extensions.
 
+### Changed
+- Attribute model suggestions and proposal reviews to their service client and runner. Disable nested debate and read native response messages directly.
+- Configure practice windows, evidence limits and forecast thresholds under `extensions.mind_growth`. Each analyzer call validates the current settings and replays its own history without retaining state.
+- Require `legion-settings` 1.4.5 for default merging, `legion-logging` 1.5.0 for structured exceptions, and `legion-cache` 1.4.1 for synchronous cache helpers.
+
+### Fixed
+- Report cache, model and JSON failures once through `handle_exception` with operation context. Invalid response shapes use existing fallbacks. Programming errors propagate, including failures in composition suggestions.
+
 ## [0.3.4] - 2026-12-18
 ### Added
 - `recommend_practice` selects one method to improve from recent independent failures in a single GAIA task and relationship. It cites the supporting outcome IDs, respects successful recovery and consumed evidence, and leaves goals and execution to GAIA.

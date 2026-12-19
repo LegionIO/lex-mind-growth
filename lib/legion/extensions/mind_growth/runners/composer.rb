@@ -62,11 +62,7 @@ module Legion
           end
 
           def suggest_compositions(extensions:, **)
-            exts = Array(extensions)
-
-            return suggest_with_llm(exts) if defined?(Legion::LLM) && Legion::LLM.respond_to?(:started?) && Legion::LLM.started?
-
-            suggestions = heuristic_suggestions(exts)
+            suggestions = heuristic_suggestions(Array(extensions))
             { success: true, suggestions: suggestions, count: suggestions.size }
           end
 
@@ -103,14 +99,6 @@ module Legion
             end
 
             suggestions
-          end
-
-          def suggest_with_llm(extensions)
-            suggestions = heuristic_suggestions(extensions)
-            { success: true, suggestions: suggestions, count: suggestions.size }
-          rescue StandardError => e
-            log.warn("[mind_growth] suggest_with_llm rescued: #{e.class}: #{e.message}")
-            { success: true, suggestions: [], count: 0 }
           end
         end
       end

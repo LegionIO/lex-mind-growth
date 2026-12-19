@@ -125,11 +125,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
     end
 
     it 'returns a suggestions array' do
-      begin
-        evolver.propose_improve(extension: low_ext)
-      rescue StandardError
-        nil
-      end
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
     end
@@ -163,7 +158,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       expect(result[:suggestions]).not_to be_empty
     end
 
-    if defined?(Legion::LLM)
+    context 'with a model provider' do
+      before do
+        stub_const('Legion::LLM', Module.new do
+          def self.started? = true
+          def self.chat(**) = nil
+        end)
+      end
+
+      it 'attributes the service request and reads a native response without another model call' do
+        client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
+        response = double('native response', message: { content: '["review the budget"]' })
+        expect(Legion::LLM).to receive(:chat).once.with(
+          message: a_kind_of(String), debate: false, tools: [], tool_choice: { mode: :none },
+          caller: hash_including(class: described_class.name, client: client, user_agent: client,
+                                 requested_by: hash_including(type: :service, credential: :internal))
+        ).and_return(response)
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to eq(['review the budget'])
+      end
+
+      it 'reports a provider error once and falls back to heuristic suggestions' do
+        failure = IOError.new('disconnected')
+        allow(Legion::LLM).to receive(:chat).and_raise(failure)
+        expect(evolver).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :llm_suggestions, extension_name: 'lex-low')
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
+      it 'does not mistake a provider programming error for an unavailable model' do
+        allow(Legion::LLM).to receive(:chat).and_raise(NoMethodError, 'mistyped method')
+        expect { evolver.propose_improvement(extension: low_ext) }.to raise_error(NoMethodError, /mistyped method/)
+      end
+
+      it 'discards malformed suggestion data without inventing an exception' do
+        allow(Legion::LLM).to receive(:chat).and_return({ content: '[null, {}]' })
+        expect(evolver).not_to receive(:handle_exception)
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
       it 'returns LLM-enriched suggestions when LLM is available' do
         mock_llm_session = double('session')
         mock_response    = double('response', content: '["fix error handling", "add caching"]')
@@ -186,11 +217,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
     end
 
     it 'falls back to heuristic suggestions when LLM is unavailable' do
-      begin
-        allow(Legion).to receive(:const_defined?).with(:LLM).and_return(false)
-      rescue StandardError
-        nil
-      end
+      hide_const('Legion::LLM')
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
       expect(result[:suggestions]).not_to be_empty

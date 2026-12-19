@@ -130,4 +130,40 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.recommend_pr
     expect(picked[:priority]).to be_between(0.0, 1.0)
     expect(evaluate(outcomes: evidence, consumed_ids: picked[:evidence_ids])[:candidate]).to be_nil
   end
+
+  describe 'practice settings' do
+    let(:policy) { { history_limit: 4, attempt_limit: 3, min_failures: 3, citation_limit: 1, window_seconds: 30 } }
+
+    before do
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(mind_growth: { practice: policy })
+    end
+
+    it 'applies the time window, threshold, and attempt and citation limits together' do
+      rows = history + [trial(id: 'e3', age: 9)]
+      expect(evaluate(outcomes: rows)[:candidate]).to be_nil
+      rows << trial(id: 'e4', age: 8)
+      expect(evaluate(outcomes: rows)[:candidate]).to include(evidence_ids: ['e4'], attempts: 3)
+      rows << trial(id: 'e5', age: 7)
+      expect(evaluate(outcomes: rows)[:candidate]).to include(evidence_ids: ['e5'], attempts: 3)
+      expect(evaluate(outcomes: rows, consumed_ids: Array.new(5, 'e1'))).to include(success: false, error: :invalid_input)
+    end
+
+    it 'applies the configured history bound before ranking methods' do
+      rows = (1..3).map { |index| trial(id: "id-#{index}") }
+      expect(evaluate(outcomes: rows)[:candidate]).to include(attempts: 3)
+      expect(evaluate(outcomes: rows + [nil, nil])[:candidate]).to be_nil
+    end
+
+    it 'rejects noninteger, nonpositive and inconsistent settings' do
+      policy[:min_failures] = 4
+      expect { evaluate(outcomes: history) }.to raise_error(ArgumentError, /min_failures/)
+      policy.replace(window_seconds: '30')
+      expect { evaluate(outcomes: history) }.to raise_error(ArgumentError, /practice.window_seconds/)
+      policy.replace(citation_limit: 0)
+      expect { evaluate(outcomes: history) }.to raise_error(ArgumentError, /practice.citation_limit/)
+      policy.replace(history_limit: 4, attempt_limit: 5)
+      expect { evaluate(outcomes: history) }.to raise_error(ArgumentError, /history_limit/)
+    end
+  end
 end

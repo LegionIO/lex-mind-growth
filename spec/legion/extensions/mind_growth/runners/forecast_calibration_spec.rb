@@ -51,4 +51,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.calibrate_fo
     expect(result).to include(mode: :eligible, hits_needed: 0)
     expect(result.to_s).not_to include('answer-', 'anchor-')
   end
+
+  describe 'forecast settings' do
+    let(:policy) { { miss_limit: 1, recovery_hits: 3, max_grades: 4 } }
+
+    before do
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(mind_growth: { forecast_calibration: policy })
+    end
+
+    it 'replays a fresh history for each call, honoring the configured pause and recovery' do
+      grades = [trial(index: 1)] + (2..4).map { |n| trial(index: n, withheld: true, correct: true) }
+      expect(calibrate(grades: grades.first(1))).to include(mode: :shadow, miss_limit: 1, recovery_hits: 3, hits_needed: 3)
+      expect(calibrate(grades: grades.first(3))).to include(mode: :shadow, hits_needed: 1)
+      expect(calibrate(grades: grades)).to include(mode: :eligible, reason: :requalified, evaluated: 1, withheld: 3)
+      expect(calibrate(grades: [])).to include(mode: :eligible, reason: :monitoring, evaluated: 0, withheld: 0)
+      expect(calibrate(grades: grades + [trial(index: 5)])).to include(success: false, reason: :invalid_input)
+    end
+
+    it 're-reads partial overrides without changing the extension defaults' do
+      policy.replace(miss_limit: 3)
+      expect(calibrate(grades: misses)).to include(mode: :eligible, recovery_hits: 2)
+      policy.clear
+      expect(calibrate(grades: misses)).to include(mode: :shadow, recovery_hits: 2)
+      expect(policy).to be_empty
+    end
+
+    it 'rejects invalid or unreachable thresholds before considering any grades' do
+      policy[:miss_limit] = 0
+      expect { calibrate(grades: []) }.to raise_error(ArgumentError, /forecast_calibration.miss_limit/)
+      policy.replace(max_grades: 1)
+      expect { calibrate(grades: []) }.to raise_error(ArgumentError, /max_grades/)
+    end
+  end
 end

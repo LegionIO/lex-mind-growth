@@ -55,7 +55,7 @@ infrastructure outages and human sentiment. If present, `source` must be `verifi
 `agent_id`, `identity` or `generation` tags return an error. Passing a shared journal without
 scope tags cannot establish ownership.
 
-The analyzer uses the last 256 rows of a chronological history and the latest 12 independent
+By default the analyzer uses the last 256 rows of a chronological history and the latest 12 independent
 trials per method and focus over 30 days. A missing focus defaults to the method. A verified
 success or an ID in `consumed_ids` closes that episode. Two new failures are required to
 reopen it. The highest ratio of unresolved failures to attempts plus one wins, with ties
@@ -68,7 +68,7 @@ has `candidate: nil`. The recommendation carries no execution permission.
 
 `Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(focus:, grades:)` takes the chronological grades returned by
 `Legion::Extensions::Agentic::Inference.evaluate_forecasts` for one task in one private
-relationship. It never sees the conversation text. Two consecutive incorrect predictions
+relationship. It never sees the conversation text. By default two consecutive incorrect predictions
 for the same focus move it to `:shadow`. In that mode GAIA can predict privately but
 withholds the associated suggestion. Two consecutive correct withheld predictions restore
 eligibility. A miss during revalidation resets that streak.
@@ -77,6 +77,40 @@ The decision includes the focus, current mode, reason, and number of additional 
 predictions needed. Repeated IDs, unscored turns and predictions with no original anchor
 do not change the decision. The caller owns the bounded episode history and is responsible
 for excluding other tasks, people and projects. Retrying the same history is deterministic.
+
+## Analyzer settings
+
+Each call reads the current rules under `extensions.mind_growth`. You can override
+individual settings. The example shows the defaults.
+
+```json
+{
+  "extensions": {
+    "mind_growth": {
+      "practice": {
+        "history_limit": 256,
+        "window_seconds": 2592000,
+        "attempt_limit": 12,
+        "citation_limit": 4,
+        "min_failures": 2
+      },
+      "forecast_calibration": {
+        "miss_limit": 2,
+        "recovery_hits": 2,
+        "max_grades": 256
+      }
+    }
+  }
+}
+```
+
+Use positive integers. Practice requires `min_failures <= attempt_limit <= history_limit`.
+Both forecast thresholds must fit within `max_grades`. An invalid policy raises
+`ArgumentError` before the analyzer processes evidence. Practice keeps only the most
+recent `history_limit` outcomes and rejects longer lists of consumed IDs. Forecast
+calibration rejects oversized histories with `reason: :invalid_input` and `mode: :shadow`.
+Each call reconstructs the decision from its supplied history. No counters carry over
+to the next person, task, or call.
 
 ## Usage
 

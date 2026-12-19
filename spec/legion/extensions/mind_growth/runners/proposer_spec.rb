@@ -171,13 +171,28 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
 
       it 'handles LLM errors gracefully' do
-        allow(mock_chat).to receive(:ask).and_raise(StandardError, 'timeout')
+        failure = Timeout::Error.new('timeout')
+        allow(mock_chat).to receive(:ask).and_raise(failure)
+        expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :enrich_proposal, proposal_name: 'lex-fallback')
         result = proposer.propose_concept(name: 'lex-fallback', category: :cognition, description: 'test')
         expect(result[:success]).to be true
         expect(result[:proposal][:helpers]).to eq([])
       end
 
+      it 'propagates programming errors from the model API' do
+        allow(mock_chat).to receive(:ask).and_raise(ArgumentError, 'unexpected keyword')
+        expect { proposer.propose_concept(name: 'lex-typo') }.to raise_error(ArgumentError, 'unexpected keyword')
+      end
+
+      it 'discards invalid helper rows without reporting a fabricated exception' do
+        allow(mock_response).to receive(:content).and_return('{"helpers":[null]}')
+        expect(proposer).not_to receive(:handle_exception)
+        expect(proposer.propose_concept(name: 'lex-invalid')[:proposal][:helpers]).to eq([])
+      end
+
       it 'handles malformed JSON gracefully' do
+        expect(proposer).to receive(:handle_exception).once.with(an_instance_of(Legion::JSON::ParseError), level: :warn, operation: :enrich_proposal,
+                                                                  proposal_name: 'lex-malformed')
         allow(mock_response).to receive(:content).and_return('not json at all')
         result = proposer.propose_concept(name: 'lex-malformed', category: :cognition, description: 'test')
         expect(result[:success]).to be true
@@ -291,7 +306,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
         it 'falls back to non-redundant when LLM raises an error' do
           proposer.propose_concept(name: 'lex-safe', category: :cognition, description: 'safe', enrich: false)
-          allow(mock_chat).to receive(:ask).and_raise(StandardError, 'timeout')
+          failure = Timeout::Error.new('timeout')
+          allow(mock_chat).to receive(:ask).and_raise(failure)
+          expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :check_redundancy_with_llm,
+proposal_name: 'lex-new')
 
           result = proposer.propose_concept(name: 'lex-new', category: :memory, description: 'new', enrich: false)
           expect(result[:success]).to be true
@@ -467,7 +485,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
 
       it 'falls back to defaults when LLM raises an error' do
-        allow(mock_chat).to receive(:ask).and_raise(StandardError, 'timeout')
+        failure = Timeout::Error.new('timeout')
+        allow(mock_chat).to receive(:ask).and_raise(failure)
+        expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :score_with_llm, proposal_id: proposal_id)
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:success]).to be true
         expect(result[:proposal][:scores][:novelty]).to eq(0.7)

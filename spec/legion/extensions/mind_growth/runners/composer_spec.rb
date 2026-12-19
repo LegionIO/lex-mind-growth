@@ -146,6 +146,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Composer do
   # ─── suggest_compositions ─────────────────────────────────────────────────
 
   describe '.suggest_compositions' do
+    it 'propagates heuristic failures even with an active model provider' do
+      stub_const('Legion::LLM', Module.new { def self.started? = true })
+      allow(composer).to receive(:heuristic_suggestions).and_raise(NoMethodError, 'invalid heuristic')
+      expect { composer.suggest_compositions(extensions: []) }.to raise_error(NoMethodError, /invalid heuristic/)
+    end
+
     let(:perception_ext) { { name: 'lex-sense', category: :perception } }
     let(:cognition_ext)  { { name: 'lex-think', category: :cognition } }
     let(:memory_ext)     { { name: 'lex-recall', category: :memory } }

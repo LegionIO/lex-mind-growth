@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/model_response'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -7,6 +9,8 @@ module Legion
         module Evolver
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
+
+          include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
           extend self
 
@@ -32,9 +36,7 @@ module Legion
             weaknesses = identify_weaknesses(extension)
             suggestions = generate_suggestions(weaknesses)
 
-            if defined?(Legion::LLM) && Legion::LLM.respond_to?(:started?) && Legion::LLM.started?
-              suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions
-            end
+            suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
 
             { success: true, extension_name: name, fitness: fitness,
               weaknesses: weaknesses, suggestions: suggestions }
@@ -127,36 +129,16 @@ module Legion
           end
 
           def llm_suggestions(name, fitness, weaknesses)
-            # rubocop:disable Legion/HelperMigration/DirectLlm
-            response = Legion::LLM.chat(
-              message: improvement_prompt(name, fitness, weaknesses),
-              caller:  {
-                extension: 'lex-mind-growth',
-                operation: 'evolver',
-                phase:     'suggest'
-              }
+            suggestions = model_json(
+              prompt: improvement_prompt(name, fitness, weaknesses),
+              caller: { extension: 'lex-mind-growth', operation: 'evolver', phase: 'suggest',
+                        class: Legion::Extensions::MindGrowth::Runners::Evolver.name },
+              operation: :llm_suggestions, extension_name: name
             )
-            # rubocop:enable Legion/HelperMigration/DirectLlm
-            parse_llm_suggestions(llm_content(response, improvement_prompt(name, fitness, weaknesses)))
-          rescue StandardError => e
-            log.warn("[mind_growth] llm_suggestions rescued: #{e.class}: #{e.message}")
-            nil
-          end
+            return unless suggestions.is_a?(Array) && suggestions.all?(String)
 
-          def llm_content(response, prompt)
-            return response.strip if response.is_a?(String)
-            return response.content if response.respond_to?(:content)
-
-            if response.respond_to?(:ask)
-              asked = response.ask(prompt)
-              return llm_content(asked, prompt)
-            end
-
-            return nil unless response.is_a?(Hash)
-
-            response[:content] || response['content'] ||
-              response.dig(:message, :content) || response.dig('message', 'content') ||
-              response[:response] || response['response']
+            usable = suggestions.reject { |text| text.strip.empty? }
+            usable unless usable.empty?
           end
 
           def improvement_prompt(name, fitness, weaknesses)
@@ -168,18 +150,6 @@ module Legion
               Example: ["suggestion one", "suggestion two"]
               Return ONLY the JSON array, no markdown fencing.
             PROMPT
-          end
-
-          def parse_llm_suggestions(content)
-            return nil unless content
-
-            cleaned = content.gsub(/```(?:json)?\s*\n?/, '').strip
-            data = ::JSON.parse(cleaned)
-            return nil unless data.is_a?(Array)
-
-            data.map(&:to_s).reject(&:empty?)
-          rescue ::JSON::ParserError, NoMethodError => _e
-            nil
           end
 
           def status_store

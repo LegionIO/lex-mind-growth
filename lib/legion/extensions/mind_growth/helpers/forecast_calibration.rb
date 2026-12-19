@@ -1,90 +1,92 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         # Replay only grades computed from prospective, independently observed
         # human questions. Each call covers one task, one relationship and one focus.
-        class ForecastCalibration
-          MISS_LIMIT = 2
-          RECOVERY_HITS = 2
-          MAX_GRADES = 256
+        module ForecastCalibration
           LABEL = /\A[a-z][a-z0-9_]{0,63}\z/
           REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
 
-          def initialize(focus:, **)
-            @focus = focus.to_s.dup if focus.is_a?(String) || focus.is_a?(Symbol)
-            @mode = :eligible
-            @reason = :monitoring
-            @misses = 0
-            @recovery = 0
-            @live = 0
-            @withheld = 0
-          end
+          class << self
+            def assess(focus:, grades:, **)
+              policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.forecast_calibration
+              focus = focus.to_s.dup if focus.is_a?(Symbol) || focus.is_a?(String)
+              unless focus.is_a?(String) && focus.ascii_only? && LABEL.match?(focus) && grades.is_a?(Array) && grades.size <= policy[:max_grades]
+                return { success: false, mode: :shadow, reason: :invalid_input }
+              end
 
-          def assess(grades:, **)
-            unless @focus&.ascii_only? && LABEL.match?(@focus) && grades.is_a?(Array) && grades.size <= MAX_GRADES
-              return { success: false, mode: :shadow, reason: :invalid_input }
+              state = { mode: :eligible, reason: :monitoring, misses: 0, recovery: 0, evaluated: 0, withheld: 0 }
+              replay(focus: focus, grades: grades, state: state, policy: policy)
+              { success: true, focus: focus, mode: state[:mode], reason: state[:reason], evaluated: state[:evaluated], withheld: state[:withheld],
+                miss_limit: policy[:miss_limit], recovery_hits: policy[:recovery_hits],
+                hits_needed: state[:mode] == :shadow ? policy[:recovery_hits] - state[:recovery] : 0 }
             end
 
-            seen = {}
-            grades.each do |grade|
-              next unless relevant?(grade)
+            private
 
-              ids = grade.values_at(:id, :forecast_id)
-              next if ids.any? { |id| seen.key?(id) }
+            def replay(focus:, grades:, state:, policy:)
+              seen = {}
+              grades.each do |grade|
+                next unless relevant?(grade: grade, focus: focus)
 
-              ids.each { |id| seen[id] = true }
-              grade[:predicted] ? score_prediction(grade[:hit]) : score_withheld(grade[:candidate_hit])
+                ids = grade.values_at(:id, :forecast_id)
+                next if ids.any? { |id| seen.key?(id) }
+
+                ids.each { |id| seen[id] = true }
+                if grade[:predicted]
+                  score_prediction(state: state, hit: grade[:hit], limit: policy[:miss_limit])
+                else
+                  score_withheld(state: state, hit: grade[:candidate_hit], required: policy[:recovery_hits])
+                end
+              end
             end
 
-            { success: true, focus: @focus, mode: @mode, reason: @reason, evaluated: @live, withheld: @withheld,
-              miss_limit: MISS_LIMIT, recovery_hits: RECOVERY_HITS, hits_needed: @mode == :shadow ? RECOVERY_HITS - @recovery : 0 }
-          end
+            def relevant?(grade:, focus:)
+              return false unless grade.is_a?(Hash) && grade[:candidate] == focus
+              return false unless grade[:id] != grade[:forecast_id] && grade.values_at(:id, :forecast_id).all? do |id|
+                id.is_a?(String) && id.ascii_only? && REFERENCE.match?(id)
+              end
+              return false unless [true, false].include?(grade[:candidate_hit])
 
-          private
+              return grade[:hit].nil? if grade[:predicted].nil?
 
-          def relevant?(grade)
-            return false unless grade.is_a?(Hash) && grade[:candidate] == @focus
-            return false unless grade[:id] != grade[:forecast_id] && grade.values_at(:id, :forecast_id).all? do |id|
-              id.is_a?(String) && id.ascii_only? && REFERENCE.match?(id)
+              grade[:predicted] == focus && grade[:hit] == grade[:candidate_hit]
             end
-            return false unless [true, false].include?(grade[:candidate_hit])
 
-            return grade[:hit].nil? if grade[:predicted].nil?
+            def score_prediction(state:, hit:, limit:)
+              state[:evaluated] += 1
+              # A previously opened thread may finish late. It cannot count as
+              # a prospective test of a pause that had not happened yet.
+              return if state[:mode] == :shadow
 
-            grade[:predicted] == @focus && grade[:hit] == grade[:candidate_hit]
-          end
+              state[:misses] = hit ? 0 : state[:misses] + 1
+              return if state[:misses] < limit
 
-          def score_prediction(hit)
-            @live += 1
-            # A previously opened thread may finish late. It cannot count as
-            # a prospective test of a pause that had not happened yet.
-            return if @mode == :shadow
-
-            @misses = hit ? 0 : @misses + 1
-            return if @misses < MISS_LIMIT
-
-            @mode = :shadow
-            @reason = :repeated_misses
-          end
-
-          def score_withheld(hit)
-            # Compaction can remove the misses that originally started the pause.
-            if @live.zero? && @withheld.zero?
-              @mode = :shadow
-              @reason = :revalidating
+              state[:mode] = :shadow
+              state[:reason] = :repeated_misses
             end
-            @withheld += 1
-            return unless @mode == :shadow
 
-            @recovery = hit ? @recovery + 1 : 0
-            return if @recovery < RECOVERY_HITS
+            def score_withheld(state:, hit:, required:)
+              # Compaction can remove the misses that originally started the pause.
+              if state[:evaluated].zero? && state[:withheld].zero?
+                state[:mode] = :shadow
+                state[:reason] = :revalidating
+              end
+              state[:withheld] += 1
+              return unless state[:mode] == :shadow
 
-            @mode = :eligible
-            @reason = :requalified
-            @misses = @recovery = 0
+              state[:recovery] = hit ? state[:recovery] + 1 : 0
+              return if state[:recovery] < required
+
+              state[:mode] = :eligible
+              state[:reason] = :requalified
+              state[:misses] = state[:recovery] = 0
+            end
           end
         end
       end
