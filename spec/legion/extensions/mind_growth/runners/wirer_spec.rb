@@ -123,6 +123,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
       end
 
       it 'succeeds when runner exists and method is defined' do
+        expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).with(ext_sym: :Test, runner_sym: :Cognition)
         result = wirer.wire_extension(
           extension_name: 'lex-test',
           ext_module:     :Test,

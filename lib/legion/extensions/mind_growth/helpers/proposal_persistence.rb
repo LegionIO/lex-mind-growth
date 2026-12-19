@@ -138,7 +138,8 @@ module Legion
             return raw if raw.is_a?(Hash) || raw.is_a?(Array)
 
             Legion::JSON.load(raw) # rubocop:disable Legion/HelperMigration/DirectJson
-          rescue StandardError => _e
+          rescue StandardError => e
+            log.warn("[mind_growth] deserialize rescued: #{e.class}: #{e.message}")
             nil
           end
 

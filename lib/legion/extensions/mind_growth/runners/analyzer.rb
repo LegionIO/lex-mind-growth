@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/forecast_calibration'
+require 'legion/extensions/mind_growth/helpers/practice'
 
 module Legion
   module Extensions
@@ -9,6 +11,18 @@ module Legion
         module Analyzer
           extend self
           extend Legion::Logging::Helper
+
+          # GAIA owns the scoped event journal and goal lifecycle. Replaying observations
+          # here must never submit a proposal, build an extension or claim a goal.
+          def recommend_practice(task:, outcomes:, now:, consumed_ids: [], **)
+            Legion::Extensions::MindGrowth::Helpers::Practice.recommend(
+              task: task, outcomes: outcomes, now: now, consumed_ids: consumed_ids
+            )
+          end
+
+          def calibrate_forecast(focus:, grades:, **)
+            Legion::Extensions::MindGrowth::Helpers::ForecastCalibration.new(focus: focus).assess(grades: grades)
+          end
 
           def cognitive_profile(existing_extensions: nil, **)
             extensions = existing_extensions || current_extensions

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.3
+**Version**: 0.3.5
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -21,10 +21,67 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
 10. **CLI** — `legion mind-growth` with 10 subcommands (v0.2.1 via LegionIO)
 
+## Optional GAIA integration
+
+Use `legion-gaia` 0.12.0 or later when testing or wiring runners into GAIA's tick cycle.
+The integration calls `Legion::Gaia::PhaseWiring.resolve_runner_class` with `ext_sym:`
+and `runner_sym:`. Bundler uses a sibling GAIA checkout for local integration tests
+when available. Standalone analysis and forecast calibration work without GAIA.
+
+## Personal practice goals
+
+GAIA can ask which method merits a focused practice session. Load just the analyzer to
+avoid registering the extension's governance listener. This read-only call never submits
+a proposal, starts a build, calls an LLM or writes to a store.
+
+```ruby
+require 'legion/extensions/mind_growth/runners/analyzer'
+
+outcomes = [
+  { id: 'trial-1', task: 'review', focus: 'rollback', method: 'replay', success: false, at: 100 },
+  { id: 'trial-2', task: 'review', focus: 'rollback', method: 'replay', success: false, at: 110 }
+]
+result = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
+  task: 'review', outcomes: outcomes, now: 120
+)
+result[:candidate].slice(:target, :action, :focus, :evidence_ids)
+# => { target: 'replay', action: 'practice_method', focus: 'rollback', evidence_ids: ['trial-1', 'trial-2'] }
+```
+
+Supply independent, verified task outcomes for **one agent, person and relationship generation**.
+Use a stable trial ID, a boolean `success` and UTC epoch seconds or `Time` for `at` and `now`.
+The caller owns authentication, evaluation and persistence. Omit retries, ungraded work,
+infrastructure outages and human sentiment. If present, `source` must be `verified`. Mixed
+`agent_id`, `identity` or `generation` tags return an error. Passing a shared journal without
+scope tags cannot establish ownership.
+
+The analyzer uses the last 256 rows of a chronological history and the latest 12 independent
+trials per method and focus over 30 days. A missing focus defaults to the method. A verified
+success or an ID in `consumed_ids` closes that episode. Two new failures are required to
+reopen it. The highest ratio of unresolved failures to attempts plus one wins, with ties
+broken by recency and stable labels. The result cites up to four recent failure IDs.
+Pass IDs already used in a goal back as `consumed_ids` (up to 256), and retain the original
+event IDs when handing evidence to the goal owner. With insufficient evidence, the result
+has `candidate: nil`. The recommendation carries no execution permission.
+
+## Calibrating anticipated questions
+
+`Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(focus:, grades:)` takes the chronological grades returned by
+`Legion::Extensions::Agentic::Inference.evaluate_forecasts` for one task in one private
+relationship. It never sees the conversation text. Two consecutive incorrect predictions
+for the same focus move it to `:shadow`. In that mode GAIA can predict privately but
+withholds the associated suggestion. Two consecutive correct withheld predictions restore
+eligibility. A miss during revalidation resets that streak.
+
+The decision includes the focus, current mode, reason, and number of additional correct
+predictions needed. Repeated IDs, unscored turns and predictions with no original anchor
+do not change the decision. The caller owns the bounded episode history and is responsible
+for excluding other tasks, people and projects. Retrying the same history is deterministic.
+
 ## Usage
 
 ```ruby
-require 'lex-mind-growth'
+require 'legion/extensions/mind_growth'
 
 client = Legion::Extensions::MindGrowth::Client.new
 

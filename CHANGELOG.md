@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.5] - 2026-12-18
+### Added
+- `calibrate_forecast` pauses a repeatedly missed follow-up and requires independent correct predictions while withheld before it can influence a goal again. The analyzer consumes scoped inference grades without retaining a second journal.
+- The optional integration tester and extension wirer require `legion-gaia` 0.12.0 or later for named extension and runner arguments. The development Gemfile applies this requirement only to a local GAIA checkout.
+- Local development resolves all agentic peers and their companion privacy and knowledge extensions.
+
+## [0.3.4] - 2026-12-18
+### Added
+- `recommend_practice` selects one method to improve from recent independent failures in a single GAIA task and relationship. It cites the supporting outcome IDs, respects successful recovery and consumed evidence, and leaves goals and execution to GAIA.
+- Development bundles resolve GAIA's companion gems from sibling checkouts when available.
+
 ## [0.3.3] - 2026-12-16
 ### Fixed
 - Gap analysis reads the consolidated `lex-agentic-self` metacognition subsystem catalog; growth cycles stop before proposing when the inventory is unavailable or empty.
