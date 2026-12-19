@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/cognitive_models'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/forecast_calibration'
 require 'legion/extensions/mind_growth/helpers/practice'
 
@@ -34,8 +37,10 @@ module Legion
           end
 
           def identify_weak_links(extensions: [], **)
-            weak = extensions.select { |e| Helpers::FitnessEvaluator.fitness(e) < Helpers::Constants::IMPROVEMENT_THRESHOLD }
-            { success: true, weak_links: Helpers::FitnessEvaluator.rank(weak), count: weak.size }
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions, policy: policy)
+            weak = ranked.select { |extension| extension[:fitness] < policy[:improvement_threshold] }
+            { success: true, weak_links: weak, count: weak.size }
           end
 
           def recommend_priorities(existing_extensions: nil, **)
@@ -43,7 +48,8 @@ module Legion
             gaps = Helpers::CognitiveModels.recommend_from_gaps(
               Helpers::CognitiveModels.gap_analysis(extensions)
             )
-            { success: true, priorities: gaps.first(10), total_extensions: extensions.size,
+            limit = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:recommendation_limit]
+            { success: true, priorities: gaps.first(limit), total_extensions: extensions.size,
               rationale: 'Based on cognitive model gap analysis' }
           end
 

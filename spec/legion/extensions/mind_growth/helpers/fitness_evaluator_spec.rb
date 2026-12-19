@@ -80,7 +80,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator do
   end
 
   describe '.prune_candidates' do
-    it 'returns extensions with fitness below PRUNE_THRESHOLD' do
+    it 'returns extensions with fitness below the default pruning threshold' do
       result = evaluator.prune_candidates([poor_extension, healthy_extension])
       expect(result).to include(poor_extension)
       expect(result).not_to include(healthy_extension)
@@ -102,13 +102,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator do
       }
     end
 
-    it 'returns extensions between PRUNE_THRESHOLD and IMPROVEMENT_THRESHOLD' do
+    it 'returns extensions between the default pruning and improvement thresholds' do
       result = evaluator.improvement_candidates([mediocre_extension, poor_extension, healthy_extension])
       # mediocre should fall in the improvement range; poor below prune; healthy above improvement
       fitness_values = result.map { |e| evaluator.fitness(e) }
       fitness_values.each do |f|
-        expect(f).to be >= Legion::Extensions::MindGrowth::Helpers::Constants::PRUNE_THRESHOLD
-        expect(f).to be < Legion::Extensions::MindGrowth::Helpers::Constants::IMPROVEMENT_THRESHOLD
+        expect(f).to be >= 0.2
+        expect(f).to be < 0.4
       end
     end
   end

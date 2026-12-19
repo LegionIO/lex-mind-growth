@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
+require 'legion/extensions/mind_growth/runners/analyzer'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -18,7 +22,8 @@ module Legion
           # Generates a summary of growth activity: proposals by status, recent builds, failures
           def session_report(**)
             proposals = Runners::Proposer.proposal_stats
-            recent = Runners::Proposer.list_proposals(limit: 10)
+            limit = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.retrospective[:session_limit]
+            recent = Runners::Proposer.list_proposals(limit: limit)
 
             built       = recent[:proposals].select { |p| BUILT_STATUSES.include?(p[:status]) }
             failed      = recent[:proposals].select { |p| FAILED_STATUSES.include?(p[:status]) }
@@ -41,11 +46,12 @@ module Legion
           # Returns snapshot metrics suitable for time-series storage
           def trend_analysis(extensions: [], **)
             profile = Runners::Analyzer.cognitive_profile(existing_extensions: extensions.empty? ? nil : extensions)
-            ranked = extensions.empty? ? [] : Helpers::FitnessEvaluator.rank(extensions)
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions, policy: policy)
 
             avg_fitness = ranked.empty? ? 0.0 : (ranked.sum { |e| e[:fitness] } / ranked.size).round(3)
-            prune_count = ranked.count { |e| e[:fitness] < Helpers::Constants::PRUNE_THRESHOLD }
-            healthy_count = ranked.count { |e| e[:fitness] >= Helpers::Constants::IMPROVEMENT_THRESHOLD }
+            prune_count = ranked.count { |e| e[:fitness] < policy[:prune_threshold] }
+            healthy_count = ranked.count { |e| e[:fitness] >= policy[:improvement_threshold] }
 
             {
               success:      true,
@@ -64,7 +70,8 @@ module Legion
 
           # Identifies patterns from build failures to improve future LLM prompts
           def learning_extraction(**)
-            all_proposals = Runners::Proposer.list_proposals(limit: 100)
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.retrospective
+            all_proposals = Runners::Proposer.list_proposals(limit: policy[:analysis_limit])
             proposals = all_proposals[:proposals]
 
             failed = proposals.select { |p| p[:status] == :build_failed }
@@ -86,7 +93,7 @@ module Legion
                 build_failure_rate: proposals.empty? ? 0.0 : (failed.size.to_f / proposals.size).round(3),
                 category_stats:     category_stats,
                 failure_patterns:   failure_patterns,
-                recommendations:    generate_recommendations(category_stats, failure_patterns)
+                recommendations:    generate_recommendations(category_stats, failure_patterns, policy: policy)
               },
               generated_at: Time.now.utc
             }
@@ -118,18 +125,18 @@ module Legion
             patterns.sort_by { |p| -p[:failure_count] }
           end
 
-          def generate_recommendations(category_stats, failure_patterns)
+          def generate_recommendations(category_stats, failure_patterns, policy:)
             recs = []
 
             # Recommend avoiding categories with high failure rates
             category_stats.each do |category, stats|
-              if stats[:total] >= 3 && stats[:success_rate] < 0.3
+              if stats[:total] >= policy[:min_samples] && stats[:success_rate] < policy[:low_success_rate]
                 recs << { type: :avoid_category, category: category,
                           reason: "low success rate (#{(stats[:success_rate] * 100).round}%)" }
               end
 
               # Recommend focus on categories with high success rates
-              if stats[:total] >= 3 && stats[:success_rate] > 0.8
+              if stats[:total] >= policy[:min_samples] && stats[:success_rate] > policy[:high_success_rate]
                 recs << { type: :focus_category, category: category,
                           reason: "high success rate (#{(stats[:success_rate] * 100).round}%)" }
               end
@@ -137,7 +144,7 @@ module Legion
 
             # Flag recurring failure patterns
             failure_patterns.each do |pattern|
-              if pattern[:failure_count] >= 3
+              if pattern[:failure_count] >= policy[:recurring_failures]
                 recs << { type: :investigate_failures, category: pattern[:category],
                           reason: "#{pattern[:failure_count]} build failures" }
               end

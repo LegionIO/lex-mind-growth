@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/proposal_persistence'
+require 'legion/extensions/mind_growth/helpers/concept_proposal'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -53,7 +57,7 @@ module Legion
             by_status(:approved).sort_by { |p| -(p.scores.values.sum / p.scores.size.to_f) }
           end
 
-          def recent(limit: 20)
+          def recent(limit: Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:list_limit], **)
             @mutex.synchronize { @proposals.values.sort_by { |p| -p.created_at.to_f }.first(limit) }
           end
 

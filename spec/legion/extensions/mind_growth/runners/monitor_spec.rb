@@ -49,7 +49,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
 
     it 'returns a health_level symbol' do
       result = monitor.health_check(extension: healthy_ext)
-      expect(described_class::HEALTH_LEVELS.keys).to include(result[:health_level])
+      expect(%i[excellent good fair degraded critical]).to include(result[:health_level])
     end
 
     it 'classifies a high-fitness extension as :excellent' do
@@ -277,9 +277,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
       expect(result[:by_health_level]).to be_a(Hash)
     end
 
-    it 'by_health_level includes all HEALTH_LEVELS keys' do
+    it 'by_health_level includes all five monitor levels' do
       result = monitor.health_summary(extensions: all_exts)
-      described_class::HEALTH_LEVELS.each_key do |level|
+      %i[excellent good fair degraded critical].each do |level|
         expect(result[:by_health_level]).to have_key(level)
       end
     end
@@ -317,20 +317,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
     end
   end
 
-  # ─── HEALTH_LEVELS constant ───────────────────────────────────────────────
-
-  describe 'HEALTH_LEVELS' do
-    it 'includes all five levels' do
-      expect(described_class::HEALTH_LEVELS.keys)
+  describe 'default health levels' do
+    it 'includes all five levels even without observations' do
+      expect(monitor.health_summary(extensions: [])[:by_health_level].keys)
         .to contain_exactly(:excellent, :good, :fair, :degraded, :critical)
     end
 
-    it 'sets excellent threshold to 0.8' do
-      expect(described_class::HEALTH_LEVELS[:excellent]).to eq(0.8)
+    it 'classifies 0.8 as excellent' do
+      item = { invocation_count: 999, impact_score: 1.0, health_score: 1.0 }
+      expect(monitor.health_check(extension: item)).to include(fitness: 0.8, health_level: :excellent)
     end
 
-    it 'sets critical threshold to 0.0' do
-      expect(described_class::HEALTH_LEVELS[:critical]).to eq(0.0)
+    it 'classifies zero as critical' do
+      item = { invocation_count: 0, impact_score: 0.0, health_score: 0.0 }
+      expect(monitor.health_check(extension: item)).to include(fitness: 0.0, health_level: :critical, alert: true)
     end
   end
 end

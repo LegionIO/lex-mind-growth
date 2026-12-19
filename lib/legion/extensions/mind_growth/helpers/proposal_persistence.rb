@@ -4,6 +4,7 @@ require 'timeout'
 require 'legion/logging'
 require 'legion/cache'
 require 'legion/json'
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
 
 module Legion
   module Extensions
@@ -15,7 +16,6 @@ module Legion
           include Legion::Cache::Helper
           include Legion::JSON::Helper
 
-          PROPOSAL_TTL = 604_800 # 7 days
           VOTES_KEY = ':votes'
           INDEX_KEY = ':index'
 
@@ -28,9 +28,10 @@ module Legion
           def save_proposal(proposal_hash)
             return false unless cache_connected?
 
+            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
             key = proposal_key(proposal_hash[:id])
-            cache_set(key, json_dump(proposal_hash), ttl: PROPOSAL_TTL)
-            update_index(proposal_hash[:id], :add)
+            cache_set(key, json_dump(proposal_hash), ttl: ttl)
+            update_index(proposal_hash[:id], :add, ttl: ttl)
             true
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :save_proposal, proposal_id: proposal_hash[:id])
@@ -53,8 +54,9 @@ module Legion
           def delete_proposal(id)
             return false unless cache_connected?
 
+            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
             cache_delete(proposal_key(id))
-            update_index(id, :remove)
+            update_index(id, :remove, ttl: ttl)
             true
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :delete_proposal, proposal_id: id)
@@ -91,7 +93,8 @@ module Legion
           def save_votes(votes_hash)
             return false unless cache_connected?
 
-            cache_set(VOTES_KEY, json_dump(votes_hash), ttl: PROPOSAL_TTL)
+            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
+            cache_set(VOTES_KEY, json_dump(votes_hash), ttl: ttl)
             true
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :save_votes)
@@ -115,13 +118,13 @@ module Legion
 
           def proposal_key(id) = ":proposal:#{id}"
 
-          def update_index(id, operation)
+          def update_index(id, operation, ttl:)
             ids = load_index
             case operation
             when :add    then ids << id unless ids.include?(id)
             when :remove then ids.delete(id)
             end
-            cache_set(INDEX_KEY, json_dump(ids), ttl: PROPOSAL_TTL)
+            cache_set(INDEX_KEY, json_dump(ids), ttl: ttl)
           end
 
           def load_index

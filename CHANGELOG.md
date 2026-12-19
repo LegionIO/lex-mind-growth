@@ -7,6 +7,8 @@
 - Local development resolves all agentic peers and their companion privacy and knowledge extensions.
 
 ### Changed
+- Configure cache retention, proposal counts, candidate selection and diagnostic thresholds under `extensions.mind_growth`. Explicit counts take precedence. The model prompt and redundancy decision now share a threshold.
+- Validate ordered pruning and improvement thresholds, signed fitness weights, scoring scales, health levels and retrospective policy. Each diagnostic report uses one settings snapshot. Approval and build permissions are unchanged.
 - Attribute model suggestions and proposal reviews to their service client and runner. Disable nested debate and read native response messages directly.
 - Configure practice windows, evidence limits and forecast thresholds under `extensions.mind_growth`. Each analyzer call validates the current settings and replays its own history without retaining state.
 - Require `legion-settings` 1.4.5 for default merging, `legion-logging` 1.5.0 for structured exceptions, and `legion-cache` 1.4.1 for synchronous cache helpers.

@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -10,18 +13,11 @@ module Legion
 
           extend self
 
-          HEALTH_LEVELS = {
-            excellent: 0.8,
-            good:      0.6,
-            fair:      0.4,
-            degraded:  0.2,
-            critical:  0.0
-          }.freeze
-
           def health_check(extension:, **)
-            name    = extension[:name] || extension[:extension_name]
-            fitness = Helpers::FitnessEvaluator.fitness(extension)
-            level   = classify_health(fitness)
+            name = extension[:name] || extension[:extension_name]
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension, policy: policy)
+            level   = classify_health(fitness, levels: policy[:health_levels])
             alert   = %i[degraded critical].include?(level)
 
             { success: true, extension_name: name, fitness: fitness,
@@ -40,11 +36,12 @@ module Legion
           end
 
           def impact_score(extension:, extensions: nil, **)
-            name   = extension[:name] || extension[:extension_name]
-            impact = extension[:impact_score] || 0.5
+            name = extension[:name] || extension[:extension_name]
+            default_impact = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution[:default_impact_score]
+            impact = extension[:impact_score] || default_impact
 
             percentile = if extensions && !Array(extensions).empty?
-                           all_impacts = Array(extensions).map { |e| e[:impact_score] || 0.5 }.sort
+                           all_impacts = Array(extensions).map { |e| e[:impact_score] || default_impact }.sort
                            rank = all_impacts.count { |i| i <= impact }
                            (rank.to_f / all_impacts.size * 100).round(1)
                          else
@@ -55,11 +52,11 @@ module Legion
           end
 
           def decay_check(extensions:, **)
-            threshold = Helpers::Constants::DECAY_INVOCATION_THRESHOLD
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
             decayed = Array(extensions).select do |ext|
               count   = ext[:invocation_count] || 0
-              fitness = Helpers::FitnessEvaluator.fitness(ext)
-              count < threshold || fitness < Helpers::Constants::PRUNE_THRESHOLD
+              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(ext, policy: policy)
+              count < policy[:min_invocations] || fitness < policy[:prune_threshold]
             end
 
             { success: true, decayed: decayed, count: decayed.size }
@@ -73,13 +70,15 @@ module Legion
           def health_summary(extensions:, **)
             exts = Array(extensions)
 
-            by_health_level = HEALTH_LEVELS.keys.to_h { |level| [level, 0] }
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            by_health_level = policy[:health_levels].keys.to_h { |level| [level, 0] }.merge(critical: 0)
             alerts          = []
-            prune_candidates = Helpers::FitnessEvaluator.prune_candidates(exts)
+            prune_candidates = []
 
             exts.each do |ext|
-              fitness = Helpers::FitnessEvaluator.fitness(ext)
-              level   = classify_health(fitness)
+              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(ext, policy: policy)
+              prune_candidates << ext if fitness < policy[:prune_threshold]
+              level = classify_health(fitness, levels: policy[:health_levels])
               by_health_level[level] += 1
               alerts << ext if %i[degraded critical].include?(level)
             end
@@ -90,8 +89,8 @@ module Legion
 
           private
 
-          def classify_health(fitness)
-            HEALTH_LEVELS.each do |level, threshold|
+          def classify_health(fitness, levels:)
+            levels.each do |level, threshold|
               return level if fitness >= threshold
             end
             :critical

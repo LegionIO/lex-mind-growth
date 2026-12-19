@@ -287,7 +287,32 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
           expect(result[:error]).to eq(:redundant)
         end
 
-        it 'uses REDUNDANCY_THRESHOLD for the cutoff' do
+        it 'uses one live threshold for the candidate prompt and verdict, preserving exact matches' do
+          policy = { redundancy_threshold: 0.75, redundancy_candidate_limit: 1 }
+          allow(Legion::Settings).to receive(:[]).and_call_original
+          allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ mind_growth: { proposals: policy } })
+          allow(Legion::LLM).to receive(:started?).and_return(false)
+          proposer.propose_concept(name: 'lex-old', category: :memory, description: 'older task', enrich: false)
+          proposer.propose_concept(name: 'lex-new', category: :memory, description: 'latest task', enrich: false)
+          allow(Legion::LLM).to receive(:started?).and_return(true)
+          prompts = []
+          allow(Legion::LLM).to receive(:chat) do |message:, **|
+            prompts << message
+            policy[:redundancy_threshold] = 0.9
+            { content: '{"score":0.75,"similar_to":"lex-new"}' }
+          end
+
+          args = { name: 'lex-near', category: :memory, description: 'similar', enrich: false }
+          expect(proposer.propose_concept(**args)).to include(success: false, error: :redundant)
+          expect(prompts.first).to include('>= 0.75 means redundant', 'lex-new')
+          expect(prompts.first).not_to include('lex-old')
+          expect(proposer.propose_concept(**args)).to include(success: true)
+          expect(prompts.last).to include('>= 0.9 means redundant')
+          expect(proposer.propose_concept(**args, name: 'lex-old')).to include(error: :redundant, score: 1.0)
+          expect(prompts.size).to eq(2)
+        end
+
+        it 'uses the default redundancy threshold for the cutoff' do
           proposer.propose_concept(name: 'lex-base', category: :cognition, description: 'base extension', enrich: false)
           below_threshold = { redundant: false, similar_to: 'lex-base', score: 0.79 }.to_json
           allow(mock_chat).to receive(:ask).and_return(double(content: below_threshold))

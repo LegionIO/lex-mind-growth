@@ -2,6 +2,8 @@
 
 require 'pathname'
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -12,7 +14,8 @@ module Legion
 
           extend self
 
-          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: 3, force: false, **)
+          def run_growth_cycle(existing_extensions: nil, base_path: nil,
+                               max_proposals: Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:max_proposals], force: false, **)
             trace = { started_at: Time.now.utc, steps: [] }
 
             # Step 1: Analyze gaps in the cognitive ecosystem

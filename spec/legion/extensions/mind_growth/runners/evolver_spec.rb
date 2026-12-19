@@ -386,8 +386,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       expect(described_class::BOTTOM_PERCENTILE).to eq(0.05)
     end
 
-    it 'defines SPECIATION_DRIFT_THRESHOLD as 0.5' do
-      expect(described_class::SPECIATION_DRIFT_THRESHOLD).to eq(0.5)
+    it 'uses the default speciation boundary at exactly 0.5' do
+      rows = [high_ext.merge(drift_score: 0.5), mid_ext.merge(drift_score: 0.499)]
+      expect(evolver.evolution_summary(extensions: rows)[:speciation_candidates]).to eq(['lex-high'])
     end
   end
 end

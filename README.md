@@ -78,7 +78,7 @@ predictions needed. Repeated IDs, unscored turns and predictions with no origina
 do not change the decision. The caller owns the bounded episode history and is responsible
 for excluding other tasks, people and projects. Retrying the same history is deterministic.
 
-## Analyzer settings
+## Analysis and proposal settings
 
 Each call reads the current rules under `extensions.mind_growth`. You can override
 individual settings. The example shows the defaults.
@@ -98,19 +98,111 @@ individual settings. The example shows the defaults.
         "miss_limit": 2,
         "recovery_hits": 2,
         "max_grades": 256
+      },
+      "proposal_persistence": {
+        "ttl_seconds": 604800
+      },
+      "proposals": {
+        "recommendation_limit": 10,
+        "max_proposals": 3,
+        "list_limit": 20,
+        "redundancy_candidate_limit": 20,
+        "redundancy_threshold": 0.8
+      },
+      "evolution": {
+        "candidate_count": 3,
+        "summary_count": 5,
+        "prune_threshold": 0.2,
+        "improvement_threshold": 0.4,
+        "speciation_drift_threshold": 0.5,
+        "min_invocations": 5,
+        "high_error_rate": 0.2,
+        "high_latency_ms": 1000,
+        "low_impact": 0.3,
+        "invocation_scale": 1000,
+        "latency_scale_ms": 5000,
+        "default_impact_score": 0.5,
+        "default_health_score": 1.0,
+        "fitness_weights": {
+          "invocation_rate": 0.25,
+          "impact_score": 0.3,
+          "health": 0.25,
+          "error_penalty": -0.15,
+          "latency_penalty": -0.05
+        },
+        "health_levels": {
+          "excellent": 0.8,
+          "good": 0.6,
+          "fair": 0.4,
+          "degraded": 0.2
+        }
+      },
+      "retrospective": {
+        "session_limit": 10,
+        "analysis_limit": 100,
+        "min_samples": 3,
+        "low_success_rate": 0.3,
+        "high_success_rate": 0.8,
+        "recurring_failures": 3
       }
     }
   }
 }
 ```
 
-Use positive integers. Practice requires `min_failures <= attempt_limit <= history_limit`.
+Use positive integers for counts and durations. Practice requires `min_failures <= attempt_limit <= history_limit`.
 Both forecast thresholds must fit within `max_grades`. An invalid policy raises
 `ArgumentError` before the analyzer processes evidence. Practice keeps only the most
 recent `history_limit` outcomes and rejects longer lists of consumed IDs. Forecast
 calibration rejects oversized histories with `reason: :invalid_input` and `mode: :shadow`.
 Each call reconstructs the decision from its supplied history. No counters carry over
 to the next person, task, or call.
+
+`proposal_persistence.ttl_seconds` controls the lifetime of new proposal, index
+and vote cache writes. Each proposal and its index use the same value, even
+if settings change during a write. Existing keys keep their expiry until rewritten.
+
+`proposals.recommendation_limit` applies to both gap analysis and priority
+recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
+proposal listings. The semantic check compares the latest
+`redundancy_candidate_limit` entries. The prompt and decision use one
+`redundancy_threshold` snapshot. Exact name matches always block a proposal.
+
+`evolution.candidate_count` controls direct improvement selection and
+`summary_count` controls the summary. Explicit `count:`, `limit:` and
+`max_proposals:` arguments take precedence over the corresponding defaults.
+The Analyzer, fitness evaluator and retrospective report use the same
+`improvement_threshold`. Drift at or above `speciation_drift_threshold`
+identifies a speciation candidate. Diagnostics flag too few invocations,
+excessive errors or latency, and low impact.
+
+### Fitness and health
+
+Each report uses one snapshot of the current policy. Use
+`0 <= prune_threshold < improvement_threshold <= 1`. Scores below the first
+threshold mark pruning candidates. Scores from the first threshold up to the
+second mark improvement candidates. Setting the pruning threshold to zero
+disables pruning recommendations. These diagnostics leave proposal approval,
+risk, governance and build permissions unchanged.
+
+The invocation term uses a logarithmic scale. At `invocation_count + 1` equal
+to `invocation_scale`, it reaches full weight. The scale must exceed one.
+Latency reaches its full penalty at `latency_scale_ms`. Missing impact and
+health use the configured default scores in the range zero to one.
+
+Fitness weights are signed. Set rewards between zero and one, with at least
+one positive reward, and penalties between minus one and zero. The final
+score stays between zero and one. Health levels have separate ordered
+lower bounds, `1 >= excellent > good > fair > degraded > 0`. Scores below
+`degraded` are critical. The monitor flags both degraded and critical health.
+
+`retrospective.session_limit` and `analysis_limit` control the number of recent
+proposals in each report. Category recommendations require `min_samples`
+observations and a rate below `low_success_rate` or above `high_success_rate`.
+Use `0 <= low_success_rate < high_success_rate <= 1`. A category with at least
+`recurring_failures` build failures also gets an investigation recommendation.
+All other rate and score thresholds must be finite fractions above zero and
+at most one.
 
 ## Usage
 

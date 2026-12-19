@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/model_response'
+require 'legion/extensions/mind_growth/runners/proposer'
 
 module Legion
   module Extensions
@@ -15,25 +18,23 @@ module Legion
           extend self
 
           BOTTOM_PERCENTILE          = 0.05
-          SPECIATION_DRIFT_THRESHOLD = 0.5
           INELIGIBLE_STATUSES        = %i[building testing].freeze
 
-          def select_for_improvement(extensions:, count: 3, **)
-            exts = Array(extensions)
-            return { success: true, candidates: [], count: 0, total_evaluated: 0 } if exts.empty?
-
-            eligible = exts.reject { |e| INELIGIBLE_STATUSES.include?((e[:status] || :active).to_sym) }
-            ranked   = Helpers::FitnessEvaluator.rank(eligible)
+          def select_for_improvement(extensions:, count: nil, **)
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            count = policy[:candidate_count] if count.nil?
+            eligible = eligible_extensions(Array(extensions))
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(eligible, policy: policy)
             bottom_n = ranked.last(count)
-
             { success: true, candidates: bottom_n, count: bottom_n.size, total_evaluated: eligible.size }
           end
 
           def propose_improvement(extension:, **)
-            name     = extension[:name] || extension[:extension_name]
-            fitness  = Helpers::FitnessEvaluator.fitness(extension)
+            name = extension[:name] || extension[:extension_name]
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension, policy: policy)
 
-            weaknesses = identify_weaknesses(extension)
+            weaknesses = identify_weaknesses(extension, policy: policy)
             suggestions = generate_suggestions(weaknesses)
 
             suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
@@ -66,20 +67,22 @@ module Legion
             { success: true, merged_proposal: proposal, sources: [name_a, name_b] }
           end
 
-          def evolution_summary(extensions:, **)
+          def evolution_summary(extensions:, **options)
             exts = Array(extensions)
 
-            improvement_candidates = select_for_improvement(extensions: exts, count: 5)[:candidates]
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(exts, policy: policy)
+            improvement_candidates = eligible_extensions(ranked).last(options.fetch(:count, policy[:summary_count]))
 
-            prune_candidates = Helpers::FitnessEvaluator.prune_candidates(exts).map do |e|
+            prune_candidates = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.prune_candidates(exts, policy: policy).map do |e|
               e[:name] || e[:extension_name]
             end
 
             speciation_candidates = exts.filter_map do |e|
-              e[:name] || e[:extension_name] if (e[:drift_score] || 0.0) >= SPECIATION_DRIFT_THRESHOLD
+              e[:name] || e[:extension_name] if (e[:drift_score] || 0.0) >= policy[:speciation_drift_threshold]
             end
 
-            fitnesses = exts.map { |e| Helpers::FitnessEvaluator.fitness(e) }
+            fitnesses = ranked.map { |entry| entry[:fitness] }
 
             distribution = if fitnesses.empty?
                              { min: 0.0, max: 0.0, mean: 0.0, median: 0.0 }
@@ -109,17 +112,21 @@ module Legion
 
           private
 
-          def identify_weaknesses(extension)
+          def eligible_extensions(extensions)
+            extensions.reject { |entry| INELIGIBLE_STATUSES.include?((entry[:status] || :active).to_sym) }
+          end
+
+          def identify_weaknesses(extension, policy:)
             weaknesses = []
             count = extension[:invocation_count] || 0
             error = extension[:error_rate]       || 0.0
             lat   = extension[:avg_latency_ms]   || 0
-            imp   = extension[:impact_score]     || 0.5
+            imp   = extension[:impact_score]     || policy[:default_impact_score]
 
-            weaknesses << :low_invocations if count < Helpers::Constants::DECAY_INVOCATION_THRESHOLD
-            weaknesses << :high_error_rate if error > 0.2
-            weaknesses << :high_latency    if lat > 1000
-            weaknesses << :low_impact      if imp < 0.3
+            weaknesses << :low_invocations if count < policy[:min_invocations]
+            weaknesses << :high_error_rate if error > policy[:high_error_rate]
+            weaknesses << :high_latency    if lat > policy[:high_latency_ms]
+            weaknesses << :low_impact      if imp < policy[:low_impact]
             weaknesses
           end
 

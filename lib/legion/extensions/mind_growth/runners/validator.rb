@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
+require 'legion/extensions/mind_growth/helpers/constants'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -35,12 +39,11 @@ module Legion
           end
 
           def validate_fitness(extensions:, **)
-            ranked  = Helpers::FitnessEvaluator.rank(extensions)
-            prune   = Helpers::FitnessEvaluator.prune_candidates(extensions)
-            improve = Helpers::FitnessEvaluator.improvement_candidates(extensions)
-            { success: true, ranked: ranked, prune_candidates: prune.size, improvement_candidates: improve.size }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions, policy: policy)
+            prune = ranked.count { |row| row[:fitness] < policy[:prune_threshold] }
+            weak = ranked.count { |row| row[:fitness] < policy[:improvement_threshold] }
+            { success: true, ranked: ranked, prune_candidates: prune, improvement_candidates: weak - prune }
           end
 
           private

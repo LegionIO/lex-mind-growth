@@ -1,6 +1,12 @@
 # frozen_string_literal: true
 
+require 'securerandom'
+require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/helpers/cognitive_models'
+require 'legion/extensions/mind_growth/helpers/concept_proposal'
+require 'legion/extensions/mind_growth/helpers/constants'
 require 'legion/extensions/mind_growth/helpers/model_response'
+require 'legion/extensions/mind_growth/helpers/proposal_store'
 
 module Legion
   module Extensions
@@ -19,7 +25,8 @@ module Legion
             analysis      = Helpers::CognitiveModels.gap_analysis(extensions)
             recommendations = Helpers::CognitiveModels.recommend_from_gaps(analysis)
             log.debug "[mind_growth:proposer] gap analysis: #{recommendations.size} recommendations"
-            { success: true, models: analysis, recommendations: recommendations.first(10) }
+            limit = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:recommendation_limit]
+            { success: true, models: analysis, recommendations: recommendations.first(limit) }
           end
 
           def propose_concept(category: nil, description: nil, name: nil, enrich: true, **)
@@ -65,8 +72,8 @@ module Legion
               auto_approved: proposal.auto_approvable? }
           end
 
-          def list_proposals(status: nil, limit: 20, **)
-            proposals = status ? proposal_store.by_status(status) : proposal_store.recent(limit: limit)
+          def list_proposals(status: nil, limit: Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:list_limit], **)
+            proposals = status ? proposal_store.by_status(status).first(limit) : proposal_store.recent(limit: limit)
             { success: true, proposals: proposals.map(&:to_h), count: proposals.size }
           end
 
@@ -213,9 +220,11 @@ module Legion
           def check_redundancy_with_llm(name, description, existing)
             return nil unless llm_available?
 
-            candidates = existing.last(20).map { |p| { name: p.name, description: p.description } }
+            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals
+            threshold = policy[:redundancy_threshold]
+            candidates = existing.last(policy[:redundancy_candidate_limit]).map { |p| { name: p.name, description: p.description } }
             data = model_json(
-              prompt: redundancy_prompt(name, description, candidates),
+              prompt: redundancy_prompt(name, description, candidates, threshold: threshold),
               caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'validate',
                         class: Legion::Extensions::MindGrowth::Runners::Proposer.name },
               operation: :check_redundancy_with_llm, proposal_name: name
@@ -224,13 +233,13 @@ module Legion
 
             score = data[:score].to_f.clamp(0.0, 1.0)
             {
-              redundant:  score >= Helpers::Constants::REDUNDANCY_THRESHOLD,
+              redundant:  score >= threshold,
               similar_to: data[:similar_to],
               score:      score
             }
           end
 
-          def redundancy_prompt(name, description, candidates)
+          def redundancy_prompt(name, description, candidates, threshold:)
             list = candidates.map { |c| "- #{c[:name]}: #{c[:description]}" }.join("\n")
             <<~PROMPT
               Determine if a proposed extension is redundant with any existing proposal.
@@ -245,7 +254,7 @@ module Legion
               Return ONLY a JSON object (no markdown fencing) with:
               - "redundant": true/false (true if the proposed extension substantially overlaps an existing one)
               - "similar_to": name of the most similar existing proposal (or null if not redundant)
-              - "score": float 0.0-1.0 measuring semantic similarity (>= 0.8 means redundant)
+              - "score": float 0.0-1.0 measuring semantic similarity (>= #{threshold} means redundant)
             PROMPT
           end
         end

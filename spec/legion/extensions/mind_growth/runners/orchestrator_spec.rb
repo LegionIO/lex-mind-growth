@@ -44,6 +44,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   describe '.run_growth_cycle' do
+    it 'uses the configured maximum unless the caller supplies a count' do
+      config = { mind_growth: { proposals: { max_proposals: 1 } } }
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(config)
+      allow(orchestrator).to receive(:propose_from_priorities).and_return([])
+
+      orchestrator.run_growth_cycle(existing_extensions: [:attention])
+      orchestrator.run_growth_cycle(existing_extensions: [:attention], max_proposals: 2)
+      expect(orchestrator).to have_received(:propose_from_priorities).with(anything, 1).once
+      expect(orchestrator).to have_received(:propose_from_priorities).with(anything, 2).once
+    end
+
     it 'refuses an unavailable inventory without creating proposals, even when forced' do
       hide_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS')
 

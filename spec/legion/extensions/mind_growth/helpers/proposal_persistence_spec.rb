@@ -14,6 +14,39 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
     Legion::Cache.flush
   end
 
+  describe 'cache retention' do
+    let(:policy) { { ttl_seconds: 3600 } }
+
+    before do
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ mind_growth: { proposal_persistence: policy } })
+    end
+
+    it 'shares a TTL across a proposal write and its index, then picks up live changes for votes and removal' do
+      writes = []
+      allow(Legion::Cache).to receive(:set).and_wrap_original do |original, key, value, **opts|
+        writes << [key, opts[:ttl]]
+        policy[:ttl_seconds] = 7200
+        original.call(key, value, **opts)
+      end
+      persistence.save_proposal({ id: 'item', name: 'test' })
+      persistence.save_votes({ 'item' => [] })
+      persistence.delete_proposal('item')
+
+      expect(writes).to eq([['test_proposals:proposal:item', 3600], ['test_proposals:index', 3600],
+                            ['test_proposals:votes', 7200], ['test_proposals:index', 7200]])
+    end
+
+    it 'rejects malformed retention before changing any cache entries' do
+      policy[:ttl_seconds] = 0
+      expect(Legion::Cache).not_to receive(:set)
+      expect(Legion::Cache).not_to receive(:delete)
+      expect { persistence.save_proposal({ id: 'item' }) }.to raise_error(ArgumentError, /ttl_seconds/)
+      expect { persistence.save_votes({}) }.to raise_error(ArgumentError, /ttl_seconds/)
+      expect { persistence.delete_proposal('item') }.to raise_error(ArgumentError, /ttl_seconds/)
+    end
+  end
+
   describe '#save_proposal / #load_proposal' do
     it 'round-trips a proposal hash' do
       proposal_hash = { id: 'p-001', name: 'lex-test', module_name: 'Test',
