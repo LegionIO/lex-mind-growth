@@ -57,6 +57,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
       end
 
       it 'returns success: true when all checks pass' do
+        expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).with(ext_sym: :Test, runner_sym: :Cognition)
         result = tester.test_extension_in_tick(
           ext_module:    :Test,
           runner_module: :Cognition,

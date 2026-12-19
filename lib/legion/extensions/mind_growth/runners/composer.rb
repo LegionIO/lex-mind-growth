@@ -108,7 +108,8 @@ module Legion
           def suggest_with_llm(extensions)
             suggestions = heuristic_suggestions(extensions)
             { success: true, suggestions: suggestions, count: suggestions.size }
-          rescue StandardError => _e
+          rescue StandardError => e
+            log.warn("[mind_growth] suggest_with_llm rescued: #{e.class}: #{e.message}")
             { success: true, suggestions: [], count: 0 }
           end
         end

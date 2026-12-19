@@ -89,7 +89,7 @@ module Legion
           def resolve_runner_class(ext_module, runner_module)
             return nil unless defined?(Legion::Gaia::PhaseWiring)
 
-            Legion::Gaia::PhaseWiring.resolve_runner_class(ext_module.to_sym, runner_module.to_sym)
+            Legion::Gaia::PhaseWiring.resolve_runner_class(ext_sym: ext_module.to_sym, runner_sym: runner_module.to_sym)
           end
 
           def test_method_callable(runner_class, fn) # rubocop:disable Naming/MethodParameterName

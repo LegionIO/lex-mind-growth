@@ -138,7 +138,8 @@ module Legion
             )
             # rubocop:enable Legion/HelperMigration/DirectLlm
             parse_llm_suggestions(llm_content(response, improvement_prompt(name, fitness, weaknesses)))
-          rescue StandardError => _e
+          rescue StandardError => e
+            log.warn("[mind_growth] llm_suggestions rescued: #{e.class}: #{e.message}")
             nil
           end
 

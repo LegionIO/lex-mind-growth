@@ -132,7 +132,7 @@ module Legion
             )
             parse_enrichment(content)
           rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM enrichment failed: #{e.message}"
+            log.warn "[mind_growth:proposer] LLM enrichment failed: #{e.message}"
             {}
           end
 
@@ -179,7 +179,7 @@ module Legion
             )
             parse_scores(content)
           rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM scoring failed: #{e.message}"
+            log.warn "[mind_growth:proposer] LLM scoring failed: #{e.message}"
             nil
           end
 
@@ -249,7 +249,7 @@ module Legion
             )
             parse_redundancy(content)
           rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM redundancy check failed: #{e.message}"
+            log.warn "[mind_growth:proposer] LLM redundancy check failed: #{e.message}"
             nil
           end
 
