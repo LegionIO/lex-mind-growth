@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'timeout'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/settings'
 
@@ -39,7 +38,7 @@ module Legion
 
             { success: true, method_callable: true, valid_response: true, phase: phase,
               performance: { duration_ms: elapsed.round(2), within_budget: elapsed <= budget } }
-          rescue IOError, SystemCallError, RuntimeError, Timeout::Error => e
+          rescue IOError, SystemCallError, RuntimeError => e
             handle_exception(e, level: :warn, operation: :test_extension_in_tick, phase: phase)
             { success: false, reason: :invocation_error, error: e.message }
           end
@@ -83,7 +82,7 @@ module Legion
               min_ms:         timings.min,
               within_budget:  timings.max <= budget
             }
-          rescue IOError, SystemCallError, RuntimeError, Timeout::Error => e
+          rescue IOError, SystemCallError, RuntimeError => e
             handle_exception(e, level: :warn, operation: :benchmark_tick)
             { success: false, reason: :benchmark_failed, error: e.message }
           end

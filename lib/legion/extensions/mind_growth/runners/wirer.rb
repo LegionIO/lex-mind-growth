@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'timeout'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 
@@ -122,7 +121,7 @@ module Legion
             return { rediscovered: false, reason: :gaia_not_available } unless gaia_available?
 
             Legion::Gaia.registry.rediscover
-          rescue IOError, SystemCallError, RuntimeError, Timeout::Error => e
+          rescue IOError, SystemCallError, RuntimeError => e
             handle_exception(e, level: :warn, operation: :rediscover)
             { rediscovered: false, error: e.message }
           end
