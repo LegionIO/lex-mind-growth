@@ -57,11 +57,14 @@ module Legion
             }
           end
 
-          def benchmark_tick(with_extension: nil, iterations: 5, **)
+          def benchmark_tick(with_extension: nil, iterations: nil, **)
             return { success: false, reason: :gaia_not_available } unless defined?(Legion::Gaia.heartbeat)
+
+            growth = settings
+            iterations = growth[:benchmark_iterations] if iterations.nil?
             return { success: false, reason: :invalid_iterations, iterations: iterations } unless iterations.is_a?(Integer) && iterations >= 1
 
-            budget = settings[:tick_budget_ms]
+            budget = growth[:tick_budget_ms]
             raise ArgumentError, 'tick_budget_ms must be a positive integer' unless budget.is_a?(Integer) && budget.positive?
 
             timings = Array.new(iterations) do

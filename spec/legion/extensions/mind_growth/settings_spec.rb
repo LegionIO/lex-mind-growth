@@ -16,7 +16,11 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
 
   it 'reads partial policy updates without mutating the caller or previous snapshots' do
     first = analyzer.settings[:proposals].freeze
-    expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500, redundancy_candidate_limit: 20, redundancy_threshold: 0.8)
+    expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500, redundancy_candidate_limit: 20,
+                        redundancy_threshold: 0.8, enrich: true, fallback_score: 0.7, target_distribution: {
+                          cognition: 0.30, perception: 0.15, introspection: 0.12, safety: 0.12, communication: 0.10,
+                          memory: 0.10, motivation: 0.06, coordination: 0.05
+                        })
     expect(analyzer.settings[:proposal_persistence][:ttl_seconds]).to eq(604_800)
     proposals[:list_limit] = 2
     expect(analyzer.settings[:proposals][:list_limit]).to eq(2)
@@ -81,11 +85,11 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     evaluator = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator
     retrospective = Legion::Extensions::MindGrowth::Runners::Retrospective
     rows = [{ name: 'example', impact_score: 0.5, health_score: 1.0, invocation_count: 0 }]
-    expect(evaluator.fitness(rows.first)).to eq(0.4)
+    expect(evaluator.fitness(extension: rows.first)).to eq(0.4)
     expect(analyzer.identify_weak_links(extensions: rows)[:count]).to eq(0)
     evolution[:improvement_threshold] = 0.5
     expect(analyzer.identify_weak_links(extensions: rows)[:count]).to eq(1)
-    expect(evaluator.improvement_candidates(rows)).to eq(rows)
+    expect(evaluator.improvement_candidates(extensions: rows)).to eq(rows)
     expect(retrospective.trend_analysis(extensions: rows)[:snapshot]).to include(healthy_extensions: 0, improvement_candidates: 1, prune_candidates: 0)
   end
 
@@ -104,7 +108,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       proposals.replace(invalid)
       expect { proposer.analyze_gaps(existing_extensions: []) }.to raise_error(ArgumentError, /proposals\./)
     end
-    [{ summary_count: nil }, { min_invocations: 1.5 }, { improvement_threshold: 0.2 }, { high_latency_ms: 0 },
+    [{ summary_count: nil }, { unranked_percentile: 101 }, { min_invocations: 1.5 }, { improvement_threshold: 0.2 }, { high_latency_ms: 0 },
      { high_error_rate: Float::INFINITY }, { low_impact: -0.1 }, { speciation_drift_threshold: false }].each do |invalid|
       evolution.replace(invalid)
       expect { analyzer.identify_weak_links(extensions: []) }.to raise_error(ArgumentError, /evolution\./)
@@ -125,8 +129,8 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       evolution.merge!(prune_threshold: 0.3, improvement_threshold: 0.5,
                        fitness_weights: { invocation_rate: 0, impact_score: 1, health: 0 })
       rows = [0.29, 0.3, 0.5].map { |impact| { name: "item-#{impact}", impact_score: impact, invocation_count: 100 } }
-      expect(evaluator.prune_candidates(rows)).to eq([rows.first])
-      expect(evaluator.improvement_candidates(rows)).to eq([rows[1]])
+      expect(evaluator.prune_candidates(extensions: rows)).to eq([rows.first])
+      expect(evaluator.improvement_candidates(extensions: rows)).to eq([rows[1]])
       expect(validator.validate_fitness(extensions: rows)).to include(prune_candidates: 1, improvement_candidates: 1)
       expect(retrospective.trend_analysis(extensions: rows)[:snapshot]).to include(healthy_extensions: 1, prune_candidates: 1, improvement_candidates: 1)
       expect(monitor.health_summary(extensions: rows)[:prune_candidates]).to eq([rows.first])
@@ -134,8 +138,8 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       expect(monitor.auto_prune(extensions: rows)[:pruned]).to eq([rows.first])
       expect(evolver.evolution_summary(extensions: rows)[:prune_candidates]).to eq(['item-0.29'])
       evolution[:prune_threshold] = 0
-      expect(evaluator.prune_candidates(rows)).to be_empty
-      expect(evaluator.improvement_candidates(rows)).to eq(rows.first(2))
+      expect(evaluator.prune_candidates(extensions: rows)).to be_empty
+      expect(evaluator.improvement_candidates(extensions: rows)).to eq(rows.first(2))
       expect(monitor.decay_check(extensions: rows)[:decayed]).to be_empty
     end
 
@@ -146,12 +150,12 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       snapshot[:fitness_weights].freeze
       snapshot[:health_levels].freeze
       snapshot.freeze
-      expect(evaluator.fitness({ invocation_count: 9, avg_latency_ms: 500, error_rate: 0.5 }, evolution: snapshot)).to eq(0.5)
+      expect(evaluator.fitness(extension: { invocation_count: 9, avg_latency_ms: 500, error_rate: 0.5 }, evolution: snapshot)).to eq(0.5)
       item = { invocation_count: 9, avg_latency_ms: 500, error_rate: 0.5 }
-      expect(evaluator.fitness(item)).to eq(0.5)
+      expect(evaluator.fitness(extension: item)).to eq(0.5)
       expect(monitor.impact_score(extension: item)[:impact]).to eq(0.25)
       evolution[:fitness_weights][:impact_score] = 0.6
-      expect(evaluator.fitness(item)).to eq(0.6)
+      expect(evaluator.fitness(extension: item)).to eq(0.6)
       expect(snapshot[:fitness_weights][:impact_score]).to eq(0.2)
       expect(item).not_to have_key(:impact_score)
     end
@@ -185,7 +189,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
        { health_levels: { fair: '0.4' } }, { invocation_scale: 1 }, { latency_scale_ms: 0 },
        { default_health_score: Float::INFINITY }, { default_impact_score: false }].each do |invalid|
         evolution.replace(invalid)
-        expect { evaluator.rank([]) }.to raise_error(ArgumentError, /evolution\./)
+        expect { evaluator.rank(extensions: []) }.to raise_error(ArgumentError, /evolution\./)
       end
     end
 

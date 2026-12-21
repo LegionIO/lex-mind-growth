@@ -139,6 +139,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
         allow(Legion::LLM).to receive(:chat).and_return(mock_response)
       end
 
+      it 'honors a disabled default for model enrichment and an explicit per-call opt-in' do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: { enrich: false } } }) do
+          expect(proposer.propose_concept(name: 'lex-plain')[:proposal][:helpers]).to be_empty
+          expect(Legion::LLM).not_to have_received(:chat)
+          proposer.instance_variable_set(:@proposal_store, nil)
+          expect(proposer.propose_concept(name: 'lex-enriched', enrich: true)[:proposal][:helpers]).not_to be_empty
+          expect(Legion::LLM).to have_received(:chat).once
+        end
+      end
+
       it 'populates helpers from LLM response' do
         result = proposer.propose_concept(name: 'lex-enriched', category: :cognition, description: 'enriched')
         expect(result[:proposal][:helpers]).not_to be_empty
@@ -395,6 +405,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       result = proposer.evaluate_proposal(proposal_id: 'nonexistent')
       expect(result[:success]).to be false
       expect(result[:error]).to eq(:not_found)
+    end
+
+    it 'accepts an explicit zero fallback score without displacing supplied scores' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: { fallback_score: 0 } } }) do
+        evaluation = proposer.evaluate_proposal(proposal_id: proposal_id)
+        expect(evaluation).to include(approved: false, auto_approved: false)
+        expect(evaluation[:proposal][:scores].values.uniq).to eq([0])
+        explicit = evaluation[:proposal][:scores].transform_values { 0.95 }
+        expect(proposer.evaluate_proposal(proposal_id: proposal_id, scores: explicit)).to include(approved: true, auto_approved: true)
+      end
+    end
+
+    it 'rejects an automatic approval fallback or invalid distribution before recording a proposal' do
+      targets = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.to_h { |category| [category, 0] }
+      [{ fallback_score: 0.9 }, { fallback_score: -1 }, { enrich: 'false' }, { target_distribution: targets },
+       { target_distribution: { unknown: 0.1 } }, { target_distribution: { safety: Float::NAN } }].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: invalid } }) do
+          expect { proposer.propose_concept(name: 'lex-invalid') }.to raise_error(ArgumentError, /proposals/)
+        end
+      end
+      expect(proposer.list_proposals[:count]).to eq(1)
     end
 
     it 'evaluates with default scores' do

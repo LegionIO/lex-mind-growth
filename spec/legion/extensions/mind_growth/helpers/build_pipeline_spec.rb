@@ -30,6 +30,40 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
     end
   end
 
+  describe '#run_stage!' do
+    it 'shares the configured failure limit across stages and stops when it runs out' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { build: { max_fix_attempts: 2 } } }) do
+        attempts = 0
+        pipeline.run_stage!(stage: :scaffold, trace: true) { { success: (attempts += 1) == 2, error: 'retry' } }
+        pipeline.run_stage!(stage: :implement) { { success: false, error: 'no implementation' } }
+        expect { |block| pipeline.run_stage!(stage: :test, &block) }.not_to yield_control
+        expect(pipeline).to be_failed
+        expect(pipeline.errors.map { |error| error[:stage] }).to eq(%i[scaffold implement])
+      end
+    end
+
+    it 'rejects invalid limits and settings that exceed the permitted work' do
+      [{ max_fix_attempts: 0 }, { max_fix_attempts: 4 }, { max_fix_attempts: false },
+       { timeout_ms: 0 }, { timeout_ms: 600_001 }, { timeout_ms: 1.5 }].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { mind_growth: { build: invalid } }) do
+          expect { described_class.new(proposal: proposal) }.to raise_error(ArgumentError, /build\./)
+        end
+      end
+    end
+
+    it 'takes the budget at construction and checks the deadline before starting a stage' do
+      limited = Legion::Settings.with_overlay(extensions: { mind_growth: { build: { timeout_ms: 100 } } }) do
+        described_class.new(proposal: proposal)
+      end
+      allow(limited).to receive(:duration_ms).and_return(100)
+      expect { |block| limited.run_stage!(stage: :scaffold, &block) }.not_to yield_control
+      expect(limited).to be_failed
+      expect(limited.errors.last).to include(stage: :scaffold, error: 'build timeout exceeded')
+      allow(pipeline).to receive(:duration_ms).and_return(100)
+      expect(pipeline).not_to be_timed_out
+    end
+  end
+
   describe '#advance!' do
     context 'with successful result' do
       it 'advances to next stage' do
@@ -64,8 +98,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
         expect(pipeline.stage).to eq(:scaffold)
       end
 
-      it 'transitions to :failed after MAX_FIX_ATTEMPTS errors' do
-        Legion::Extensions::MindGrowth::Helpers::Constants::MAX_FIX_ATTEMPTS.times do
+      it 'transitions to :failed after three errors by default' do
+        3.times do
           pipeline.advance!({ success: false, error: 'repeated error' })
         end
         expect(pipeline.stage).to eq(:failed)
@@ -100,7 +134,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
 
     context 'when already failed' do
       before do
-        Legion::Extensions::MindGrowth::Helpers::Constants::MAX_FIX_ATTEMPTS.times do
+        3.times do
           pipeline.advance!({ success: false, error: 'err' })
         end
       end
@@ -123,7 +157,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
       expect(pipeline.timed_out?).to be false
     end
 
-    it 'returns true when duration exceeds BUILD_TIMEOUT_MS' do
+    it 'returns true when duration exceeds the default ten minutes' do
       pipeline.instance_variable_set(:@started_at, Time.now.utc - 700)
       expect(pipeline.timed_out?).to be true
     end
@@ -165,8 +199,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
       expect(pipeline.failed?).to be false
     end
 
-    it 'returns true after MAX_FIX_ATTEMPTS failures' do
-      Legion::Extensions::MindGrowth::Helpers::Constants::MAX_FIX_ATTEMPTS.times do
+    it 'returns true after three failures by default' do
+      3.times do
         pipeline.advance!({ success: false, error: 'err' })
       end
       expect(pipeline.failed?).to be true

@@ -285,6 +285,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
         expect(result[:iterations]).to eq(5)
       end
 
+      it 'uses the configured iteration count unless the caller provides one' do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { benchmark_iterations: 2 } }) do
+          expect(tester.benchmark_tick[:iterations]).to eq(2)
+          expect(tester.benchmark_tick(iterations: 1)[:iterations]).to eq(1)
+          expect(Legion::Gaia).to have_received(:heartbeat).exactly(3).times
+        end
+      end
+
       it 'respects a custom iterations count' do
         result = tester.benchmark_tick(iterations: 3)
         expect(result[:iterations]).to eq(3)

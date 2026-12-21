@@ -10,40 +10,14 @@ module Legion
             proposed evaluating approved rejected building testing passing wired active degraded pruned build_failed
           ].freeze
 
-          # Cognitive categories and target distribution
+          # Cognitive categories
           CATEGORIES = %i[cognition perception introspection safety communication memory motivation coordination].freeze
-
-          TARGET_DISTRIBUTION = {
-            cognition:     0.30,
-            perception:    0.15,
-            introspection: 0.12,
-            safety:        0.12,
-            communication: 0.10,
-            memory:        0.10,
-            motivation:    0.06,
-            coordination:  0.05
-          }.freeze
 
           # Evaluation dimensions
           EVALUATION_DIMENSIONS = %i[novelty fit cognitive_value implementability composability].freeze
-          MIN_DIMENSION_SCORE   = 0.6
-          AUTO_APPROVE_THRESHOLD = 0.9
-
-          # Build pipeline
-          MAX_FIX_ATTEMPTS  = 3
-          BUILD_TIMEOUT_MS  = 600_000 # 10 minutes
-
-          # Reference cognitive models
-          COGNITIVE_MODELS = %i[global_workspace free_energy dual_process somatic_marker working_memory].freeze
 
           # Governance
-          QUORUM                   = 3
-          REJECTION_COOLDOWN_HOURS = 24
-          GOVERNANCE_STATUSES      = %i[pending approved rejected expired].freeze
-
-          # Swarm consensus
-          CONSENSUS_THRESHOLD               = 0.67
-          DISAGREEMENT_ESCALATION_THRESHOLD = 0.5
+          GOVERNANCE_STATUSES = %i[pending approved rejected expired].freeze
 
           # Risk assessment
           RISK_TIERS = %i[low medium high critical].freeze

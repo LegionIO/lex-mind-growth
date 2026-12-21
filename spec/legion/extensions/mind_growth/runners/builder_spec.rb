@@ -127,6 +127,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         expect(result[:pipeline][:stage]).to eq(:complete)
       end
 
+      it 'uses one configured attempt without changing the next build' do
+        generate = Legion::Extensions::Codegen::Runners::Generate
+        allow(generate).to receive(:scaffold_extension).and_return(success: false, error: 'unavailable')
+        Legion::Settings.with_overlay(extensions: { mind_growth: { build: { max_fix_attempts: 1 } } }) do
+          result = builder.build_extension(proposal_id: proposal_id)
+          expect(result[:pipeline]).to include(stage: :failed, errors: [include(stage: :scaffold)])
+          expect(generate).to have_received(:scaffold_extension).once
+        end
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result[:pipeline][:errors].length).to eq(3)
+        expect(generate).to have_received(:scaffold_extension).exactly(4).times
+      end
+
+      it 'rejects an invalid budget before transitioning the proposal or invoking codegen' do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { build: { timeout_ms: 0 } } }) do
+          expect { builder.build_extension(proposal_id: proposal_id) }.to raise_error(ArgumentError, /build.timeout_ms/)
+        end
+        expect(Legion::Extensions::Codegen::Runners::Generate).not_to have_received(:scaffold_extension)
+        expect(builder.build_status(proposal_id: proposal_id)[:status]).to eq(:proposed)
+      end
+
       it 'pipeline fails when scaffold fails' do
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: false, error: 'disk full' })

@@ -16,7 +16,7 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 2. **Propose** — generate concept proposals for missing capabilities, scored on novelty, fit, cognitive value, implementability, and composability. Optional LLM enrichment and redundancy checking.
 3. **Build** — execute the staged build pipeline (scaffold, implement, test, validate, register). Registration requires the consolidated metacognition registry. Other optional stages retain stub behavior when their dependencies are unavailable; a stub result is not evidence that code was generated or tested.
 4. **Validate** — confirm proposal structure and fitness of live extensions
-5. **Govern** — vote-based governance with quorum, cooldown, and risk tiers
+5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
 7. **Evolve** — evolutionary pressure: select weak extensions for improvement, merge, replace. Competitive tournament evolution (v0.2.1).
 8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
@@ -101,6 +101,22 @@ individual settings. The example shows the defaults.
       "base_path": null,
       "growth_cycle_seconds": 3600,
       "tick_budget_ms": 5000,
+      "benchmark_iterations": 5,
+      "build": {
+        "max_fix_attempts": 3,
+        "timeout_ms": 600000
+      },
+      "governance": {
+        "quorum": 3,
+        "min_dimension_score": 0.6,
+        "auto_approve_threshold": 0.9
+      },
+      "dream_ideation": {
+        "max_proposals": 2,
+        "novelty_bonus": 0.15,
+        "min_agenda_weight": 0.1,
+        "max_agenda_weight": 1.0
+      },
       "practice": {
         "history_limit": 256,
         "window_seconds": 2592000,
@@ -114,7 +130,8 @@ individual settings. The example shows the defaults.
         "max_grades": 256
       },
       "proposal_persistence": {
-        "ttl_seconds": 604800
+        "ttl_seconds": 604800,
+        "rehydrate_proposals": true
       },
       "proposals": {
         "recommendation_limit": 10,
@@ -122,7 +139,19 @@ individual settings. The example shows the defaults.
         "list_limit": 20,
         "capacity": 500,
         "redundancy_candidate_limit": 20,
-        "redundancy_threshold": 0.8
+        "redundancy_threshold": 0.8,
+        "enrich": true,
+        "fallback_score": 0.7,
+        "target_distribution": {
+          "cognition": 0.3,
+          "perception": 0.15,
+          "introspection": 0.12,
+          "safety": 0.12,
+          "communication": 0.1,
+          "memory": 0.1,
+          "motivation": 0.06,
+          "coordination": 0.05
+        }
       },
       "evolution": {
         "candidate_count": 3,
@@ -138,6 +167,7 @@ individual settings. The example shows the defaults.
         "latency_scale_ms": 5000,
         "default_impact_score": 0.5,
         "default_health_score": 1.0,
+        "unranked_percentile": 50.0,
         "fitness_weights": {
           "invocation_rate": 0.25,
           "impact_score": 0.3,
@@ -165,7 +195,7 @@ individual settings. The example shows the defaults.
 }
 ```
 
-Use positive integers for counts and durations. Practice requires `min_failures <= attempt_limit <= history_limit`.
+Use positive integers for counts and durations except where zero is explicitly supported. Practice requires `min_failures <= attempt_limit <= history_limit`.
 Both forecast thresholds must fit within `max_grades`. An invalid policy raises
 `ArgumentError` before the analyzer processes evidence. Practice keeps only the most
 recent `history_limit` outcomes and rejects longer lists of consumed IDs. Forecast
@@ -176,6 +206,8 @@ to the next person, task, or call.
 `proposal_persistence.ttl_seconds` controls the lifetime of new proposal, index
 and vote cache writes. Each proposal and its index use the same value, even
 if settings change during a write. Existing keys keep their expiry until rewritten.
+Set `proposal_persistence.rehydrate_proposals` to `false` to start new proposal
+stores empty. Existing stores and saved governance votes stay intact.
 
 `proposals.recommendation_limit` applies to both gap analysis and priority
 recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
@@ -183,6 +215,23 @@ proposal listings. `capacity` bounds the in-memory proposal store, keeping the
 newest proposals. The semantic check compares the latest
 `redundancy_candidate_limit` entries. The prompt and decision use one
 `redundancy_threshold` snapshot. Exact name matches always block a proposal.
+`enrich` controls whether a proposal requests model-generated details by default.
+An explicit `enrich:` takes precedence. Scoring and redundancy checks are independent.
+If no scores are supplied and model scoring is unavailable, each dimension uses
+`fallback_score`. Set it from zero up to, but excluding, 0.9. This keeps fallback
+scores below the automatic approval floor.
+
+`proposals.target_distribution` supplies relative weights for suggested categories
+and dream agenda gaps. Use values from zero to one with at least one positive
+weight. Each operation divides by the sum of the weights, so a partial change
+keeps the remaining categories in proportion. Zero excludes a category from
+automatic suggestions and gap items.
+
+`dream_ideation.max_proposals` limits dream proposals. Set it to zero to suppress
+generation unless the caller supplies a count. `novelty_bonus` can range from zero
+to one. Agenda weights scale with the uncovered share of the category target,
+subject to `0 <= min_agenda_weight <= max_agenda_weight <= 1`. Items keep the
+`:architectural_gap` type and their original coverage metadata.
 
 `evolution.candidate_count` controls direct improvement selection and
 `summary_count` controls the summary. Explicit `count:`, `limit:` and
@@ -205,6 +254,12 @@ The invocation term uses a logarithmic scale. At `invocation_count + 1` equal
 to `invocation_scale`, it reaches full weight. The scale must exceed one.
 Latency reaches its full penalty at `latency_scale_ms`. Missing impact and
 health use the configured default scores in the range zero to one.
+`unranked_percentile` supplies a rank from zero to 100 only when there is no
+comparison population.
+
+Use `Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: row)`
+for one observation. The `rank`, `prune_candidates` and `improvement_candidates`
+methods accept `extensions: rows`. All four continue to accept a positional input.
 
 Fitness weights are signed. Set rewards between zero and one, with at least
 one positive reward, and penalties between minus one and zero. The final
@@ -313,7 +368,20 @@ per-request `base_path` overrides must stay within the configured directory.
 The timer, governance callbacks and parallel swarm builds share the same gate.
 The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
 `tick_budget_ms` is the reporting threshold for a probe or heartbeat benchmark.
-Both require positive integers. `RiskAssessor` evaluates every candidate before a build.
+Both require positive integers. `benchmark_iterations` sets the default heartbeat
+sample count. An explicit `iterations:` takes precedence.
+
+Each build reads `build.max_fix_attempts` and `build.timeout_ms` once at the start.
+The failure budget covers all stages together. Set it to one to stop on the first
+failure. It cannot exceed three. The elapsed time budget cannot exceed 600,000 ms.
+The pipeline checks the time before and after each stage attempt. A running stage
+can finish after the deadline, but the pipeline will fail and start no further work.
+
+To tighten governance, raise `governance.quorum` above three votes or increase the
+score thresholds. `min_dimension_score` must be at least 0.6. The automatic threshold
+`auto_approve_threshold` must be at least 0.9 and at least the minimum dimension score.
+Neither can exceed one. All five dimensions must meet the applicable threshold.
+`RiskAssessor` evaluates every unattended candidate before a build.
 
 | Risk | Unattended behavior |
 |------|---------------------|

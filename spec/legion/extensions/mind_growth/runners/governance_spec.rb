@@ -248,8 +248,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
       expect(result[:total]).to eq(0)
     end
 
-    it 'requires exactly QUORUM votes for non-pending verdict' do
-      quorum = Legion::Extensions::MindGrowth::Helpers::Constants::QUORUM
+    it 'can require more votes without allowing the caller to lower the quorum' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { governance: { quorum: 4 } } }) do
+        3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
+        expect(governance.tally_votes(proposal_id: proposal.id, quorum: 1)[:verdict]).to eq(:pending)
+        governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: 'final')
+        expect(governance.tally_votes(proposal_id: proposal.id)[:verdict]).to eq(:approved)
+      end
+    end
+
+    it 'requires exactly three votes for a non-pending verdict by default' do
+      quorum = 3
       (quorum - 1).times { |i| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "a#{i}") }
       result = governance.tally_votes(proposal_id: proposal.id)
       expect(result[:verdict]).to eq(:pending)
@@ -433,12 +442,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
   # ─── constant checks ──────────────────────────────────────────────────────
 
   describe 'constants' do
-    it 'QUORUM is 3' do
-      expect(Legion::Extensions::MindGrowth::Helpers::Constants::QUORUM).to eq(3)
+    it 'defaults to a quorum of three' do
+      expect(governance.settings[:governance][:quorum]).to eq(3)
     end
 
-    it 'REJECTION_COOLDOWN_HOURS is 24' do
-      expect(Legion::Extensions::MindGrowth::Helpers::Constants::REJECTION_COOLDOWN_HOURS).to eq(24)
+    it 'refuses to record votes if a configuration tries to bypass the voting floor' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { governance: { quorum: 2 } } }) do
+        expect { governance.vote_on_proposal(proposal_id: 'pending', vote: :approve) }.to raise_error(ArgumentError, /governance.quorum/)
+      end
+      expect(governance.tally_votes(proposal_id: 'pending')[:total]).to eq(0)
     end
 
     it 'GOVERNANCE_STATUSES includes :pending, :approved, :rejected, :expired' do

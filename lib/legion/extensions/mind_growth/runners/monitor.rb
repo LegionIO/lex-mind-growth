@@ -48,7 +48,7 @@ module Legion
                            rank = all_impacts.count { |i| i <= impact }
                            (rank.to_f / all_impacts.size * 100).round(1)
                          else
-                           50.0
+                           evolution[:unranked_percentile]
                          end
 
             { success: true, extension_name: name, impact: impact, rank_percentile: percentile }

@@ -18,8 +18,7 @@ module Legion
 
           extend self
 
-          BOTTOM_PERCENTILE          = 0.05
-          INELIGIBLE_STATUSES        = %i[building testing].freeze
+          INELIGIBLE_STATUSES = %i[building testing].freeze
 
           def select_for_improvement(extensions:, count: nil, **)
             evolution = settings[:evolution]

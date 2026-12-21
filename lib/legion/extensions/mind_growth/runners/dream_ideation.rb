@@ -7,15 +7,15 @@ module Legion
     module MindGrowth
       module Runners
         module DreamIdeation
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
           extend self
 
-          DREAM_NOVELTY_BONUS = 0.15
-
-          # Agenda item weight by how underrepresented the category is
-          MAX_AGENDA_WEIGHT = 1.0
-          MIN_AGENDA_WEIGHT = 0.1
-
-          def generate_dream_proposals(existing_extensions: nil, max_proposals: 2, **)
+          def generate_dream_proposals(existing_extensions: nil, max_proposals: nil, **)
+            dream = settings[:dream_ideation]
+            validate_dream!(dream: dream)
+            max_proposals = dream[:max_proposals] if max_proposals.nil?
             gap_result = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
             return { success: false, error: :gap_analysis_failed } unless gap_result[:success]
 
@@ -36,7 +36,7 @@ module Legion
               proposal.origin = :dream
 
               # Apply novelty bonus to the proposal's scores for dream-originated concepts
-              apply_novelty_bonus(proposal)
+              apply_novelty_bonus(proposal: proposal, bonus: dream[:novelty_bonus])
 
               Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
               proposals << proposal.to_h
@@ -50,17 +50,23 @@ module Legion
             gap_result = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
             return { success: false, error: :gap_analysis_failed } unless gap_result[:success]
 
-            target = Legion::Extensions::MindGrowth::Helpers::Constants::TARGET_DISTRIBUTION
+            growth = settings
+            dream = growth[:dream_ideation]
+            validate_dream!(dream: dream)
+            validate_proposals!(proposals: growth[:proposals])
+            targets = growth[:proposals][:target_distribution]
+            total = targets.values.sum
             models = gap_result[:models] || []
 
             coverage_by_cat = build_coverage_by_category(models)
 
-            items = target.filter_map do |category, target_pct|
+            items = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.filter_map do |category|
+              target_pct = targets[category].fdiv(total)
               actual_pct = coverage_by_cat[category] || 0.0
               gap        = (target_pct - actual_pct).clamp(0.0, 1.0)
               next if gap <= 0.0
 
-              weight = ((gap / target_pct) * MAX_AGENDA_WEIGHT).clamp(MIN_AGENDA_WEIGHT, MAX_AGENDA_WEIGHT).round(3)
+              weight = (gap.fdiv(target_pct) * dream[:max_agenda_weight]).clamp(dream[:min_agenda_weight], dream[:max_agenda_weight]).round(3)
 
               { type:    :architectural_gap,
                 content: { gap_name: category, model: :target_distribution, coverage: actual_pct },
@@ -88,9 +94,20 @@ module Legion
 
           private
 
-          def apply_novelty_bonus(proposal)
+          def validate_dream!(dream:)
+            unless dream.is_a?(Hash) && dream[:max_proposals].is_a?(Integer) && dream[:max_proposals] >= 0
+              raise ArgumentError, 'dream_ideation.max_proposals must be a nonnegative integer'
+            end
+            raise ArgumentError, 'dream_ideation.novelty_bonus must be in 0..1' unless unit?(value: dream[:novelty_bonus])
+            return if unit?(value: dream[:min_agenda_weight]) && unit?(value: dream[:max_agenda_weight]) &&
+                      dream[:min_agenda_weight] <= dream[:max_agenda_weight]
+
+            raise ArgumentError, 'dream_ideation requires 0 <= min_agenda_weight <= max_agenda_weight <= 1'
+          end
+
+          def apply_novelty_bonus(proposal:, bonus:)
             current_novelty = proposal.scores[:novelty] || 0.0
-            boosted = (current_novelty + DREAM_NOVELTY_BONUS).clamp(0.0, 1.0).round(3)
+            boosted = (current_novelty + bonus).clamp(0.0, 1.0).round(3)
             proposal.scores[:novelty] = boosted
           end
 

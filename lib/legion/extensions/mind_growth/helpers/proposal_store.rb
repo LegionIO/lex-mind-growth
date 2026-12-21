@@ -15,7 +15,15 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Logging::Helper
 
-          def initialize(rehydrate: true, **)
+          def initialize(rehydrate: nil, **)
+            if rehydrate.nil?
+              retention = settings[:proposal_persistence]
+              raise ArgumentError, 'proposal_persistence must be a hash' unless retention.is_a?(Hash)
+
+              rehydrate = retention[:rehydrate_proposals]
+            end
+            raise ArgumentError, 'proposal_persistence.rehydrate_proposals must be boolean' unless [true, false].include?(rehydrate)
+
             @proposals   = {}
             @mutex       = Mutex.new
             @persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new

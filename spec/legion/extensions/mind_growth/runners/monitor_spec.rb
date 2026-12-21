@@ -175,6 +175,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
       expect(result[:rank_percentile]).to eq(50.0)
     end
 
+    it 'uses the configured zero percentile only when there is no comparison population' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { evolution: { unranked_percentile: 0 } } }) do
+        expect(monitor.impact_score(extension: healthy_ext)[:rank_percentile]).to eq(0)
+        expect(monitor.impact_score(extension: healthy_ext, extensions: [healthy_ext])[:rank_percentile]).to eq(100)
+      end
+    end
+
     it 'returns 100.0 percentile for top extension in list' do
       exts = [
         { name: 'low', impact_score: 0.1 },

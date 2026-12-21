@@ -25,6 +25,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator do
 
   let(:default_extension) { {} }
 
+  it 'accepts keyword input and surplus context while preserving the published positional contracts' do
+    rows = [poor_extension, healthy_extension]
+    expect(evaluator.fitness(extension: healthy_extension, task_id: 't1')).to eq(evaluator.fitness(healthy_extension))
+    expect(evaluator.fitness(**healthy_extension)).to eq(evaluator.fitness(extension: healthy_extension))
+    expect(evaluator.rank(extensions: rows, task_id: 't1')).to eq(evaluator.rank(rows))
+    expect(evaluator.prune_candidates(extensions: rows, task_id: 't1')).to eq(evaluator.prune_candidates(rows))
+    expect(evaluator.improvement_candidates(extensions: rows, task_id: 't1')).to eq(evaluator.improvement_candidates(rows))
+  end
+
   describe '.fitness' do
     it 'returns a float between 0 and 1' do
       score = evaluator.fitness(healthy_extension)

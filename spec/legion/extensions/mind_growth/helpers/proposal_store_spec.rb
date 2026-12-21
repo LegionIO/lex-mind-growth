@@ -24,6 +24,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     p
   end
 
+  describe 'cache rehydration' do
+    it 'honors a false default while allowing an explicit per-store choice' do
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = instance_double(persistence_class, load_all_proposals: { proposal.id => proposal.to_h })
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: { rehydrate_proposals: false } } }) do
+        expect(described_class.new.all).to be_empty
+        expect(persistence).not_to have_received(:load_all_proposals)
+        expect(described_class.new(rehydrate: true).all.map(&:id)).to eq([proposal.id])
+      end
+      expect(described_class.new.all.map(&:id)).to eq([proposal.id])
+      expect(persistence).to have_received(:load_all_proposals).twice
+    end
+
+    it 'rejects ambiguous rehydration options' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: { rehydrate_proposals: 'false' } } }) do
+        expect { described_class.new }.to raise_error(ArgumentError, /rehydrate_proposals/)
+      end
+    end
+  end
+
   describe '#store and #get' do
     it 'stores and retrieves a proposal by id' do
       store.store(proposal)

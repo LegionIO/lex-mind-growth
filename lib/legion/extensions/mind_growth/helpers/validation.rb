@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/constants'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -21,15 +23,42 @@ module Legion
           def validate_proposals!(proposals:)
             validate_counts!(section: :proposals, values: proposals,
                              keys: %i[recommendation_limit max_proposals list_limit redundancy_candidate_limit capacity])
-            return if unit?(value: proposals[:redundancy_threshold]) && proposals[:redundancy_threshold].positive?
+            unless unit?(value: proposals[:redundancy_threshold]) && proposals[:redundancy_threshold].positive?
+              raise ArgumentError, 'proposals.redundancy_threshold must be a positive fraction no greater than 1'
+            end
+            raise ArgumentError, 'proposals.enrich must be boolean' unless [true, false].include?(proposals[:enrich])
+            unless unit?(value: proposals[:fallback_score]) && proposals[:fallback_score] < Legion::Extensions::MindGrowth::AUTO_APPROVAL_FLOOR
+              raise ArgumentError, 'proposals.fallback_score must be nonnegative and below the automatic approval floor'
+            end
 
-            raise ArgumentError, 'proposals.redundancy_threshold must be a positive fraction no greater than 1'
+            targets = proposals[:target_distribution]
+            categories = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES
+            return if targets.is_a?(Hash) && targets.size == categories.size && categories.all? { |key| unit?(value: targets[key]) } &&
+                      targets.values.any?(&:positive?)
+
+            raise ArgumentError, 'proposals.target_distribution requires a weight in 0..1 per category and at least one positive weight'
+          end
+
+          def validate_governance!(governance:)
+            validate_counts!(section: :governance, values: governance, keys: [:quorum])
+            if governance[:quorum] < Legion::Extensions::MindGrowth::QUORUM_FLOOR
+              raise ArgumentError, 'governance.quorum must meet the minimum voting requirement'
+            end
+            unless unit?(value: governance[:min_dimension_score], minimum: Legion::Extensions::MindGrowth::APPROVAL_FLOOR)
+              raise ArgumentError, 'governance.min_dimension_score must meet the approval floor and cannot exceed one'
+            end
+            return if unit?(value: governance[:auto_approve_threshold], minimum: Legion::Extensions::MindGrowth::AUTO_APPROVAL_FLOOR) &&
+                      governance[:auto_approve_threshold] >= governance[:min_dimension_score]
+
+            raise ArgumentError, 'governance.auto_approve_threshold must meet both approval floors and cannot exceed one'
           end
 
           def validate_evolution!(evolution:)
             validate_counts!(section: :evolution, values: evolution,
                              keys: %i[candidate_count summary_count min_invocations high_latency_ms invocation_scale latency_scale_ms])
             raise ArgumentError, 'evolution.invocation_scale must be greater than one' unless evolution[:invocation_scale] > 1
+
+            raise ArgumentError, 'evolution.unranked_percentile must be in 0..100' unless unit?(value: evolution[:unranked_percentile], maximum: 100)
 
             %i[prune_threshold default_impact_score default_health_score].each do |key|
               raise ArgumentError, "evolution.#{key} must be a fraction between 0 and 1" unless unit?(value: evolution[key])

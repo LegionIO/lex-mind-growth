@@ -10,6 +10,8 @@ module Legion
       module Runners
         module Governance
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
 
@@ -31,6 +33,7 @@ module Legion
             vote_sym = vote.to_sym
             return { success: false, error: :invalid_vote } unless VOTE_VALUES.include?(vote_sym)
 
+            validate_governance!(governance: settings[:governance])
             snapshot = @votes_mutex.synchronize do
               votes_store[proposal_id] ||= []
               votes_store[proposal_id] << { vote: vote_sym, agent_id: agent_id.to_s, rationale: rationale,
@@ -94,13 +97,15 @@ module Legion
           end
 
           def tally_votes(proposal_id:, **)
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
             ballots = @votes_mutex.synchronize { (votes_store[proposal_id] || []).dup }
 
             approve_count = ballots.count { |b| b[:vote] == :approve }
             reject_count  = ballots.count { |b| b[:vote] == :reject }
             total         = ballots.size
 
-            verdict = if total < Legion::Extensions::MindGrowth::Helpers::Constants::QUORUM
+            verdict = if total < governance[:quorum]
                         :pending
                       elsif approve_count > reject_count
                         :approved

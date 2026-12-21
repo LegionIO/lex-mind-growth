@@ -1,31 +1,57 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
+
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         class BuildPipeline
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
           STAGES = %i[scaffold implement test validate register complete failed].freeze
 
           attr_reader :proposal, :stage, :errors, :artifacts, :started_at, :completed_at
 
-          def initialize(proposal)
-            @proposal     = proposal
-            @stage        = :scaffold
-            @errors       = []
-            @artifacts    = {}
-            @started_at   = Time.now.utc
-            @completed_at = nil
+          def initialize(item = nil, proposal: item, **)
+            raise ArgumentError, 'proposal is required' if proposal.nil?
+
+            # The retry loop and failure counter must use the same budget for this build.
+            build = settings[:build]
+            validate_counts!(section: :build, values: build, keys: %i[max_fix_attempts timeout_ms])
+            if build[:max_fix_attempts] > Legion::Extensions::MindGrowth::BUILD_FAILURE_CEILING
+              raise ArgumentError, 'build.max_fix_attempts exceeds the build failure ceiling'
+            end
+            if build[:timeout_ms] > Legion::Extensions::MindGrowth::BUILD_DURATION_CEILING_MS
+              raise ArgumentError, 'build.timeout_ms exceeds the build duration ceiling'
+            end
+
+            @max_fix_attempts = build[:max_fix_attempts]
+            @timeout_ms       = build[:timeout_ms]
+            @proposal         = proposal
+            @stage            = :scaffold
+            @errors           = []
+            @artifacts        = {}
+            @started_at       = Time.now.utc
+            @completed_at     = nil
+          end
+
+          def run_stage!(stage:, **)
+            return unless stage == @stage && !complete? && !failed?
+
+            @max_fix_attempts.times do
+              return expire! if timed_out?
+
+              advance!(yield)
+              break unless @stage == stage
+            end
           end
 
           def advance!(result)
             return if complete? || failed?
-
-            if timed_out?
-              @errors << { stage: @stage, error: 'build timeout exceeded', at: Time.now.utc }
-              @stage = :failed
-              return
-            end
+            return expire! if timed_out?
 
             if result[:success]
               @artifacts[@stage] = result
@@ -34,7 +60,7 @@ module Legion
               @completed_at = Time.now.utc if @stage == :complete
             else
               @errors << { stage: @stage, error: result[:error], at: Time.now.utc }
-              @stage = :failed if @errors.size >= Helpers::Constants::MAX_FIX_ATTEMPTS
+              @stage = :failed if @errors.size >= @max_fix_attempts
             end
           end
 
@@ -47,7 +73,7 @@ module Legion
           end
 
           def timed_out?
-            duration_ms >= Helpers::Constants::BUILD_TIMEOUT_MS
+            duration_ms >= @timeout_ms
           end
 
           def to_h
@@ -65,6 +91,13 @@ module Legion
           def duration_ms
             end_time = @completed_at || Time.now.utc
             ((end_time - @started_at) * 1000).round
+          end
+
+          private
+
+          def expire!
+            @errors << { stage: @stage, error: 'build timeout exceeded', at: Time.now.utc }
+            @stage = :failed
           end
         end
       end

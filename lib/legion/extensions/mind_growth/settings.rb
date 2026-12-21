@@ -5,24 +5,40 @@ require 'legion/settings'
 module Legion
   module Extensions
     module MindGrowth
+      # Operators can shorten builds or require stronger approval, never weaken these safeguards.
+      BUILD_FAILURE_CEILING = 3
+      BUILD_DURATION_CEILING_MS = 600_000
+      APPROVAL_FLOOR = 0.6
+      AUTO_APPROVAL_FLOOR = 0.9
+      QUORUM_FLOOR = 3
+
       def self.default_settings(**)
         {
           autonomous_build:     false,
           base_path:            nil,
           growth_cycle_seconds: 3600,
           tick_budget_ms:       5000,
+          benchmark_iterations: 5,
+          build:                { max_fix_attempts: BUILD_FAILURE_CEILING, timeout_ms: BUILD_DURATION_CEILING_MS },
+          governance:           { quorum: QUORUM_FLOOR, min_dimension_score: APPROVAL_FLOOR, auto_approve_threshold: AUTO_APPROVAL_FLOOR },
+          dream_ideation:       { max_proposals: 2, novelty_bonus: 0.15, min_agenda_weight: 0.1, max_agenda_weight: 1.0 },
           forecast_calibration: { miss_limit: 2, recovery_hits: 2, max_grades: 256 },
           practice:             { history_limit: 256, window_seconds: 2_592_000, attempt_limit: 12, citation_limit: 4, min_failures: 2 },
-          proposal_persistence: { ttl_seconds: 604_800 },
+          proposal_persistence: { ttl_seconds: 604_800, rehydrate_proposals: true },
           proposals:            {
             recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500,
-            redundancy_candidate_limit: 20, redundancy_threshold: 0.8
+            redundancy_candidate_limit: 20, redundancy_threshold: 0.8, enrich: true, fallback_score: 0.7,
+            target_distribution: {
+              cognition: 0.30, perception: 0.15, introspection: 0.12, safety: 0.12,
+              communication: 0.10, memory: 0.10, motivation: 0.06, coordination: 0.05
+            }
           },
           evolution:            {
             candidate_count: 3, summary_count: 5,
             prune_threshold: 0.2, improvement_threshold: 0.4, speciation_drift_threshold: 0.5,
             min_invocations: 5, high_error_rate: 0.2, high_latency_ms: 1000, low_impact: 0.3,
             invocation_scale: 1000, latency_scale_ms: 5000, default_impact_score: 0.5, default_health_score: 1.0,
+            unranked_percentile: 50.0,
             fitness_weights: { invocation_rate: 0.25, impact_score: 0.30, health: 0.25, error_penalty: -0.15, latency_penalty: -0.05 },
             health_levels: { excellent: 0.8, good: 0.6, fair: 0.4, degraded: 0.2 }
           },

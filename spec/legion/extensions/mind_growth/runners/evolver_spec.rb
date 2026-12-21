@@ -379,9 +379,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
 
   # ─── constants ─────────────────────────────────────────────────────────────
 
-  describe 'constants' do
-    it 'defines BOTTOM_PERCENTILE as 0.05' do
-      expect(described_class::BOTTOM_PERCENTILE).to eq(0.05)
+  describe 'selection defaults' do
+    it 'limits selection by configured count even in large populations' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { evolution: { candidate_count: 2 } } }) do
+        expect(evolver.select_for_improvement(extensions: Array.new(100, high_ext))[:count]).to eq(2)
+      end
     end
 
     it 'uses the default speciation boundary at exactly 0.5' do

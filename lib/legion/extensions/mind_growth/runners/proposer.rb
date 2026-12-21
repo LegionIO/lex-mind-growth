@@ -32,8 +32,11 @@ module Legion
             { success: true, models: analysis, recommendations: recommendations.first(limit) }
           end
 
-          def propose_concept(category: nil, description: nil, name: nil, enrich: true, **)
-            cat          = category&.to_sym || suggest_category
+          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, **)
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            enrich = proposals[:enrich] if enrich.nil?
+            cat          = category&.to_sym || suggest_category(targets: proposals[:target_distribution])
             gem_name     = name || "lex-#{SecureRandom.hex(4)}"
             mod_name     = derive_module_name(gem_name)
             desc         = description || "Proposed #{cat} extension"
@@ -67,7 +70,12 @@ module Legion
             proposal = proposal_store.get(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            eval_scores = scores || score_with_llm(proposal) || default_scores
+            eval_scores = scores || score_with_llm(proposal)
+            unless eval_scores
+              proposals = settings[:proposals]
+              validate_proposals!(proposals: proposals)
+              eval_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, proposals[:fallback_score]] }
+            end
             proposal.evaluate!(eval_scores)
             proposal_store.update(proposal)
             log.info "[mind_growth:proposer] evaluated #{proposal.name}: #{proposal.status}"
@@ -115,11 +123,13 @@ module Legion
             gem_name.to_s.delete_prefix('lex-').split('-').map(&:capitalize).join
           end
 
-          def suggest_category
-            target = Legion::Extensions::MindGrowth::Helpers::Constants::TARGET_DISTRIBUTION
+          def suggest_category(targets:)
             actual = category_distribution
-            # Pick the category with the largest gap between target and actual proportion
-            target.max_by { |cat, pct| pct - (actual[cat] || 0.0) }[0]
+            total = targets.values.sum
+            eligible = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.select { |category| targets[category].positive? }
+            eligible.max_by do |category|
+              targets[category].fdiv(total) - actual.fetch(category, 0.0)
+            end
           end
 
           def category_distribution
@@ -209,10 +219,6 @@ module Legion
               Return ONLY a JSON object (no markdown fencing) with these five keys and float values:
               {"novelty": 0.0, "fit": 0.0, "cognitive_value": 0.0, "implementability": 0.0, "composability": 0.0}
             PROMPT
-          end
-
-          def default_scores
-            Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.7] }
           end
 
           def check_redundancy(name, description)

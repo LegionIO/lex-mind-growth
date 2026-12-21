@@ -17,16 +17,16 @@ module Legion
             proposal = find_proposal(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal)
+            pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
             proposal.transition!(:building)
             persist_proposal(proposal)
             base_path ||= ::Dir.pwd
 
-            run_stage(pipeline, :scaffold,  -> { scaffold_stage(proposal, base_path) })
-            run_stage(pipeline, :implement, -> { implement_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :test,      -> { test_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :validate,  -> { validate_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :register,  -> { register_stage(proposal) }) unless pipeline.failed?
+            pipeline.run_stage!(stage: :scaffold) { scaffold_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :implement) { implement_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :test) { test_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :validate) { validate_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :register) { register_stage(proposal) }
 
             proposal.transition!(pipeline.complete? ? :passing : :build_failed)
             persist_proposal(proposal)
@@ -49,18 +49,6 @@ module Legion
 
           def persist_proposal(proposal)
             Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-          end
-
-          def run_stage(pipeline, stage, callable)
-            return if pipeline.stage != stage
-
-            max_attempts = Legion::Extensions::MindGrowth::Helpers::Constants::MAX_FIX_ATTEMPTS
-            max_attempts.times do
-              result = callable.call
-              pipeline.advance!(result)
-
-              break if result[:success] || pipeline.failed?
-            end
           end
 
           def ext_path(proposal, base_path)
