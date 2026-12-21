@@ -29,7 +29,7 @@ if File.directory?(gaia) && File.file?(File.join(gaia, 'legion-gaia.gemspec'))
   end
 
   %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
-     lex-agentic-homeostasis lex-agentic-inference lex-agentic-integration lex-agentic-language
+     lex-agentic-homeostasis lex-agentic-imagination lex-agentic-inference lex-agentic-integration lex-agentic-language
      lex-agentic-learning lex-agentic-memory lex-agentic-self lex-agentic-social
      lex-coldstart lex-extinction lex-synapse lex-tick].each do |name|
     path = File.expand_path("../#{name}", __dir__)
@@ -39,8 +39,8 @@ end
 
 {
   'legion-llm'  => '../../legion-llm',
-  'lex-codegen' => '../../extensions-core/lex-codegen',
-  'lex-exec'    => '../../extensions-core/lex-exec',
+  'lex-codegen' => '../../extensions-code/lex-codegen',
+  'lex-exec'    => '../../extensions/lex-exec',
   'lex-llm'     => '../../extensions-ai/lex-llm'
 }.each do |name, relative_path|
   path = File.expand_path(relative_path, __dir__)

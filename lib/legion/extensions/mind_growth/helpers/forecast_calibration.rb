@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
   module Extensions
@@ -9,27 +10,35 @@ module Legion
         # Replay only grades computed from prospective, independently observed
         # human questions. Each call covers one task, one relationship and one focus.
         module ForecastCalibration
+          extend Legion::Settings::Helper
+          extend Legion::Extensions::MindGrowth::Helpers::Validation
+
           LABEL = /\A[a-z][a-z0-9_]{0,63}\z/
           REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
 
           class << self
             def assess(focus:, grades:, **)
-              policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.forecast_calibration
+              calibration = settings[:forecast_calibration]
+              validate_counts!(section: :forecast_calibration, values: calibration, keys: %i[miss_limit recovery_hits max_grades])
+              unless [calibration[:miss_limit], calibration[:recovery_hits]].max <= calibration[:max_grades]
+                raise ArgumentError, 'forecast_calibration miss_limit and recovery_hits must not exceed max_grades'
+              end
+
               focus = focus.to_s.dup if focus.is_a?(Symbol) || focus.is_a?(String)
-              unless focus.is_a?(String) && focus.ascii_only? && LABEL.match?(focus) && grades.is_a?(Array) && grades.size <= policy[:max_grades]
+              unless focus.is_a?(String) && focus.ascii_only? && LABEL.match?(focus) && grades.is_a?(Array) && grades.size <= calibration[:max_grades]
                 return { success: false, mode: :shadow, reason: :invalid_input }
               end
 
               state = { mode: :eligible, reason: :monitoring, misses: 0, recovery: 0, evaluated: 0, withheld: 0 }
-              replay(focus: focus, grades: grades, state: state, policy: policy)
+              replay(focus: focus, grades: grades, state: state, calibration: calibration)
               { success: true, focus: focus, mode: state[:mode], reason: state[:reason], evaluated: state[:evaluated], withheld: state[:withheld],
-                miss_limit: policy[:miss_limit], recovery_hits: policy[:recovery_hits],
-                hits_needed: state[:mode] == :shadow ? policy[:recovery_hits] - state[:recovery] : 0 }
+                miss_limit: calibration[:miss_limit], recovery_hits: calibration[:recovery_hits],
+                hits_needed: state[:mode] == :shadow ? calibration[:recovery_hits] - state[:recovery] : 0 }
             end
 
             private
 
-            def replay(focus:, grades:, state:, policy:)
+            def replay(focus:, grades:, state:, calibration:)
               seen = {}
               grades.each do |grade|
                 next unless relevant?(grade: grade, focus: focus)
@@ -39,9 +48,9 @@ module Legion
 
                 ids.each { |id| seen[id] = true }
                 if grade[:predicted]
-                  score_prediction(state: state, hit: grade[:hit], limit: policy[:miss_limit])
+                  score_prediction(state: state, hit: grade[:hit], limit: calibration[:miss_limit])
                 else
-                  score_withheld(state: state, hit: grade[:candidate_hit], required: policy[:recovery_hits])
+                  score_withheld(state: state, hit: grade[:candidate_hit], required: calibration[:recovery_hits])
                 end
               end
             end

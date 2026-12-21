@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'lib/legion/extensions/mind_growth/version'
+require File.expand_path('lib/legion/extensions/mind_growth/version', __dir__)
 
 Gem::Specification.new do |spec|
   spec.name          = 'lex-mind-growth'

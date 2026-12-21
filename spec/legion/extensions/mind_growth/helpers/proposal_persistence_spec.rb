@@ -17,9 +17,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
   describe 'cache retention' do
     let(:policy) { { ttl_seconds: 3600 } }
 
-    before do
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ mind_growth: { proposal_persistence: policy } })
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: policy } }) { example.run }
     end
 
     it 'shares a TTL across a proposal write and its index, then picks up live changes for votes and removal' do
@@ -92,7 +91,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
       persistence.save_votes(votes)
       loaded = persistence.load_votes
       # JSON round-trip: top-level keys become symbols, vote values are strings
-      ballot = (loaded[:'p-001'] || loaded['p-001']).first
+      ballot = loaded[:'p-001'].first
       expect(ballot[:vote].to_sym).to eq(:approve)
     end
 

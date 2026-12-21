@@ -3,6 +3,7 @@
 require 'securerandom'
 
 require 'legion/extensions/mind_growth/version'
+require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/constants'
 require 'legion/extensions/mind_growth/helpers/concept_proposal'
 require 'legion/extensions/mind_growth/helpers/proposal_persistence'

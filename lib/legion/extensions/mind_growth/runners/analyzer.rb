@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/cognitive_models'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/forecast_calibration'
@@ -11,7 +12,37 @@ module Legion
     module MindGrowth
       module Runners
         module Analyzer
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
           extend self
+
+          # Standalone callers load this runner without the host DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :recommend_practice,
+                       desc: 'Recommend one method to practice from verified outcomes for one relationship.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: {
+                         task: { type: :string, required: true }, outcomes: { type: :array, required: true },
+                         now: { type: :number, required: true, desc: 'UTC seconds or a Ruby Time.' },
+                         consumed_ids: { type: :array, required: false }
+                       },
+                       outputs: {
+                         success: { type: :boolean }, candidate: { type: :hash }, reason: { type: :symbol }, error: { type: :symbol }
+                       }
+
+            definition :calibrate_forecast,
+                       desc: 'Determine eligibility for one forecast from chronological grades.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: { focus: { type: :string, required: true }, grades: { type: :array, required: true } },
+                       outputs: {
+                         success: { type: :boolean }, focus: { type: :string }, mode: { type: :symbol }, reason: { type: :symbol },
+                         evaluated: { type: :integer }, withheld: { type: :integer }, miss_limit: { type: :integer },
+                         recovery_hits: { type: :integer }, hits_needed: { type: :integer }
+                       }
+          end
 
           # GAIA owns the scoped event journal and goal lifecycle. Replaying observations
           # here must never submit a proposal, build an extension or claim a goal.
@@ -27,7 +58,7 @@ module Legion
 
           def cognitive_profile(existing_extensions: nil, **)
             extensions = existing_extensions || current_extensions
-            gap_data   = Helpers::CognitiveModels.gap_analysis(extensions)
+            gap_data   = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
             {
               success:          true,
               total_extensions: extensions.size,
@@ -37,18 +68,20 @@ module Legion
           end
 
           def identify_weak_links(extensions: [], **)
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions, policy: policy)
-            weak = ranked.select { |extension| extension[:fitness] < policy[:improvement_threshold] }
+            evolution = settings[:evolution]
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: extensions, evolution: evolution)
+            weak = ranked.select { |extension| extension[:fitness] < evolution[:improvement_threshold] }
             { success: true, weak_links: weak, count: weak.size }
           end
 
           def recommend_priorities(existing_extensions: nil, **)
             extensions = existing_extensions || current_extensions
-            gaps = Helpers::CognitiveModels.recommend_from_gaps(
-              Helpers::CognitiveModels.gap_analysis(extensions)
+            gaps = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(
+              Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
             )
-            limit = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:recommendation_limit]
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            limit = proposals[:recommendation_limit]
             { success: true, priorities: gaps.first(limit), total_extensions: extensions.size,
               rationale: 'Based on cognitive model gap analysis' }
           end

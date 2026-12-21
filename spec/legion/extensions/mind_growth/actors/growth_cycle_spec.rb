@@ -31,21 +31,29 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
   end
 
   describe '#time' do
+    it 'accepts an explicit interval and rejects a zero interval' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { growth_cycle_seconds: 900 } }) { expect(actor.time).to eq(900) }
+      Legion::Settings.with_overlay(extensions: { mind_growth: { growth_cycle_seconds: 0 } }) do
+        expect { actor.time }.to raise_error(ArgumentError, /growth_cycle_seconds/)
+      end
+    end
+
     it 'returns 3600 seconds (1 hour)' do
       expect(actor.time).to eq(3600)
     end
   end
 
   describe '#enabled?' do
-    before do
-      allow(Legion::Settings).to receive(:dig).and_call_original
-      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
+    let(:growth) { { autonomous_build: true } }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
 
     [nil, false, 'true'].each do |setting|
       it "stays disabled with loaded codegen and autonomous_build=#{setting.inspect}" do
         stub_const('Legion::Extensions::Codegen', Module.new)
-        allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(setting)
+        growth[:autonomous_build] = setting
         expect(actor.enabled?).to be false
       end
     end

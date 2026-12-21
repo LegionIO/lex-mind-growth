@@ -241,7 +241,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
 
     it 'delegates to FitnessEvaluator.prune_candidates' do
       allow(Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator)
-        .to receive(:prune_candidates).with([critical_ext]).and_return([critical_ext])
+        .to receive(:prune_candidates).with(extensions: [critical_ext]).and_return([critical_ext])
       result = monitor.auto_prune(extensions: [critical_ext])
       expect(result[:pruned]).to include(critical_ext)
     end

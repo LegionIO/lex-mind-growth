@@ -116,7 +116,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
@@ -135,6 +134,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
         expect(result[:extension]).to eq('lex-test')
         expect(result[:phase]).to eq(:working_memory_integration)
         expect(result[:fn]).to eq(:think)
+      end
+
+      it 'reports a failed rediscovery without claiming a successful wiring' do
+        failure = IOError.new('registry unavailable')
+        allow(fake_registry).to receive(:rediscover).and_raise(failure)
+        expect(wirer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :rediscover)
+        result = wirer.wire_extension(extension_name: 'lex-test', ext_module: :Test, runner_module: :Cognition, fn: :think,
+                                      phase: :working_memory_integration)
+        expect(result).to include(success: false, reason: :rediscovery_failed)
+        expect(wirer.wiring_status[:wired_count]).to eq(0)
       end
 
       it 'triggers rediscovery after wiring' do
@@ -234,7 +243,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
@@ -297,7 +305,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
@@ -357,7 +364,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
@@ -432,7 +438,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
@@ -499,7 +504,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
 
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:registry).and_return(true)
         allow(fake_gaia).to receive(:registry).and_return(fake_registry)
         stub_const('Legion::Gaia', fake_gaia)
       end

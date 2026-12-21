@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
 
-RSpec.describe Legion::Extensions::MindGrowth::Helpers::AnalysisSettings do
+RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
   let(:proposals) { {} }
   let(:evolution) { {} }
   let(:settings) { { proposals: proposals, evolution: evolution } }
@@ -10,20 +10,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::AnalysisSettings do
   let(:evolver) { Legion::Extensions::MindGrowth::Runners::Evolver }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
-  before do
-    allow(Legion::Settings).to receive(:[]).and_call_original
-    allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ mind_growth: settings })
+  around do |example|
+    Legion::Settings.with_overlay(extensions: { mind_growth: settings }) { example.run }
   end
 
   it 'reads partial policy updates without mutating the caller or previous snapshots' do
-    first = described_class.proposals
-    expect(first).to be_frozen
-    expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, redundancy_candidate_limit: 20, redundancy_threshold: 0.8)
-    expect(described_class.proposal_persistence[:ttl_seconds]).to eq(604_800)
+    first = analyzer.settings[:proposals].freeze
+    expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500, redundancy_candidate_limit: 20, redundancy_threshold: 0.8)
+    expect(analyzer.settings[:proposal_persistence][:ttl_seconds]).to eq(604_800)
     proposals[:list_limit] = 2
-    expect(described_class.proposals[:list_limit]).to eq(2)
+    expect(analyzer.settings[:proposals][:list_limit]).to eq(2)
     expect(first[:list_limit]).to eq(20)
     expect(proposals).to eq(list_limit: 2)
+  end
+
+  it 'installs standalone defaults without replacing the host configuration' do
+    expect(analyzer.settings).to include(described_class.default_settings)
+    expect(Legion::Settings.get.merged_modules[:extensions][:mind_growth]).to eq(described_class.default_settings)
+    expect(Legion::Settings::DeepMerge).not_to receive(:merge_defaults)
+    Legion::Settings.with_overlay(extensions: { mind_growth: { practice: { min_failures: 1 } }, sibling: { enabled: false } }) do
+      expect(analyzer.settings[:practice]).to include(min_failures: 1, history_limit: 256)
+      expect(Legion::Settings[:extensions][:sibling]).to eq(enabled: false)
+    end
+    expect(analyzer.settings[:practice][:min_failures]).to eq(2)
+  end
+
+  it 'keeps parallel settings overlays separate between analyzer calls' do
+    rows = [{ id: 'trial', task: 'review', method: 'replay', success: false, at: 10 }]
+    results = [1, 2].map do |threshold|
+      Thread.new do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { practice: { min_failures: threshold } } }) do
+          analyzer.recommend_practice(task: 'review', outcomes: rows, now: 20)[:candidate]
+        end
+      end
+    end.map(&:value)
+    expect(results.first).to include(target: 'replay', evidence_ids: ['trial'])
+    expect(results.last).to be_nil
+    expect(analyzer.recommend_practice(task: 'review', outcomes: rows, now: 20)[:candidate]).to be_nil
   end
 
   it 'applies the same recommendation limit to both views of a gap analysis' do
@@ -76,18 +99,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::AnalysisSettings do
   end
 
   it 'rejects invalid counts, malformed sections, nonfinite scores and overlapping prune classifications' do
-    [{ list_limit: 1.1 }, { max_proposals: '3' }, { recommendation_limit: 0 }, { redundancy_candidate_limit: -1 },
+    [{ capacity: 0 }, { list_limit: 1.1 }, { max_proposals: '3' }, { recommendation_limit: 0 }, { redundancy_candidate_limit: -1 },
      { redundancy_threshold: 1.01 }, { redundancy_threshold: Float::NAN }].each do |invalid|
       proposals.replace(invalid)
-      expect { described_class.proposals }.to raise_error(ArgumentError, /proposals\./)
+      expect { proposer.analyze_gaps(existing_extensions: []) }.to raise_error(ArgumentError, /proposals\./)
     end
     [{ summary_count: nil }, { min_invocations: 1.5 }, { improvement_threshold: 0.2 }, { high_latency_ms: 0 },
      { high_error_rate: Float::INFINITY }, { low_impact: -0.1 }, { speciation_drift_threshold: false }].each do |invalid|
       evolution.replace(invalid)
-      expect { described_class.evolution }.to raise_error(ArgumentError, /evolution\./)
+      expect { analyzer.identify_weak_links(extensions: []) }.to raise_error(ArgumentError, /evolution\./)
     end
     settings[:proposal_persistence] = nil
-    expect { described_class.proposal_persistence }.to raise_error(ArgumentError, /proposal_persistence/)
+    persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new
+    allow(persistence).to receive(:cache_connected?).and_return(true)
+    expect { persistence.save_votes({}) }.to raise_error(ArgumentError, /proposal_persistence/)
   end
 
   describe 'fitness and monitoring' do
@@ -117,9 +142,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::AnalysisSettings do
     it 'uses a validated weight snapshot, scale and missing values without changing input' do
       evolution.merge!(invocation_scale: 100, latency_scale_ms: 1000, default_impact_score: 0.25, default_health_score: 0.8,
                        fitness_weights: { invocation_rate: 0.4, impact_score: 0.2, health: 0.5, error_penalty: -0.2, latency_penalty: -0.1 })
-      snapshot = described_class.evolution
-      expect(snapshot[:fitness_weights]).to be_frozen
-      expect(snapshot[:health_levels]).to be_frozen
+      snapshot = evaluator.settings[:evolution]
+      snapshot[:fitness_weights].freeze
+      snapshot[:health_levels].freeze
+      snapshot.freeze
+      expect(evaluator.fitness({ invocation_count: 9, avg_latency_ms: 500, error_rate: 0.5 }, evolution: snapshot)).to eq(0.5)
       item = { invocation_count: 9, avg_latency_ms: 500, error_rate: 0.5 }
       expect(evaluator.fitness(item)).to eq(0.5)
       expect(monitor.impact_score(extension: item)[:impact]).to eq(0.25)
@@ -139,7 +166,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::AnalysisSettings do
 
     it 'reads a single snapshot per multi-item report' do
       rows = Array.new(3) { { invocation_count: 9 } }
-      expect(described_class).to receive(:evolution).exactly(4).times.and_call_original
+      expect(monitor).to receive(:settings).once.and_call_original
+      expect(validator).to receive(:settings).once.and_call_original
+      expect(evolver).to receive(:settings).once.and_call_original
+      expect(retrospective).to receive(:settings).once.and_call_original
+      expect(evaluator).not_to receive(:settings)
       monitor.health_summary(extensions: rows)
       validator.validate_fitness(extensions: rows)
       evolver.evolution_summary(extensions: rows)

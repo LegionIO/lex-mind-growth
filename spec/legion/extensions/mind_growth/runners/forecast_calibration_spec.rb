@@ -55,9 +55,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.calibrate_fo
   describe 'forecast settings' do
     let(:policy) { { miss_limit: 1, recovery_hits: 3, max_grades: 4 } }
 
-    before do
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(mind_growth: { forecast_calibration: policy })
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { forecast_calibration: policy } }) { example.run }
     end
 
     it 'replays a fresh history for each call, honoring the configured pause and recovery' do

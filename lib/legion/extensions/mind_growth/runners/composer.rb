@@ -1,13 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/composition_map'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Composer
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
-
           extend self
 
           # Category adjacency used for heuristic suggestions
@@ -24,7 +23,7 @@ module Legion
 
           def add_composition(source_extension:, output_key:, target_extension:, target_method:,
                               transform: nil, **)
-            Helpers::CompositionMap.add_rule(
+            Legion::Extensions::MindGrowth::Helpers::CompositionMap.add_rule(
               source_extension: source_extension,
               output_key:       output_key,
               target_extension: target_extension,
@@ -34,12 +33,12 @@ module Legion
           end
 
           def remove_composition(rule_id:, **)
-            result = Helpers::CompositionMap.remove_rule(rule_id: rule_id)
+            result = Legion::Extensions::MindGrowth::Helpers::CompositionMap.remove_rule(rule_id: rule_id)
             { success: result[:success] }
           end
 
           def evaluate_output(source_extension:, output:, **)
-            matches = Helpers::CompositionMap.match_output(
+            matches = Legion::Extensions::MindGrowth::Helpers::CompositionMap.match_output(
               source_extension: source_extension,
               output:           output
             )
@@ -58,7 +57,7 @@ module Legion
           end
 
           def composition_stats(**)
-            { success: true, **Helpers::CompositionMap.stats }
+            { success: true, **Legion::Extensions::MindGrowth::Helpers::CompositionMap.stats }
           end
 
           def suggest_compositions(extensions:, **)
@@ -67,7 +66,7 @@ module Legion
           end
 
           def list_compositions(**)
-            rules = Helpers::CompositionMap.all_rules
+            rules = Legion::Extensions::MindGrowth::Helpers::CompositionMap.all_rules
             { success: true, rules: rules, count: rules.size }
           end
 

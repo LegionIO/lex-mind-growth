@@ -4,7 +4,9 @@
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
-All 25 phases of the mind growth roadmap are complete.
+Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. The Analyzer runs
+standalone. A LegionIO host discovers the extension and supplies its timer and runner
+infrastructure. GAIA remains an optional integration.
 
 ## What It Does
 
@@ -27,6 +29,14 @@ Use `legion-gaia` 0.12.0 or later when testing or wiring runners into GAIA's tic
 The integration calls `Legion::Gaia::PhaseWiring.resolve_runner_class` with `ext_sym:`
 and `runner_sym:`. Bundler uses a sibling GAIA checkout for local integration tests
 when available. Standalone analysis and forecast calibration work without GAIA.
+`Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items` supplies Imagination with `:architectural_gap`
+items containing a weight and a content hash with `gap_name`, `model` and `coverage`.
+GAIA owns schedules, episode history and any action taken in response to those items.
+
+A post-build probe resolves the module produced by Codegen for the selected function.
+It invokes that function once, validates the reply and measures the elapsed time.
+A missing registry, failed rediscovery, malformed reply or explicit failure prevents
+activation. The timer and integration probes use seconds and milliseconds respectively.
 
 ## Personal practice goals
 
@@ -87,6 +97,10 @@ individual settings. The example shows the defaults.
 {
   "extensions": {
     "mind_growth": {
+      "autonomous_build": false,
+      "base_path": null,
+      "growth_cycle_seconds": 3600,
+      "tick_budget_ms": 5000,
       "practice": {
         "history_limit": 256,
         "window_seconds": 2592000,
@@ -106,6 +120,7 @@ individual settings. The example shows the defaults.
         "recommendation_limit": 10,
         "max_proposals": 3,
         "list_limit": 20,
+        "capacity": 500,
         "redundancy_candidate_limit": 20,
         "redundancy_threshold": 0.8
       },
@@ -164,7 +179,8 @@ if settings change during a write. Existing keys keep their expiry until rewritt
 
 `proposals.recommendation_limit` applies to both gap analysis and priority
 recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
-proposal listings. The semantic check compares the latest
+proposal listings. `capacity` bounds the in-memory proposal store, keeping the
+newest proposals. The semantic check compares the latest
 `redundancy_candidate_limit` entries. The prompt and decision use one
 `redundancy_threshold` snapshot. Exact name matches always block a proposal.
 
@@ -215,7 +231,7 @@ client = Legion::Extensions::MindGrowth::Client.new
 client.analyze_gaps(existing_extensions: [:emotion, :memory, :prediction, :identity])
 # => { success: true,
 #      models: [
-#        { model: :global_workspace, coverage: 0.2, missing: [:attention, :broadcasting, ...] },
+#        { model: :global_workspace, coverage: 0.0, missing: [:attention, :global_workspace, :broadcasting, ...] },
 #        { model: :free_energy, coverage: 0.17, missing: [:free_energy, :predictive_coding, ...] },
 #        ...
 #      ],
@@ -224,7 +240,7 @@ client.analyze_gaps(existing_extensions: [:emotion, :memory, :prediction, :ident
 # Full cognitive profile
 client.cognitive_profile(existing_extensions: [:emotion, :memory])
 # => { success: true, total_extensions: 2,
-#      model_coverage: [...], overall_coverage: 0.15 }
+#      model_coverage: [...], overall_coverage: 0.04 }
 
 # Propose a new extension concept
 result = client.propose_concept(
@@ -262,25 +278,30 @@ client.build_extension(proposal_id: proposal_id)
 
 # List proposals by status
 client.list_proposals(status: :approved)
-# => { success: true, proposals: [...], count: 0 }
+# => { success: true, proposals: [], count: 0 }
 
 # Evaluate fitness of live extensions
 client.validate_fitness(extensions: [
   { invocation_count: 500, impact_score: 0.8, health_score: 1.0, error_rate: 0.02, avg_latency_ms: 120 },
   { invocation_count: 5,   impact_score: 0.3, health_score: 0.6, error_rate: 0.3,  avg_latency_ms: 4000 }
 ])
-# => { success: true, ranked: [...], prune_candidates: 1, improvement_candidates: 0 }
+# => { success: true, ranked: [...], prune_candidates: 0, improvement_candidates: 1 }
 ```
 
 ## Autonomous Build Policy
 
-Unattended builds are disabled by default. To opt in, configure Legion settings:
+Unattended builds are disabled by default. Move both settings from the former
+top-level `mind_growth` block to `extensions.mind_growth` to opt in. The former
+location cannot authorize a build. The orchestrator checks the current opt-in
+before creating proposals and again before building.
 
 ```json
 {
-  "mind_growth": {
-    "autonomous_build": true,
-    "base_path": "/srv/legion-generated"
+  "extensions": {
+    "mind_growth": {
+      "autonomous_build": true,
+      "base_path": "/srv/legion-generated"
+    }
   }
 }
 ```
@@ -289,8 +310,10 @@ Create the build directory before enabling the setting. It must be outside the d
 Git working tree (or its working directory when not in Git). Symlinks are resolved;
 per-request `base_path` overrides must stay within the configured directory.
 
-The hourly actor, governance-quorum callbacks, and parallel swarm builds share the same
-orchestration gate. They assess each approved proposal with `RiskAssessor` before building:
+The timer, governance callbacks and parallel swarm builds share the same gate.
+The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
+`tick_budget_ms` is the reporting threshold for a probe or heartbeat benchmark.
+Both require positive integers. `RiskAssessor` evaluates every candidate before a build.
 
 | Risk | Unattended behavior |
 |------|---------------------|
@@ -317,7 +340,8 @@ path contract. The autonomous opt-in is not required for those calls.
 
 ```bash
 bundle install
-bundle exec rspec
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
 bundle exec rubocop
 ```
 

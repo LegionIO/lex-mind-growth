@@ -119,16 +119,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
     end
 
     context 'with LLM enrichment' do
-      let(:mock_chat) { double('RubyLLM::Chat') }
       let(:enrichment_json) do
-        {
-          metaphor:       'like a garden growing knowledge',
-          rationale:      'fills the working memory gap',
-          helpers:        [{ name: 'store', methods: [{ name: 'add', params: %w[key value] }] }],
-          runner_methods: [{ name: 'update', params: ['tick_results'], returns: 'status hash' }]
-        }.to_json
+        Legion::JSON.dump({
+                            metaphor:       'like a garden growing knowledge',
+                            rationale:      'fills the working memory gap',
+                            helpers:        [{ name: 'store', methods: [{ name: 'add', params: %w[key value] }] }],
+                            runner_methods: [{ name: 'update', params: ['tick_results'], returns: 'status hash' }]
+                          })
       end
-      let(:mock_response) { double('RubyLLM::Message', content: enrichment_json) }
+      let(:mock_response) { double('native reply', message: { content: enrichment_json }) }
 
       before do
         llm_mod = Module.new do
@@ -136,8 +135,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
           def self.chat(**) = nil
         end
         stub_const('Legion::LLM', llm_mod)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_chat)
-        allow(mock_chat).to receive(:ask).and_return(mock_response)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+        allow(Legion::LLM).to receive(:chat).and_return(mock_response)
       end
 
       it 'populates helpers from LLM response' do
@@ -172,20 +171,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
       it 'handles LLM errors gracefully' do
         failure = Timeout::Error.new('timeout')
-        allow(mock_chat).to receive(:ask).and_raise(failure)
+        allow(Legion::LLM).to receive(:chat).and_raise(failure)
         expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :enrich_proposal, proposal_name: 'lex-fallback')
         result = proposer.propose_concept(name: 'lex-fallback', category: :cognition, description: 'test')
         expect(result[:success]).to be true
         expect(result[:proposal][:helpers]).to eq([])
       end
 
+      it 'handles a typed model error once without issuing a second request' do
+        failure = Legion::LLM::LLMError.new('no route')
+        expect(Legion::LLM).to receive(:chat).once.and_raise(failure)
+        expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :enrich_proposal, proposal_name: 'lex-unavailable')
+        expect(proposer.propose_concept(name: 'lex-unavailable')[:proposal][:helpers]).to be_empty
+      end
+
       it 'propagates programming errors from the model API' do
-        allow(mock_chat).to receive(:ask).and_raise(ArgumentError, 'unexpected keyword')
+        allow(Legion::LLM).to receive(:chat).and_raise(ArgumentError, 'unexpected keyword')
         expect { proposer.propose_concept(name: 'lex-typo') }.to raise_error(ArgumentError, 'unexpected keyword')
       end
 
       it 'discards invalid helper rows without reporting a fabricated exception' do
-        allow(mock_response).to receive(:content).and_return('{"helpers":[null]}')
+        allow(mock_response).to receive(:message).and_return({ content: '{"helpers":[null]}' })
         expect(proposer).not_to receive(:handle_exception)
         expect(proposer.propose_concept(name: 'lex-invalid')[:proposal][:helpers]).to eq([])
       end
@@ -193,7 +199,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       it 'handles malformed JSON gracefully' do
         expect(proposer).to receive(:handle_exception).once.with(an_instance_of(Legion::JSON::ParseError), level: :warn, operation: :enrich_proposal,
                                                                   proposal_name: 'lex-malformed')
-        allow(mock_response).to receive(:content).and_return('not json at all')
+        allow(mock_response).to receive(:message).and_return({ content: 'not json at all' })
         result = proposer.propose_concept(name: 'lex-malformed', category: :cognition, description: 'test')
         expect(result[:success]).to be true
         expect(result[:proposal][:helpers]).to eq([])
@@ -201,7 +207,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
       it 'extracts JSON from markdown fences' do
         fenced = "```json\n#{enrichment_json}\n```"
-        allow(mock_response).to receive(:content).and_return(fenced)
+        allow(mock_response).to receive(:message).and_return({ content: fenced })
         result = proposer.propose_concept(name: 'lex-fenced', category: :cognition, description: 'test')
         expect(result[:proposal][:helpers]).not_to be_empty
       end
@@ -243,21 +249,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
 
       context 'with LLM redundancy checking' do
-        let(:mock_chat) { double('RubyLLM::Chat') }
-
         before do
           llm_mod = Module.new do
             def self.started? = true
             def self.chat(**) = nil
           end
           stub_const('Legion::LLM', llm_mod)
-          allow(Legion::LLM).to receive(:chat).and_return(mock_chat)
+          stub_const('Legion::LLM::LLMError', Class.new(StandardError))
         end
 
         it 'rejects semantically redundant proposals' do
           proposer.propose_concept(name: 'lex-working-mem', category: :memory, description: 'working memory management', enrich: false)
-          redundancy_json = { redundant: true, similar_to: 'lex-working-mem', score: 0.92 }.to_json
-          allow(mock_chat).to receive(:ask).and_return(double(content: redundancy_json))
+          redundancy_json = Legion::JSON.dump({ redundant: true, similar_to: 'lex-working-mem', score: 0.92 })
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: redundancy_json }))
 
           result = proposer.propose_concept(name: 'lex-work-memory', category: :memory, description: 'manages working memory')
           expect(result[:success]).to be false
@@ -268,8 +272,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
         it 'allows non-redundant proposals detected by LLM' do
           proposer.propose_concept(name: 'lex-existing', category: :cognition, description: 'existing extension', enrich: false)
-          not_redundant_json = { redundant: false, similar_to: nil, score: 0.3 }.to_json
-          allow(mock_chat).to receive(:ask).and_return(double(content: not_redundant_json))
+          not_redundant_json = Legion::JSON.dump({ redundant: false, similar_to: nil, score: 0.3 })
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: not_redundant_json }))
 
           result = proposer.propose_concept(name: 'lex-novel', category: :memory, description: 'totally novel', enrich: false)
           expect(result[:success]).to be true
@@ -278,7 +282,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
         it 'handles native redundancy hash responses without requiring ask' do
           proposer.propose_concept(name: 'lex-native-base', category: :cognition, description: 'base', enrich: false)
           allow(Legion::LLM).to receive(:chat).and_return(
-            { content: { redundant: true, similar_to: 'lex-native-base', score: 0.9 }.to_json }
+            { content: Legion::JSON.dump({ redundant: true, similar_to: 'lex-native-base', score: 0.9 }) }
           )
 
           result = proposer.propose_concept(name: 'lex-native-dup', category: :cognition, description: 'dup')
@@ -289,8 +293,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
         it 'uses one live threshold for the candidate prompt and verdict, preserving exact matches' do
           policy = { redundancy_threshold: 0.75, redundancy_candidate_limit: 1 }
-          allow(Legion::Settings).to receive(:[]).and_call_original
-          allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ mind_growth: { proposals: policy } })
           allow(Legion::LLM).to receive(:started?).and_return(false)
           proposer.propose_concept(name: 'lex-old', category: :memory, description: 'older task', enrich: false)
           proposer.propose_concept(name: 'lex-new', category: :memory, description: 'latest task', enrich: false)
@@ -302,20 +304,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
             { content: '{"score":0.75,"similar_to":"lex-new"}' }
           end
 
-          args = { name: 'lex-near', category: :memory, description: 'similar', enrich: false }
-          expect(proposer.propose_concept(**args)).to include(success: false, error: :redundant)
-          expect(prompts.first).to include('>= 0.75 means redundant', 'lex-new')
-          expect(prompts.first).not_to include('lex-old')
-          expect(proposer.propose_concept(**args)).to include(success: true)
-          expect(prompts.last).to include('>= 0.9 means redundant')
-          expect(proposer.propose_concept(**args, name: 'lex-old')).to include(error: :redundant, score: 1.0)
-          expect(prompts.size).to eq(2)
+          Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: policy } }) do
+            args = { name: 'lex-near', category: :memory, description: 'similar', enrich: false }
+            expect(proposer.propose_concept(**args)).to include(success: false, error: :redundant)
+            expect(prompts.first).to include('>= 0.75 means redundant', 'lex-new')
+            expect(prompts.first).not_to include('lex-old')
+            expect(proposer.propose_concept(**args)).to include(success: true)
+            expect(prompts.last).to include('>= 0.9 means redundant')
+            expect(proposer.propose_concept(**args, name: 'lex-old')).to include(error: :redundant, score: 1.0)
+            expect(prompts.size).to eq(2)
+          end
         end
 
         it 'uses the default redundancy threshold for the cutoff' do
           proposer.propose_concept(name: 'lex-base', category: :cognition, description: 'base extension', enrich: false)
-          below_threshold = { redundant: false, similar_to: 'lex-base', score: 0.79 }.to_json
-          allow(mock_chat).to receive(:ask).and_return(double(content: below_threshold))
+          below_threshold = Legion::JSON.dump({ redundant: false, similar_to: 'lex-base', score: 0.79 })
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: below_threshold }))
 
           result = proposer.propose_concept(name: 'lex-similar', category: :cognition, description: 'similar', enrich: false)
           expect(result[:success]).to be true
@@ -323,7 +327,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
 
         it 'falls back to non-redundant when LLM returns malformed JSON' do
           proposer.propose_concept(name: 'lex-anchor', category: :cognition, description: 'anchor', enrich: false)
-          allow(mock_chat).to receive(:ask).and_return(double(content: 'not json'))
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: 'not json' }))
 
           result = proposer.propose_concept(name: 'lex-different', category: :memory, description: 'different', enrich: false)
           expect(result[:success]).to be true
@@ -332,9 +336,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
         it 'falls back to non-redundant when LLM raises an error' do
           proposer.propose_concept(name: 'lex-safe', category: :cognition, description: 'safe', enrich: false)
           failure = Timeout::Error.new('timeout')
-          allow(mock_chat).to receive(:ask).and_raise(failure)
+          allow(Legion::LLM).to receive(:chat).and_raise(failure)
           expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :check_redundancy_with_llm,
-proposal_name: 'lex-new')
+                                                                    proposal_name: 'lex-new')
 
           result = proposer.propose_concept(name: 'lex-new', category: :memory, description: 'new', enrich: false)
           expect(result[:success]).to be true
@@ -342,18 +346,18 @@ proposal_name: 'lex-new')
 
         it 'includes existing proposals in the redundancy prompt' do
           proposer.propose_concept(name: 'lex-ctx-test', category: :cognition, description: 'context test', enrich: false)
-          not_redundant = { redundant: false, similar_to: nil, score: 0.1 }.to_json
-          allow(mock_chat).to receive(:ask).and_return(double(content: not_redundant))
+          not_redundant = Legion::JSON.dump({ redundant: false, similar_to: nil, score: 0.1 })
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: not_redundant }))
 
           proposer.propose_concept(name: 'lex-check-ctx', category: :memory, description: 'check', enrich: false)
-          expect(mock_chat).to have_received(:ask).with(a_string_including('lex-ctx-test'))
-          expect(mock_chat).to have_received(:ask).with(a_string_including('context test'))
+          expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('lex-ctx-test')))
+          expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('context test')))
         end
 
         it 'parses redundancy from markdown-fenced JSON' do
           proposer.propose_concept(name: 'lex-fenced-base', category: :cognition, description: 'base', enrich: false)
-          fenced = "```json\n#{{ redundant: true, similar_to: 'lex-fenced-base', score: 0.85 }.to_json}\n```"
-          allow(mock_chat).to receive(:ask).and_return(double(content: fenced))
+          fenced = "```json\n#{Legion::JSON.dump({ redundant: true, similar_to: 'lex-fenced-base', score: 0.85 })}\n```"
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: fenced }))
 
           result = proposer.propose_concept(name: 'lex-fenced-dup', category: :cognition, description: 'dup')
           expect(result[:success]).to be false
@@ -362,8 +366,8 @@ proposal_name: 'lex-new')
 
         it 'clamps redundancy score to 0.0-1.0' do
           proposer.propose_concept(name: 'lex-clamp-base', category: :cognition, description: 'base', enrich: false)
-          clamped = { redundant: true, similar_to: 'lex-clamp-base', score: 1.5 }.to_json
-          allow(mock_chat).to receive(:ask).and_return(double(content: clamped))
+          clamped = Legion::JSON.dump({ redundant: true, similar_to: 'lex-clamp-base', score: 1.5 })
+          allow(Legion::LLM).to receive(:chat).and_return(double('native reply', message: { content: clamped }))
 
           result = proposer.propose_concept(name: 'lex-clamp-new', category: :cognition, description: 'new')
           expect(result[:success]).to be false
@@ -372,10 +376,10 @@ proposal_name: 'lex-new')
 
         it 'skips LLM check for exact name match (efficiency)' do
           proposer.propose_concept(name: 'lex-exact', category: :cognition, description: 'original', enrich: false)
-          allow(mock_chat).to receive(:ask)
+          allow(Legion::LLM).to receive(:chat)
           result = proposer.propose_concept(name: 'lex-exact', category: :memory, description: 'different desc')
           expect(result[:error]).to eq(:redundant)
-          expect(mock_chat).not_to have_received(:ask)
+          expect(Legion::LLM).not_to have_received(:chat)
         end
       end
     end
@@ -436,11 +440,10 @@ proposal_name: 'lex-new')
     end
 
     context 'with LLM scoring' do
-      let(:mock_chat) { double('RubyLLM::Chat') }
       let(:score_json) do
-        { novelty: 0.85, fit: 0.75, cognitive_value: 0.80, implementability: 0.90, composability: 0.70 }.to_json
+        Legion::JSON.dump({ novelty: 0.85, fit: 0.75, cognitive_value: 0.80, implementability: 0.90, composability: 0.70 })
       end
-      let(:mock_response) { double('RubyLLM::Message', content: score_json) }
+      let(:mock_response) { double('native reply', message: { content: score_json }) }
 
       before do
         llm_mod = Module.new do
@@ -448,8 +451,8 @@ proposal_name: 'lex-new')
           def self.chat(**) = nil
         end
         stub_const('Legion::LLM', llm_mod)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_chat)
-        allow(mock_chat).to receive(:ask).and_return(mock_response)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+        allow(Legion::LLM).to receive(:chat).and_return(mock_response)
       end
 
       it 'uses LLM scores when no explicit scores provided' do
@@ -473,15 +476,15 @@ proposal_name: 'lex-new')
       end
 
       it 'rejects when LLM scores are below threshold' do
-        low_scores = { novelty: 0.3, fit: 0.4, cognitive_value: 0.5, implementability: 0.2, composability: 0.1 }.to_json
-        allow(mock_response).to receive(:content).and_return(low_scores)
+        low_scores = Legion::JSON.dump({ novelty: 0.3, fit: 0.4, cognitive_value: 0.5, implementability: 0.2, composability: 0.1 })
+        allow(mock_response).to receive(:message).and_return({ content: low_scores })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:approved]).to be false
       end
 
       it 'clamps scores to 0.0-1.0 range' do
-        out_of_range = { novelty: 1.5, fit: -0.3, cognitive_value: 0.8, implementability: 2.0, composability: 0.7 }.to_json
-        allow(mock_response).to receive(:content).and_return(out_of_range)
+        out_of_range = Legion::JSON.dump({ novelty: 1.5, fit: -0.3, cognitive_value: 0.8, implementability: 2.0, composability: 0.7 })
+        allow(mock_response).to receive(:message).and_return({ content: out_of_range })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:proposal][:scores][:novelty]).to eq(1.0)
         expect(result[:proposal][:scores][:fit]).to eq(0.0)
@@ -492,26 +495,26 @@ proposal_name: 'lex-new')
         explicit = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.65] }
         result = proposer.evaluate_proposal(proposal_id: proposal_id, scores: explicit)
         expect(result[:proposal][:scores][:novelty]).to eq(0.65)
-        expect(mock_chat).not_to have_received(:ask)
+        expect(Legion::LLM).not_to have_received(:chat)
       end
 
       it 'falls back to defaults when LLM returns malformed JSON' do
-        allow(mock_response).to receive(:content).and_return('not valid json')
+        allow(mock_response).to receive(:message).and_return({ content: 'not valid json' })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:success]).to be true
         expect(result[:proposal][:scores][:novelty]).to eq(0.7)
       end
 
       it 'falls back to defaults when LLM returns incomplete scores' do
-        partial = { novelty: 0.8, fit: 0.7 }.to_json
-        allow(mock_response).to receive(:content).and_return(partial)
+        partial = Legion::JSON.dump({ novelty: 0.8, fit: 0.7 })
+        allow(mock_response).to receive(:message).and_return({ content: partial })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:proposal][:scores][:novelty]).to eq(0.7)
       end
 
       it 'falls back to defaults when LLM raises an error' do
         failure = Timeout::Error.new('timeout')
-        allow(mock_chat).to receive(:ask).and_raise(failure)
+        allow(Legion::LLM).to receive(:chat).and_raise(failure)
         expect(proposer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :score_with_llm, proposal_id: proposal_id)
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:success]).to be true
@@ -520,16 +523,16 @@ proposal_name: 'lex-new')
 
       it 'parses scores from markdown-fenced JSON' do
         fenced = "```json\n#{score_json}\n```"
-        allow(mock_response).to receive(:content).and_return(fenced)
+        allow(mock_response).to receive(:message).and_return({ content: fenced })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:proposal][:scores][:novelty]).to eq(0.85)
       end
 
       it 'includes proposal context in the scoring prompt' do
         proposer.evaluate_proposal(proposal_id: proposal_id)
-        expect(mock_chat).to have_received(:ask).with(a_string_including('lex-eval'))
-        expect(mock_chat).to have_received(:ask).with(a_string_including('to evaluate'))
-        expect(mock_chat).to have_received(:ask).with(a_string_including('cognition'))
+        expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('lex-eval')))
+        expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('to evaluate')))
+        expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('cognition')))
       end
     end
   end

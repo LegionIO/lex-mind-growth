@@ -164,13 +164,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
           def self.started? = true
           def self.chat(**) = nil
         end)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
       end
 
       it 'attributes the service request and reads a native response without another model call' do
         client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
         response = double('native response', message: { content: '["review the budget"]' })
         expect(Legion::LLM).to receive(:chat).once.with(
-          message: a_kind_of(String), debate: false, tools: [], tool_choice: { mode: :none },
+          message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [], tool_choice: { mode: :none },
           caller: hash_including(class: described_class.name, client: client, user_agent: client,
                                  requested_by: hash_including(type: :service, credential: :internal))
         ).and_return(response)
@@ -196,11 +197,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       end
 
       it 'returns LLM-enriched suggestions when LLM is available' do
-        mock_llm_session = double('session')
-        mock_response    = double('response', content: '["fix error handling", "add caching"]')
-        allow(mock_llm_session).to receive(:ask).and_return(mock_response)
-        allow(Legion::LLM).to receive(:started?).and_return(true)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_llm_session)
+        response = double('native reply', message: { content: '["fix error handling", "add caching"]' })
+        expect(Legion::LLM).to receive(:chat).once.and_return(response)
 
         result = evolver.propose_improvement(extension: low_ext)
         expect(result[:suggestions]).to include('fix error handling')

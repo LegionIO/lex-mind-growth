@@ -4,7 +4,8 @@ require 'timeout'
 require 'legion/logging'
 require 'legion/cache'
 require 'legion/json'
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
   module Extensions
@@ -13,6 +14,9 @@ module Legion
         # Cache-backed persistence for proposals and governance votes.
         # Best-effort: degrades to in-memory-only when cache is unavailable.
         class ProposalPersistence
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
           include Legion::Cache::Helper
           include Legion::JSON::Helper
 
@@ -21,14 +25,16 @@ module Legion
 
           attr_reader :cache_namespace
 
-          def initialize(namespace: 'legion_mind_growth')
+          def initialize(namespace: 'legion_mind_growth', **)
             @cache_namespace = namespace
           end
 
           def save_proposal(proposal_hash)
             return false unless cache_connected?
 
-            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
+            retention = settings[:proposal_persistence]
+            validate_counts!(section: :proposal_persistence, values: retention, keys: [:ttl_seconds])
+            ttl = retention[:ttl_seconds]
             key = proposal_key(proposal_hash[:id])
             cache_set(key, json_dump(proposal_hash), ttl: ttl)
             update_index(proposal_hash[:id], :add, ttl: ttl)
@@ -54,7 +60,9 @@ module Legion
           def delete_proposal(id)
             return false unless cache_connected?
 
-            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
+            retention = settings[:proposal_persistence]
+            validate_counts!(section: :proposal_persistence, values: retention, keys: [:ttl_seconds])
+            ttl = retention[:ttl_seconds]
             cache_delete(proposal_key(id))
             update_index(id, :remove, ttl: ttl)
             true
@@ -93,7 +101,9 @@ module Legion
           def save_votes(votes_hash)
             return false unless cache_connected?
 
-            ttl = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposal_persistence[:ttl_seconds]
+            retention = settings[:proposal_persistence]
+            validate_counts!(section: :proposal_persistence, values: retention, keys: [:ttl_seconds])
+            ttl = retention[:ttl_seconds]
             cache_set(VOTES_KEY, json_dump(votes_hash), ttl: ttl)
             true
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e

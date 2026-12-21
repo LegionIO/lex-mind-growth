@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'sets origin to :dream on generated proposals' do
       result = dream.generate_dream_proposals(max_proposals: 1)
-      next if result[:proposals].empty?
+      expect(result[:proposals].first).to include(origin: :dream, scores: include(novelty: 0.15))
 
       proposal_id = result[:proposals].first[:id]
       obj = proposer.get_proposal_object(proposal_id)

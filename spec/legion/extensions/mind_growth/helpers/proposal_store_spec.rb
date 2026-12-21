@@ -156,9 +156,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
   end
 
-  describe 'MAX_PROPOSALS eviction' do
+  describe 'configured proposal capacity' do
+    let(:limits) { { capacity: 3 } }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: limits } }) { example.run }
+    end
+
+    it 'keeps existing records on replacement, and enforces a reduced capacity on the next insert' do
+      3.times do |index|
+        store.store(Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
+                      name: "lex-keep-#{index}", module_name: "K#{index}", category: :cognition, description: 'test'
+                    ))
+      end
+      store.store(store.all.last)
+      expect(store.stats[:total]).to eq(3)
+      limits[:capacity] = 1
+      store.store(proposal)
+      expect(store.all).to eq([proposal])
+    end
+
     it 'evicts the oldest proposal when at capacity' do
-      stub_const("#{described_class}::MAX_PROPOSALS", 3)
       small_store = described_class.new
       proposals = Array.new(4) do |i|
         Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
@@ -172,7 +190,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
 
     it 'keeps the most recent proposals' do
-      stub_const("#{described_class}::MAX_PROPOSALS", 2)
+      limits[:capacity] = 2
       small_store = described_class.new
       3.times do |i|
         p = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(

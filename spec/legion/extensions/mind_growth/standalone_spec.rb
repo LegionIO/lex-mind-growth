@@ -1,0 +1,45 @@
+# frozen_string_literal: true
+
+require 'open3'
+require 'rbconfig'
+require 'tempfile'
+
+RSpec.describe 'Mind Growth before extension discovery' do
+  it 'preserves partial file overrides, sibling settings and defaults through a reload' do
+    # Use a fresh process so a previous require cannot mask missing registration.
+    probe = <<~RUBY
+      require 'legion/settings'
+      Legion::Settings.load(config_file: ARGV.fetch(0))
+      require 'legion/extensions/mind_growth/runners/analyzer'
+      require 'legion/extensions/mind_growth/runners/monitor'
+      require 'legion/extensions/mind_growth/runners/dream_ideation'
+
+      analyzer = Legion::Extensions::MindGrowth::Runners::Analyzer
+      monitor = Legion::Extensions::MindGrowth::Runners::Monitor
+      raise if defined?(Legion::Extensions::MindGrowth::Hooks::GovernanceListener)
+      raise unless analyzer.settings[:autonomous_build] == false && analyzer.settings[:base_path].nil?
+      raise unless analyzer.settings[:practice][:min_failures] == 1 && analyzer.settings[:practice][:history_limit] == 256
+      raise unless analyzer.settings[:evolution][:prune_threshold].zero?
+      raise unless monitor.health_check(extension: { name: 'safety' })[:fitness] == 0.4
+      raise unless analyzer.recommend_priorities(existing_extensions: [])[:priorities].size == 2
+      items = Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items[:items]
+      raise if items.empty? || items.any? { |item| item[:type] != :architectural_gap }
+
+      updated = { extensions: { mind_growth: { forecast_calibration: { miss_limit: 3 } }, sibling: { enabled: false } } }
+      File.write(ARGV.fetch(0), Legion::JSON.dump(updated))
+      Legion::Settings.reload!
+      raise unless analyzer.settings[:practice][:min_failures] == 2
+      raise unless analyzer.settings[:evolution][:prune_threshold] == 0.2
+      raise unless analyzer.calibrate_forecast(focus: 'rollback', grades: [])[:miss_limit] == 3
+      raise unless Legion::Settings[:extensions][:sibling][:enabled] == false
+    RUBY
+
+    Tempfile.create(['growth', '.json']) do |file|
+      growth = { autonomous_build: false, practice: { min_failures: 1 }, evolution: { prune_threshold: 0 }, proposals: { recommendation_limit: 2 } }
+      file.write(Legion::JSON.dump({ extensions: { mind_growth: growth, sibling: { enabled: true } } }))
+      file.flush
+      _, error, status = Open3.capture3({ 'LEGION_DNS_BOOTSTRAP' => 'false' }, RbConfig.ruby, '-Ilib', '-e', probe, file.path)
+      expect(status).to be_success, error
+    end
+  end
+end

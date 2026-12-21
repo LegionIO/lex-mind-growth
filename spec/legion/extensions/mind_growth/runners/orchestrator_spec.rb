@@ -14,10 +14,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
        appraisal embodied_simulation episodic_buffer cognitive_load]
   end
 
+  let(:growth) { { autonomous_build: true, base_path: @build_root } }
+
   around do |example|
     Dir.mktmpdir('mind-growth-build') do |directory|
       @build_root = File.realpath(directory)
-      example.run
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
   end
 
@@ -25,9 +27,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil)
     stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', [:attention])
     governance.instance_variable_set(:@votes_store, {})
-    allow(Legion::Settings).to receive(:dig).and_call_original
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(@build_root)
     stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
     allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension) do |base_path:, **|
       File.write(File.join(base_path, 'generated.rb'), '# generated scaffold')
@@ -44,10 +43,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   describe '.run_growth_cycle' do
+    it 'does no work after opt-in is revoked, even with a top-level opt-in and force' do
+      growth[:autonomous_build] = false
+      expect(proposer).not_to receive(:propose_concept)
+      Legion::Settings.with_overlay(mind_growth: { autonomous_build: true, base_path: @build_root }) do
+        expect(orchestrator.run_growth_cycle(force: true)).to include(success: false, error: :autonomous_build_disabled)
+      end
+    end
+
+    it 'does not swallow programming errors' do
+      allow(proposer).to receive(:propose_concept).and_raise(NoMethodError, 'missing dependency')
+      expect { orchestrator.run_growth_cycle }.to raise_error(NoMethodError, /missing dependency/)
+    end
+
     it 'uses the configured maximum unless the caller supplies a count' do
-      config = { mind_growth: { proposals: { max_proposals: 1 } } }
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(config)
+      growth[:proposals] = { max_proposals: 1 }
       allow(orchestrator).to receive(:propose_from_priorities).and_return([])
 
       orchestrator.run_growth_cycle(existing_extensions: [:attention])
@@ -205,7 +215,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     [nil, false, 'true'].each do |setting|
       it "requires boolean opt-in, not #{setting.inspect}, even when forced" do
         proposal = approved_proposal(category: :communication)
-        allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(setting)
+        growth[:autonomous_build] = setting
 
         result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
 
@@ -217,7 +227,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
 
     it 'does not substitute a request path for missing configuration' do
       proposal = approved_proposal(category: :communication)
-      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(nil)
+      growth[:base_path] = nil
 
       result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], base_path: @build_root, force: true)
 
@@ -230,7 +240,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       proposal = approved_proposal(category: :communication)
       link = File.join(@build_root, 'daemon')
       File.symlink(Dir.pwd, link)
-      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(link)
+      growth[:base_path] = link
 
       result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
 
@@ -242,7 +252,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     it 'rejects a sibling of the daemon directory inside the same working tree' do
       proposal = approved_proposal(category: :communication)
       allow(Pathname).to receive(:pwd).and_return(Pathname.new(File.join(Dir.pwd, 'lib')))
-      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(File.join(Dir.pwd, 'spec'))
+      growth[:base_path] = File.join(Dir.pwd, 'spec')
 
       result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
 

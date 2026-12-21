@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 
 module Legion
@@ -8,16 +9,16 @@ module Legion
     module MindGrowth
       module Runners
         module Monitor
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
 
           def health_check(extension:, **)
             name = extension[:name] || extension[:extension_name]
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension, policy: policy)
-            level   = classify_health(fitness, levels: policy[:health_levels])
+            evolution = settings[:evolution]
+            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: extension, evolution: evolution)
+            level   = classify_health(fitness, levels: evolution[:health_levels])
             alert   = %i[degraded critical].include?(level)
 
             { success: true, extension_name: name, fitness: fitness,
@@ -37,7 +38,9 @@ module Legion
 
           def impact_score(extension:, extensions: nil, **)
             name = extension[:name] || extension[:extension_name]
-            default_impact = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution[:default_impact_score]
+            evolution = settings[:evolution]
+            validate_evolution!(evolution: evolution)
+            default_impact = evolution[:default_impact_score]
             impact = extension[:impact_score] || default_impact
 
             percentile = if extensions && !Array(extensions).empty?
@@ -52,33 +55,35 @@ module Legion
           end
 
           def decay_check(extensions:, **)
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
+            evolution = settings[:evolution]
+            validate_evolution!(evolution: evolution)
             decayed = Array(extensions).select do |ext|
               count   = ext[:invocation_count] || 0
-              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(ext, policy: policy)
-              count < policy[:min_invocations] || fitness < policy[:prune_threshold]
+              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: ext, evolution: evolution)
+              count < evolution[:min_invocations] || fitness < evolution[:prune_threshold]
             end
 
             { success: true, decayed: decayed, count: decayed.size }
           end
 
           def auto_prune(extensions:, **)
-            pruned = Helpers::FitnessEvaluator.prune_candidates(Array(extensions))
+            pruned = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.prune_candidates(extensions: Array(extensions))
             { success: true, pruned: pruned, count: pruned.size }
           end
 
           def health_summary(extensions:, **)
             exts = Array(extensions)
 
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            by_health_level = policy[:health_levels].keys.to_h { |level| [level, 0] }.merge(critical: 0)
+            evolution = settings[:evolution]
+            validate_evolution!(evolution: evolution)
+            by_health_level = { excellent: 0, good: 0, fair: 0, degraded: 0, critical: 0 }
             alerts          = []
             prune_candidates = []
 
             exts.each do |ext|
-              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(ext, policy: policy)
-              prune_candidates << ext if fitness < policy[:prune_threshold]
-              level = classify_health(fitness, levels: policy[:health_levels])
+              fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: ext, evolution: evolution)
+              prune_candidates << ext if fitness < evolution[:prune_threshold]
+              level = classify_health(fitness, levels: evolution[:health_levels])
               by_health_level[level] += 1
               alerts << ext if %i[degraded critical].include?(level)
             end
@@ -90,8 +95,8 @@ module Legion
           private
 
           def classify_health(fitness, levels:)
-            levels.each do |level, threshold|
-              return level if fitness >= threshold
+            %i[excellent good fair degraded].each do |level|
+              return level if fitness >= levels[level]
             end
             :critical
           end

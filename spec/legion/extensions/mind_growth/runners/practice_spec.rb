@@ -106,6 +106,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.recommend_pr
     expect(evaluate(outcomes: rows)[:candidate]).to be_nil
   end
 
+  it 'retains the closure boundary when a tied recovery falls outside the attempt window' do
+    rows = [trial(id: 'a', success: true)] + Array.new(12) { |index| trial(id: "z#{index}") }
+    expect(evaluate(outcomes: rows)[:candidate]).to be_nil
+    expect(evaluate(outcomes: rows.map { |row| row.merge(success: false) }, consumed_ids: ['a'])[:candidate]).to be_nil
+  end
+
   it 'chooses one method by unresolved failure share and changes its choice on recovery' do
     others = Array.new(3) { |n| trial(id: "d#{n}", method: :contract_diff, age: 10 - n) }
     records = [*history, *others]
@@ -134,9 +140,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.recommend_pr
   describe 'practice settings' do
     let(:policy) { { history_limit: 4, attempt_limit: 3, min_failures: 3, citation_limit: 1, window_seconds: 30 } }
 
-    before do
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(mind_growth: { practice: policy })
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { practice: policy } }) { example.run }
     end
 
     it 'applies the time window, threshold, and attempt and citation limits together' do

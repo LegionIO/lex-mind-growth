@@ -1,15 +1,21 @@
 # frozen_string_literal: true
 
+require 'legion/settings'
+
 module Legion
   module Extensions
     module MindGrowth
       def self.default_settings(**)
         {
+          autonomous_build:     false,
+          base_path:            nil,
+          growth_cycle_seconds: 3600,
+          tick_budget_ms:       5000,
           forecast_calibration: { miss_limit: 2, recovery_hits: 2, max_grades: 256 },
           practice:             { history_limit: 256, window_seconds: 2_592_000, attempt_limit: 12, citation_limit: 4, min_failures: 2 },
           proposal_persistence: { ttl_seconds: 604_800 },
           proposals:            {
-            recommendation_limit: 10, max_proposals: 3, list_limit: 20,
+            recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500,
             redundancy_candidate_limit: 20, redundancy_threshold: 0.8
           },
           evolution:            {
@@ -29,3 +35,6 @@ module Legion
     end
   end
 end
+
+# GAIA and the CLI can require individual runners before host discovery.
+Legion::Settings.get.load_module_settings(extensions: { mind_growth: Legion::Extensions::MindGrowth.default_settings })

@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 require 'securerandom'
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/cognitive_models'
 require 'legion/extensions/mind_growth/helpers/concept_proposal'
 require 'legion/extensions/mind_growth/helpers/constants'
@@ -13,8 +14,8 @@ module Legion
     module MindGrowth
       module Runners
         module Proposer
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
@@ -22,10 +23,12 @@ module Legion
 
           def analyze_gaps(existing_extensions: nil, **)
             extensions    = existing_extensions || current_extensions
-            analysis      = Helpers::CognitiveModels.gap_analysis(extensions)
-            recommendations = Helpers::CognitiveModels.recommend_from_gaps(analysis)
+            analysis      = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
+            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(analysis)
             log.debug "[mind_growth:proposer] gap analysis: #{recommendations.size} recommendations"
-            limit = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:recommendation_limit]
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            limit = proposals[:recommendation_limit]
             { success: true, models: analysis, recommendations: recommendations.first(limit) }
           end
 
@@ -44,7 +47,7 @@ module Legion
 
             enrichment = enrich ? enrich_proposal(gem_name, cat, desc) : {}
 
-            proposal = Helpers::ConceptProposal.new(
+            proposal = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
               name:           gem_name,
               module_name:    mod_name,
               category:       cat,
@@ -72,7 +75,12 @@ module Legion
               auto_approved: proposal.auto_approvable? }
           end
 
-          def list_proposals(status: nil, limit: Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals[:list_limit], **)
+          def list_proposals(status: nil, limit: nil, **)
+            if limit.nil?
+              limits = settings[:proposals]
+              validate_proposals!(proposals: limits)
+              limit = limits[:list_limit]
+            end
             proposals = status ? proposal_store.by_status(status).first(limit) : proposal_store.recent(limit: limit)
             { success: true, proposals: proposals.map(&:to_h), count: proposals.size }
           end
@@ -92,7 +100,7 @@ module Legion
           private
 
           def proposal_store
-            @proposal_store ||= Helpers::ProposalStore.new
+            @proposal_store ||= Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
           end
 
           def current_extensions
@@ -108,7 +116,7 @@ module Legion
           end
 
           def suggest_category
-            target = Helpers::Constants::TARGET_DISTRIBUTION
+            target = Legion::Extensions::MindGrowth::Helpers::Constants::TARGET_DISTRIBUTION
             actual = category_distribution
             # Pick the category with the largest gap between target and actual proportion
             target.max_by { |cat, pct| pct - (actual[cat] || 0.0) }[0]
@@ -170,7 +178,7 @@ module Legion
             )
             return unless data.is_a?(Hash)
 
-            Helpers::Constants::EVALUATION_DIMENSIONS.to_h do |dim|
+            Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h do |dim|
               val = data[dim]
               return nil unless val.is_a?(Numeric) && val.finite?
 
@@ -204,7 +212,7 @@ module Legion
           end
 
           def default_scores
-            Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.7] }
+            Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.7] }
           end
 
           def check_redundancy(name, description)
@@ -220,9 +228,10 @@ module Legion
           def check_redundancy_with_llm(name, description, existing)
             return nil unless llm_available?
 
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.proposals
-            threshold = policy[:redundancy_threshold]
-            candidates = existing.last(policy[:redundancy_candidate_limit]).map { |p| { name: p.name, description: p.description } }
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            threshold = proposals[:redundancy_threshold]
+            candidates = existing.last(proposals[:redundancy_candidate_limit]).map { |p| { name: p.name, description: p.description } }
             data = model_json(
               prompt: redundancy_prompt(name, description, candidates, threshold: threshold),
               caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'validate',

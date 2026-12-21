@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mind_growth/helpers/analysis_settings'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/model_response'
 require 'legion/extensions/mind_growth/runners/proposer'
@@ -10,8 +11,8 @@ module Legion
     module MindGrowth
       module Runners
         module Evolver
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
@@ -21,20 +22,19 @@ module Legion
           INELIGIBLE_STATUSES        = %i[building testing].freeze
 
           def select_for_improvement(extensions:, count: nil, **)
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            count = policy[:candidate_count] if count.nil?
+            evolution = settings[:evolution]
             eligible = eligible_extensions(Array(extensions))
-            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(eligible, policy: policy)
-            bottom_n = ranked.last(count)
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: eligible, evolution: evolution)
+            bottom_n = ranked.last(count.nil? ? evolution[:candidate_count] : count)
             { success: true, candidates: bottom_n, count: bottom_n.size, total_evaluated: eligible.size }
           end
 
           def propose_improvement(extension:, **)
             name = extension[:name] || extension[:extension_name]
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension, policy: policy)
+            evolution = settings[:evolution]
+            fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: extension, evolution: evolution)
 
-            weaknesses = identify_weaknesses(extension, policy: policy)
+            weaknesses = identify_weaknesses(extension, evolution: evolution)
             suggestions = generate_suggestions(weaknesses)
 
             suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
@@ -57,7 +57,7 @@ module Legion
             merged = merged_name || "lex-merged-#{name_a.to_s.delete_prefix('lex-')}-#{name_b.to_s.delete_prefix('lex-')}"
             desc   = "Merged extension combining capabilities of #{name_a} and #{name_b}"
 
-            proposal = Runners::Proposer.propose_concept(
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(
               name:        merged,
               category:    cat_a,
               description: desc,
@@ -70,16 +70,16 @@ module Legion
           def evolution_summary(extensions:, **options)
             exts = Array(extensions)
 
-            policy = Legion::Extensions::MindGrowth::Helpers::AnalysisSettings.evolution
-            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(exts, policy: policy)
-            improvement_candidates = eligible_extensions(ranked).last(options.fetch(:count, policy[:summary_count]))
+            evolution = settings[:evolution]
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: exts, evolution: evolution)
+            improvement_candidates = eligible_extensions(ranked).last(options.fetch(:count, evolution[:summary_count]))
 
-            prune_candidates = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.prune_candidates(exts, policy: policy).map do |e|
+            prune_candidates = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.prune_candidates(extensions: exts, evolution: evolution).map do |e|
               e[:name] || e[:extension_name]
             end
 
             speciation_candidates = exts.filter_map do |e|
-              e[:name] || e[:extension_name] if (e[:drift_score] || 0.0) >= policy[:speciation_drift_threshold]
+              e[:name] || e[:extension_name] if (e[:drift_score] || 0.0) >= evolution[:speciation_drift_threshold]
             end
 
             fitnesses = ranked.map { |entry| entry[:fitness] }
@@ -116,17 +116,17 @@ module Legion
             extensions.reject { |entry| INELIGIBLE_STATUSES.include?((entry[:status] || :active).to_sym) }
           end
 
-          def identify_weaknesses(extension, policy:)
+          def identify_weaknesses(extension, evolution:)
             weaknesses = []
             count = extension[:invocation_count] || 0
             error = extension[:error_rate]       || 0.0
             lat   = extension[:avg_latency_ms]   || 0
-            imp   = extension[:impact_score]     || policy[:default_impact_score]
+            imp   = extension[:impact_score]     || evolution[:default_impact_score]
 
-            weaknesses << :low_invocations if count < policy[:min_invocations]
-            weaknesses << :high_error_rate if error > policy[:high_error_rate]
-            weaknesses << :high_latency    if lat > policy[:high_latency_ms]
-            weaknesses << :low_impact      if imp < policy[:low_impact]
+            weaknesses << :low_invocations if count < evolution[:min_invocations]
+            weaknesses << :high_error_rate if error > evolution[:high_error_rate]
+            weaknesses << :high_latency    if lat > evolution[:high_latency_ms]
+            weaknesses << :low_impact      if imp < evolution[:low_impact]
             weaknesses
           end
 

@@ -7,6 +7,8 @@
 - Local development resolves all agentic peers and their companion privacy and knowledge extensions.
 
 ### Changed
+- Move the unattended build opt-in and output directory to `extensions.mind_growth.autonomous_build` and `extensions.mind_growth.base_path`. The previous top-level keys no longer authorize work. The actor and orchestrator both check the current opt-in.
+- Register extension defaults before standalone analysis. Native settings reads preserve partial overrides, thread-local overlays and reloads. Configure proposal capacity, timer interval and integration probe budget in the same section.
 - Configure cache retention, proposal counts, candidate selection and diagnostic thresholds under `extensions.mind_growth`. Explicit counts take precedence. The model prompt and redundancy decision now share a threshold.
 - Validate ordered pruning and improvement thresholds, signed fitness weights, scoring scales, health levels and retrospective policy. Each diagnostic report uses one settings snapshot. Approval and build permissions are unchanged.
 - Attribute model suggestions and proposal reviews to their service client and runner. Disable nested debate and read native response messages directly.
@@ -14,6 +16,9 @@
 - Require `legion-settings` 1.4.5 for default merging, `legion-logging` 1.5.0 for structured exceptions, and `legion-cache` 1.4.1 for synchronous cache helpers.
 
 ### Fixed
+- Resolve generated runner modules by their method names. Require successful registry rediscovery and a successful probe before activation. Each probe invokes its target once.
+- Read native model replies in one request per operation and preserve scaffold files when a model returns no implementation.
+- Keep a recovery or previously cited observation at a tied timestamp from resurfacing when the attempt window is full.
 - Report cache, model and JSON failures once through `handle_exception` with operation context. Invalid response shapes use existing fallbacks. Programming errors propagate, including failures in composition suggestions.
 
 ## [0.3.4] - 2026-12-18
