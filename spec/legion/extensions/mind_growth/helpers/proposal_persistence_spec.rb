@@ -7,11 +7,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
     stub_const('Legion::Cache', Class.new do
       def self.connected? = true
       def self.get(key) = (@store ||= {})[key]
-      def self.set_sync(key, value, **) = ((@store ||= {})[key] = value)
-      def self.delete_sync(key)      = (@store ||= {}).delete(key)
-      def self.flush                 = (@store = {})
+      def self.set(key, value, **) = ((@store ||= {})[key] = value)
+      def self.delete(key, **) = (@store ||= {}).delete(key)
+      def self.flush = (@store = {})
     end)
     Legion::Cache.flush
+  end
+
+  describe 'cache retention' do
+    let(:policy) { { ttl_seconds: 3600 } }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: policy } }) { example.run }
+    end
+
+    it 'shares a TTL across a proposal write and its index, then picks up live changes for votes and removal' do
+      writes = []
+      allow(Legion::Cache).to receive(:set).and_wrap_original do |original, key, value, **opts|
+        writes << [key, opts[:ttl]]
+        policy[:ttl_seconds] = 7200
+        original.call(key, value, **opts)
+      end
+      persistence.save_proposal({ id: 'item', name: 'test' })
+      persistence.save_votes({ 'item' => [] })
+      persistence.delete_proposal('item')
+
+      expect(writes).to eq([['test_proposals:proposal:item', 3600], ['test_proposals:index', 3600],
+                            ['test_proposals:votes', 7200], ['test_proposals:index', 7200]])
+    end
+
+    it 'rejects malformed retention before changing any cache entries' do
+      policy[:ttl_seconds] = 0
+      expect(Legion::Cache).not_to receive(:set)
+      expect(Legion::Cache).not_to receive(:delete)
+      expect { persistence.save_proposal({ id: 'item' }) }.to raise_error(ArgumentError, /ttl_seconds/)
+      expect { persistence.save_votes({}) }.to raise_error(ArgumentError, /ttl_seconds/)
+      expect { persistence.delete_proposal('item') }.to raise_error(ArgumentError, /ttl_seconds/)
+    end
   end
 
   describe '#save_proposal / #load_proposal' do
@@ -59,7 +91,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
       persistence.save_votes(votes)
       loaded = persistence.load_votes
       # JSON round-trip: top-level keys become symbols, vote values are strings
-      ballot = (loaded[:'p-001'] || loaded['p-001']).first
+      ballot = loaded[:'p-001'].first
       expect(ballot[:vote].to_sym).to eq(:approve)
     end
 
@@ -115,6 +147,41 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
 
     it 'degrades gracefully on load_all_proposals' do
       expect(persistence.load_all_proposals).to eq({})
+    end
+  end
+
+  describe 'cache failures' do
+    it 'keeps the synchronous API and the keys of previously saved proposals' do
+      allow(Legion::Cache).to receive(:set).and_call_original
+      persistence.save_proposal({ id: 'p-001' })
+      expect(Legion::Cache).to have_received(:set).with('test_proposals:proposal:p-001', anything, hash_including(async: false, ttl: 604_800))
+      expect(Legion::Cache.get('test_proposals:index')).to eq('["p-001"]')
+    end
+
+    it 'handles the original cache exception once and returns the existing fallback' do
+      failure = IOError.new('cache unavailable')
+      allow(Legion::Cache).to receive(:get).and_raise(failure)
+      expect(persistence).to receive(:handle_exception).with(equal(failure), level: :warn, operation: :load_proposal, proposal_id: 'p-001').once
+      expect(persistence.load_proposal('p-001')).to be_nil
+    end
+
+    it 'reports malformed JSON once with its original parser exception and operation' do
+      Legion::Cache.set('test_proposals:votes', '{')
+      expect(persistence).to receive(:handle_exception).with(an_instance_of(Legion::JSON::ParseError), level: :warn, operation: :load_votes).once
+      expect(persistence.load_votes).to eq({})
+    end
+
+    it 'never replaces a corrupt proposal index with an empty index' do
+      Legion::Cache.set('test_proposals:index', '{')
+      expect(persistence).to receive(:handle_exception).once.with(an_instance_of(Legion::JSON::ParseError), level: :warn,
+                                                                 operation: :save_proposal, proposal_id: 'p-001')
+      expect(persistence.save_proposal({ id: 'p-001' })).to be(false)
+      expect(Legion::Cache.get('test_proposals:index')).to eq('{')
+    end
+
+    it 'propagates programmer errors without treating them as a cache miss' do
+      allow(Legion::Cache).to receive(:get).and_raise(NoMethodError, 'missing cache method')
+      expect { persistence.load_all_proposals }.to raise_error(NoMethodError, /missing cache method/)
     end
   end
 end

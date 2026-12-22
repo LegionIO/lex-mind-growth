@@ -1,29 +1,42 @@
 # frozen_string_literal: true
 
-require 'json'
+require 'securerandom'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/extensions/mind_growth/helpers/cognitive_models'
+require 'legion/extensions/mind_growth/helpers/concept_proposal'
+require 'legion/extensions/mind_growth/helpers/constants'
+require 'legion/extensions/mind_growth/helpers/model_response'
+require 'legion/extensions/mind_growth/helpers/proposal_store'
 
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Proposer
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
+          include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
           extend self
 
           def analyze_gaps(existing_extensions: nil, **)
             extensions    = existing_extensions || current_extensions
-            analysis      = Helpers::CognitiveModels.gap_analysis(extensions)
-            recommendations = Helpers::CognitiveModels.recommend_from_gaps(analysis)
+            analysis      = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
+            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(analysis)
             log.debug "[mind_growth:proposer] gap analysis: #{recommendations.size} recommendations"
-            { success: true, models: analysis, recommendations: recommendations.first(10) }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            limit = proposals[:recommendation_limit]
+            { success: true, models: analysis, recommendations: recommendations.first(limit) }
           end
 
-          def propose_concept(category: nil, description: nil, name: nil, enrich: true, **)
-            cat          = category&.to_sym || suggest_category
+          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, **)
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            enrich = proposals[:enrich] if enrich.nil?
+            cat          = category&.to_sym || suggest_category(targets: proposals[:target_distribution])
             gem_name     = name || "lex-#{SecureRandom.hex(4)}"
             mod_name     = derive_module_name(gem_name)
             desc         = description || "Proposed #{cat} extension"
@@ -37,7 +50,7 @@ module Legion
 
             enrichment = enrich ? enrich_proposal(gem_name, cat, desc) : {}
 
-            proposal = Helpers::ConceptProposal.new(
+            proposal = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
               name:           gem_name,
               module_name:    mod_name,
               category:       cat,
@@ -51,26 +64,32 @@ module Legion
             proposal_store.store(proposal)
             log.info "[mind_growth:proposer] proposed: #{proposal.name} (#{cat})"
             { success: true, proposal: proposal.to_h }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
           def evaluate_proposal(proposal_id:, scores: nil, **)
             proposal = proposal_store.get(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            eval_scores = scores || score_with_llm(proposal) || default_scores
+            eval_scores = scores || score_with_llm(proposal)
+            unless eval_scores
+              proposals = settings[:proposals]
+              validate_proposals!(proposals: proposals)
+              eval_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, proposals[:fallback_score]] }
+            end
             proposal.evaluate!(eval_scores)
             proposal_store.update(proposal)
             log.info "[mind_growth:proposer] evaluated #{proposal.name}: #{proposal.status}"
             { success: true, proposal: proposal.to_h, approved: proposal.status == :approved,
               auto_approved: proposal.auto_approvable? }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
-          def list_proposals(status: nil, limit: 20, **)
-            proposals = status ? proposal_store.by_status(status) : proposal_store.recent(limit: limit)
+          def list_proposals(status: nil, limit: nil, **)
+            if limit.nil?
+              limits = settings[:proposals]
+              validate_proposals!(proposals: limits)
+              limit = limits[:list_limit]
+            end
+            proposals = status ? proposal_store.by_status(status).first(limit) : proposal_store.recent(limit: limit)
             { success: true, proposals: proposals.map(&:to_h), count: proposals.size }
           end
 
@@ -89,7 +108,7 @@ module Legion
           private
 
           def proposal_store
-            @proposal_store ||= Helpers::ProposalStore.new
+            @proposal_store ||= Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
           end
 
           def current_extensions
@@ -104,11 +123,13 @@ module Legion
             gem_name.to_s.delete_prefix('lex-').split('-').map(&:capitalize).join
           end
 
-          def suggest_category
-            target = Helpers::Constants::TARGET_DISTRIBUTION
+          def suggest_category(targets:)
             actual = category_distribution
-            # Pick the category with the largest gap between target and actual proportion
-            target.max_by { |cat, pct| pct - (actual[cat] || 0.0) }[0]
+            total = targets.values.sum
+            eligible = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.select { |category| targets[category].positive? }
+            eligible.max_by do |category|
+              targets[category].fdiv(total) - actual.fetch(category, 0.0)
+            end
           end
 
           def category_distribution
@@ -122,18 +143,23 @@ module Legion
           def enrich_proposal(name, category, description)
             return {} unless llm_available?
 
-            content = llm_chat_content(
-              enrichment_prompt(name, category, description),
-              caller: {
-                extension: 'lex-mind-growth',
-                operation: 'propose',
-                phase:     'capability'
-              }
+            data = model_json(
+              prompt: enrichment_prompt(name, category, description),
+              caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'capability',
+                        class: Legion::Extensions::MindGrowth::Runners::Proposer.name },
+              operation: :enrich_proposal, proposal_name: name
             )
-            parse_enrichment(content)
-          rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM enrichment failed: #{e.message}"
-            {}
+            return {} unless data.is_a?(Hash)
+            return {} unless %i[helpers runner_methods].all? { |key| data[key].nil? || (data[key].is_a?(Array) && data[key].all?(Hash)) }
+
+            {
+              metaphor:       data[:metaphor],
+              rationale:      data[:rationale],
+              helpers:        Array(data[:helpers]).map { |h| { name: h[:name].to_s, methods: Array(h[:methods]) } },
+              runner_methods: Array(data[:runner_methods]).map do |r|
+                { name: r[:name].to_s, params: Array(r[:params]).map(&:to_s), returns: r[:returns].to_s }
+              end
+            }
           end
 
           def enrichment_prompt(name, category, description)
@@ -151,36 +177,23 @@ module Legion
             PROMPT
           end
 
-          def parse_enrichment(content)
-            cleaned = content.gsub(/```(?:json)?\s*\n?/, '').strip
-            data = ::JSON.parse(cleaned, symbolize_names: true)
-            {
-              metaphor:       data[:metaphor],
-              rationale:      data[:rationale],
-              helpers:        Array(data[:helpers]).map { |h| { name: h[:name].to_s, methods: Array(h[:methods]) } },
-              runner_methods: Array(data[:runner_methods]).map do |r|
-                { name: r[:name].to_s, params: Array(r[:params]).map(&:to_s), returns: r[:returns].to_s }
-              end
-            }
-          rescue ::JSON::ParserError, NoMethodError => _e
-            {}
-          end
-
-          def llm_available?
-            defined?(Legion::LLM) && Legion::LLM.respond_to?(:started?) && Legion::LLM.started?
-          end
-
           def score_with_llm(proposal)
             return nil unless llm_available?
 
-            content = llm_chat_content(
-              scoring_prompt(proposal),
-              caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'score' }
+            data = model_json(
+              prompt: scoring_prompt(proposal),
+              caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'score',
+                        class: Legion::Extensions::MindGrowth::Runners::Proposer.name },
+              operation: :score_with_llm, proposal_id: proposal.id
             )
-            parse_scores(content)
-          rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM scoring failed: #{e.message}"
-            nil
+            return unless data.is_a?(Hash)
+
+            Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h do |dim|
+              val = data[dim]
+              return nil unless val.is_a?(Numeric) && val.finite?
+
+              [dim, val.to_f.clamp(0.0, 1.0)]
+            end
           end
 
           def scoring_prompt(proposal)
@@ -208,23 +221,6 @@ module Legion
             PROMPT
           end
 
-          def parse_scores(content)
-            cleaned = content.gsub(/```(?:json)?\s*\n?/, '').strip
-            data = ::JSON.parse(cleaned, symbolize_names: true)
-            Helpers::Constants::EVALUATION_DIMENSIONS.to_h do |dim|
-              val = data[dim]
-              return nil unless val.is_a?(Numeric)
-
-              [dim, val.to_f.clamp(0.0, 1.0)]
-            end
-          rescue ::JSON::ParserError, NoMethodError => _e
-            nil
-          end
-
-          def default_scores
-            Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.7] }
-          end
-
           def check_redundancy(name, description)
             existing = proposal_store.all
             return { redundant: false } if existing.empty?
@@ -238,22 +234,27 @@ module Legion
           def check_redundancy_with_llm(name, description, existing)
             return nil unless llm_available?
 
-            candidates = existing.last(20).map { |p| { name: p.name, description: p.description } }
-            content = llm_chat_content(
-              redundancy_prompt(name, description, candidates),
-              caller: {
-                extension: 'lex-mind-growth',
-                operation: 'propose',
-                phase:     'validate'
-              }
+            proposals = settings[:proposals]
+            validate_proposals!(proposals: proposals)
+            threshold = proposals[:redundancy_threshold]
+            candidates = existing.last(proposals[:redundancy_candidate_limit]).map { |p| { name: p.name, description: p.description } }
+            data = model_json(
+              prompt: redundancy_prompt(name, description, candidates, threshold: threshold),
+              caller: { extension: 'lex-mind-growth', operation: 'propose', phase: 'validate',
+                        class: Legion::Extensions::MindGrowth::Runners::Proposer.name },
+              operation: :check_redundancy_with_llm, proposal_name: name
             )
-            parse_redundancy(content)
-          rescue StandardError => e
-            log.debug "[mind_growth:proposer] LLM redundancy check failed: #{e.message}"
-            nil
+            return unless data.is_a?(Hash) && data[:score].is_a?(Numeric) && data[:score].finite?
+
+            score = data[:score].to_f.clamp(0.0, 1.0)
+            {
+              redundant:  score >= threshold,
+              similar_to: data[:similar_to],
+              score:      score
+            }
           end
 
-          def redundancy_prompt(name, description, candidates)
+          def redundancy_prompt(name, description, candidates, threshold:)
             list = candidates.map { |c| "- #{c[:name]}: #{c[:description]}" }.join("\n")
             <<~PROMPT
               Determine if a proposed extension is redundant with any existing proposal.
@@ -268,45 +269,8 @@ module Legion
               Return ONLY a JSON object (no markdown fencing) with:
               - "redundant": true/false (true if the proposed extension substantially overlaps an existing one)
               - "similar_to": name of the most similar existing proposal (or null if not redundant)
-              - "score": float 0.0-1.0 measuring semantic similarity (>= 0.8 means redundant)
+              - "score": float 0.0-1.0 measuring semantic similarity (>= #{threshold} means redundant)
             PROMPT
-          end
-
-          def parse_redundancy(content)
-            cleaned = content.gsub(/```(?:json)?\s*\n?/, '').strip
-            data = ::JSON.parse(cleaned, symbolize_names: true)
-            score = data[:score]
-            return nil unless score.is_a?(Numeric)
-
-            score = score.to_f.clamp(0.0, 1.0)
-            {
-              redundant:  score >= Helpers::Constants::REDUNDANCY_THRESHOLD,
-              similar_to: data[:similar_to],
-              score:      score
-            }
-          rescue ::JSON::ParserError, NoMethodError => _e
-            nil
-          end
-
-          def llm_chat_content(prompt, caller:)
-            response = Legion::LLM.chat(message: prompt, caller: caller) # rubocop:disable Legion/HelperMigration/DirectLlm
-            extract_llm_content(response, prompt)
-          end
-
-          def extract_llm_content(response, prompt)
-            return response.strip if response.is_a?(String)
-            return response.content if response.respond_to?(:content)
-
-            if response.respond_to?(:ask)
-              asked = response.ask(prompt)
-              return extract_llm_content(asked, prompt)
-            end
-
-            return nil unless response.is_a?(Hash)
-
-            response[:content] || response['content'] ||
-              response.dig(:message, :content) || response.dig('message', 'content') ||
-              response[:response] || response['response']
           end
         end
       end

@@ -1,22 +1,24 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/phase_allocator'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Wirer
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Logging::Helper
 
           extend self
 
           def analyze_fit(extension_name:, category:, runner_methods: [], **)
-            allocation = Helpers::PhaseAllocator.allocate_phase(
+            allocation = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_phase(
               category:       category,
               runner_methods: runner_methods
             )
 
-            dream_allocation = Helpers::PhaseAllocator.allocate_dream_phase(category: category)
+            dream_allocation = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_dream_phase(category: category)
 
             {
               success:        true,
@@ -29,15 +31,20 @@ module Legion
 
           def wire_extension(extension_name:, ext_module:, runner_module:, fn:, phase:, **) # rubocop:disable Naming/MethodParameterName
             return { success: false, reason: :gaia_not_available } unless gaia_available?
-            return { success: false, reason: :invalid_phase } unless Helpers::PhaseAllocator.valid_phase?(phase)
+            return { success: false, reason: :invalid_phase } unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.valid_phase?(phase)
 
             # Verify the runner class exists and has the method
             runner_class = resolve_runner(ext_module: ext_module, runner_module: runner_module)
             return { success: false, reason: :runner_not_found } unless runner_class
 
-            return { success: false, reason: :method_not_found, method: fn } unless runner_class.method_defined?(fn) || runner_class.respond_to?(fn)
+            unless runner_class.public_method_defined?(fn.to_sym, false) || runner_class.singleton_methods(false).include?(fn.to_sym)
+              return { success: false, reason: :method_not_found, method: fn }
+            end
 
-            # Record the wiring in our registry
+            rediscover_result = trigger_rediscovery
+            return { success: false, reason: :rediscovery_failed, rediscovery: rediscover_result } unless rediscover_result[:rediscovered]
+
+            # Record the wiring only after the registry accepts rediscovery.
             wiring_registry[extension_name] = {
               ext_module:    ext_module,
               runner_module: runner_module,
@@ -46,9 +53,6 @@ module Legion
               wired_at:      Time.now,
               enabled:       true
             }
-
-            # Trigger GAIA rediscovery to pick up the new wiring
-            rediscover_result = trigger_rediscovery
 
             {
               success:     true,
@@ -98,26 +102,27 @@ module Legion
             return { success: false, reason: :gaia_not_available } unless gaia_available?
 
             result = trigger_rediscovery
-            { success: true, rediscovery: result }
+            { success: result[:rediscovered], rediscovery: result }
           end
 
           private
 
           def gaia_available?
-            defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:registry)
+            defined?(Legion::Gaia.registry) && !Legion::Gaia.registry.nil?
           end
 
           def resolve_runner(ext_module:, runner_module:)
             return nil unless defined?(Legion::Gaia::PhaseWiring)
 
-            Legion::Gaia::PhaseWiring.resolve_runner_class(ext_module.to_sym, runner_module.to_sym)
+            Legion::Gaia::PhaseWiring.resolve_runner_class(ext_sym: ext_module.to_sym, runner_sym: runner_module.to_sym)
           end
 
           def trigger_rediscovery
             return { rediscovered: false, reason: :gaia_not_available } unless gaia_available?
 
             Legion::Gaia.registry.rediscover
-          rescue StandardError => e
+          rescue IOError, SystemCallError, RuntimeError => e
+            handle_exception(e, level: :warn, operation: :rediscover)
             { rediscovered: false, error: e.message }
           end
 

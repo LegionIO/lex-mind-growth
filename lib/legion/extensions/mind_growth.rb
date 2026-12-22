@@ -3,6 +3,7 @@
 require 'securerandom'
 
 require 'legion/extensions/mind_growth/version'
+require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/constants'
 require 'legion/extensions/mind_growth/helpers/concept_proposal'
 require 'legion/extensions/mind_growth/helpers/proposal_persistence'
@@ -39,21 +40,12 @@ module Legion
     module MindGrowth
       extend Legion::Extensions::Core if Legion::Extensions.const_defined?(:Core, false)
 
-      def self.remote_invocable?
-        false
-      end
-
-      def self.mcp_tools?
-        false
-      end
-
-      def self.mcp_tools_deferred?
-        false
-      end
-
-      def self.transport_required?
-        false
-      end
+      def self.transport_required? = false
+      def self.skills_required? = false
+      def self.remote_invocable? = false
+      def self.mcp_tools? = false
+      def self.mcp_tools_deferred? = false
+      def self.sticky_tools? = false
     end
   end
 end

@@ -1,10 +1,12 @@
 # lex-mind-growth
 
-**Version**: 0.3.3
+**Version**: 0.3.5
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
-All 25 phases of the mind growth roadmap are complete.
+Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. The Analyzer runs
+standalone. A LegionIO host discovers the extension and supplies its timer and runner
+infrastructure. GAIA remains an optional integration.
 
 ## What It Does
 
@@ -14,17 +16,269 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 2. **Propose** — generate concept proposals for missing capabilities, scored on novelty, fit, cognitive value, implementability, and composability. Optional LLM enrichment and redundancy checking.
 3. **Build** — execute the staged build pipeline (scaffold, implement, test, validate, register). Registration requires the consolidated metacognition registry. Other optional stages retain stub behavior when their dependencies are unavailable; a stub result is not evidence that code was generated or tested.
 4. **Validate** — confirm proposal structure and fitness of live extensions
-5. **Govern** — vote-based governance with quorum, cooldown, and risk tiers
+5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
 7. **Evolve** — evolutionary pressure: select weak extensions for improvement, merge, replace. Competitive tournament evolution (v0.2.1).
 8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
 10. **CLI** — `legion mind-growth` with 10 subcommands (v0.2.1 via LegionIO)
 
+## Optional GAIA integration
+
+Use `legion-gaia` 0.12.0 or later when testing or wiring runners into GAIA's tick cycle.
+The integration calls `Legion::Gaia::PhaseWiring.resolve_runner_class` with `ext_sym:`
+and `runner_sym:`. Bundler uses a sibling GAIA checkout for local integration tests
+when available. The development bundle also resolves local Legion LLM and MCP checkouts together when their gemspecs exist. Standalone analysis and forecast calibration work without GAIA.
+`Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items` supplies Imagination with `:architectural_gap`
+items containing a weight and a content hash with `gap_name`, `model` and `coverage`.
+GAIA owns schedules, episode history and any action taken in response to those items.
+
+A post-build probe resolves the module produced by Codegen for the selected function.
+It invokes that function once, validates the reply and measures the elapsed time.
+A missing registry, failed rediscovery, malformed reply or explicit failure prevents
+activation. The timer and integration probes use seconds and milliseconds respectively.
+
+## Personal practice goals
+
+GAIA can ask which method merits a focused practice session. Load just the analyzer to
+avoid registering the extension's governance listener. This read-only call never submits
+a proposal, starts a build, calls an LLM or writes to a store.
+
+```ruby
+require 'legion/extensions/mind_growth/runners/analyzer'
+
+outcomes = [
+  { id: 'trial-1', task: 'review', focus: 'rollback', method: 'replay', success: false, at: 100 },
+  { id: 'trial-2', task: 'review', focus: 'rollback', method: 'replay', success: false, at: 110 }
+]
+result = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
+  task: 'review', outcomes: outcomes, now: 120
+)
+result[:candidate].slice(:target, :action, :focus, :evidence_ids)
+# => { target: 'replay', action: 'practice_method', focus: 'rollback', evidence_ids: ['trial-1', 'trial-2'] }
+```
+
+Supply independent, verified task outcomes for **one agent, person and relationship generation**.
+Use a stable trial ID, a boolean `success` and UTC epoch seconds or `Time` for `at` and `now`.
+The caller owns authentication, evaluation and persistence. Omit retries, ungraded work,
+infrastructure outages and human sentiment. If present, `source` must be `verified`. Mixed
+`agent_id`, `identity` or `generation` tags return an error. Passing a shared journal without
+scope tags cannot establish ownership.
+
+By default the analyzer uses the last 256 rows of a chronological history and the latest 12 independent
+trials per method and focus over 30 days. A missing focus defaults to the method. A verified
+success or an ID in `consumed_ids` closes that episode. Two new failures are required to
+reopen it. The highest ratio of unresolved failures to attempts plus one wins, with ties
+broken by recency and stable labels. The result cites up to four recent failure IDs.
+Pass IDs already used in a goal back as `consumed_ids` (up to 256), and retain the original
+event IDs when handing evidence to the goal owner. With insufficient evidence, the result
+has `candidate: nil`. The recommendation carries no execution permission.
+
+## Calibrating anticipated questions
+
+`Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(focus:, grades:)` takes the chronological grades returned by
+`Legion::Extensions::Agentic::Inference.evaluate_forecasts` for one task in one private
+relationship. It never sees the conversation text. By default two consecutive incorrect predictions
+for the same focus move it to `:shadow`. In that mode GAIA can predict privately but
+withholds the associated suggestion. Two consecutive correct withheld predictions restore
+eligibility. A miss during revalidation resets that streak.
+
+The decision includes the focus, current mode, reason, and number of additional correct
+predictions needed. Repeated IDs, unscored turns and predictions with no original anchor
+do not change the decision. The caller owns the bounded episode history and is responsible
+for excluding other tasks, people and projects. Retrying the same history is deterministic.
+
+## Analysis and proposal settings
+
+Each call reads the current rules under `extensions.mind_growth`. You can override
+individual settings. The example shows the defaults.
+
+```json
+{
+  "extensions": {
+    "mind_growth": {
+      "autonomous_build": false,
+      "base_path": null,
+      "growth_cycle_seconds": 3600,
+      "tick_budget_ms": 5000,
+      "benchmark_iterations": 5,
+      "build": {
+        "max_fix_attempts": 3,
+        "timeout_ms": 600000
+      },
+      "governance": {
+        "quorum": 3,
+        "min_dimension_score": 0.6,
+        "auto_approve_threshold": 0.9
+      },
+      "dream_ideation": {
+        "max_proposals": 2,
+        "novelty_bonus": 0.15,
+        "min_agenda_weight": 0.1,
+        "max_agenda_weight": 1.0
+      },
+      "practice": {
+        "history_limit": 256,
+        "window_seconds": 2592000,
+        "attempt_limit": 12,
+        "citation_limit": 4,
+        "min_failures": 2
+      },
+      "forecast_calibration": {
+        "miss_limit": 2,
+        "recovery_hits": 2,
+        "max_grades": 256
+      },
+      "proposal_persistence": {
+        "ttl_seconds": 604800,
+        "rehydrate_proposals": true
+      },
+      "proposals": {
+        "recommendation_limit": 10,
+        "max_proposals": 3,
+        "list_limit": 20,
+        "capacity": 500,
+        "redundancy_candidate_limit": 20,
+        "redundancy_threshold": 0.8,
+        "enrich": true,
+        "fallback_score": 0.7,
+        "target_distribution": {
+          "cognition": 0.3,
+          "perception": 0.15,
+          "introspection": 0.12,
+          "safety": 0.12,
+          "communication": 0.1,
+          "memory": 0.1,
+          "motivation": 0.06,
+          "coordination": 0.05
+        }
+      },
+      "evolution": {
+        "candidate_count": 3,
+        "summary_count": 5,
+        "prune_threshold": 0.2,
+        "improvement_threshold": 0.4,
+        "speciation_drift_threshold": 0.5,
+        "min_invocations": 5,
+        "high_error_rate": 0.2,
+        "high_latency_ms": 1000,
+        "low_impact": 0.3,
+        "invocation_scale": 1000,
+        "latency_scale_ms": 5000,
+        "default_impact_score": 0.5,
+        "default_health_score": 1.0,
+        "unranked_percentile": 50.0,
+        "fitness_weights": {
+          "invocation_rate": 0.25,
+          "impact_score": 0.3,
+          "health": 0.25,
+          "error_penalty": -0.15,
+          "latency_penalty": -0.05
+        },
+        "health_levels": {
+          "excellent": 0.8,
+          "good": 0.6,
+          "fair": 0.4,
+          "degraded": 0.2
+        }
+      },
+      "retrospective": {
+        "session_limit": 10,
+        "analysis_limit": 100,
+        "min_samples": 3,
+        "low_success_rate": 0.3,
+        "high_success_rate": 0.8,
+        "recurring_failures": 3
+      }
+    }
+  }
+}
+```
+
+Use positive integers for counts and durations except where zero is explicitly supported. Practice requires `min_failures <= attempt_limit <= history_limit`.
+Both forecast thresholds must fit within `max_grades`. An invalid policy raises
+`ArgumentError` before the analyzer processes evidence. Practice keeps only the most
+recent `history_limit` outcomes and rejects longer lists of consumed IDs. Forecast
+calibration rejects oversized histories with `reason: :invalid_input` and `mode: :shadow`.
+Each call reconstructs the decision from its supplied history. No counters carry over
+to the next person, task, or call.
+
+`proposal_persistence.ttl_seconds` controls the lifetime of new proposal, index
+and vote cache writes. Each proposal and its index use the same value, even
+if settings change during a write. Existing keys keep their expiry until rewritten.
+Set `proposal_persistence.rehydrate_proposals` to `false` to start new proposal
+stores empty. Existing stores and saved governance votes stay intact.
+
+`proposals.recommendation_limit` applies to both gap analysis and priority
+recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
+proposal listings. `capacity` bounds the in-memory proposal store, keeping the
+newest proposals. The semantic check compares the latest
+`redundancy_candidate_limit` entries. The prompt and decision use one
+`redundancy_threshold` snapshot. Exact name matches always block a proposal.
+`enrich` controls whether a proposal requests model-generated details by default.
+An explicit `enrich:` takes precedence. Scoring and redundancy checks are independent.
+If no scores are supplied and model scoring is unavailable, each dimension uses
+`fallback_score`. Set it from zero up to, but excluding, 0.9. This keeps fallback
+scores below the automatic approval floor.
+
+`proposals.target_distribution` supplies relative weights for suggested categories
+and dream agenda gaps. Use values from zero to one with at least one positive
+weight. Each operation divides by the sum of the weights, so a partial change
+keeps the remaining categories in proportion. Zero excludes a category from
+automatic suggestions and gap items.
+
+`dream_ideation.max_proposals` limits dream proposals. Set it to zero to suppress
+generation unless the caller supplies a count. `novelty_bonus` can range from zero
+to one. Agenda weights scale with the uncovered share of the category target,
+subject to `0 <= min_agenda_weight <= max_agenda_weight <= 1`. Items keep the
+`:architectural_gap` type and their original coverage metadata.
+
+`evolution.candidate_count` controls direct improvement selection and
+`summary_count` controls the summary. Explicit `count:`, `limit:` and
+`max_proposals:` arguments take precedence over the corresponding defaults.
+The Analyzer, fitness evaluator and retrospective report use the same
+`improvement_threshold`. Drift at or above `speciation_drift_threshold`
+identifies a speciation candidate. Diagnostics flag too few invocations,
+excessive errors or latency, and low impact.
+
+### Fitness and health
+
+Each report uses one snapshot of the current policy. Use
+`0 <= prune_threshold < improvement_threshold <= 1`. Scores below the first
+threshold mark pruning candidates. Scores from the first threshold up to the
+second mark improvement candidates. Setting the pruning threshold to zero
+disables pruning recommendations. These diagnostics leave proposal approval,
+risk, governance and build permissions unchanged.
+
+The invocation term uses a logarithmic scale. At `invocation_count + 1` equal
+to `invocation_scale`, it reaches full weight. The scale must exceed one.
+Latency reaches its full penalty at `latency_scale_ms`. Missing impact and
+health use the configured default scores in the range zero to one.
+`unranked_percentile` supplies a rank from zero to 100 only when there is no
+comparison population.
+
+Use `Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: row)`
+for one observation. The `rank`, `prune_candidates` and `improvement_candidates`
+methods accept `extensions: rows`. All four continue to accept a positional input.
+
+Fitness weights are signed. Set rewards between zero and one, with at least
+one positive reward, and penalties between minus one and zero. The final
+score stays between zero and one. Health levels have separate ordered
+lower bounds, `1 >= excellent > good > fair > degraded > 0`. Scores below
+`degraded` are critical. The monitor flags both degraded and critical health.
+
+`retrospective.session_limit` and `analysis_limit` control the number of recent
+proposals in each report. Category recommendations require `min_samples`
+observations and a rate below `low_success_rate` or above `high_success_rate`.
+Use `0 <= low_success_rate < high_success_rate <= 1`. A category with at least
+`recurring_failures` build failures also gets an investigation recommendation.
+All other rate and score thresholds must be finite fractions above zero and
+at most one.
+
 ## Usage
 
 ```ruby
-require 'lex-mind-growth'
+require 'legion/extensions/mind_growth'
 
 client = Legion::Extensions::MindGrowth::Client.new
 
@@ -32,7 +286,7 @@ client = Legion::Extensions::MindGrowth::Client.new
 client.analyze_gaps(existing_extensions: [:emotion, :memory, :prediction, :identity])
 # => { success: true,
 #      models: [
-#        { model: :global_workspace, coverage: 0.2, missing: [:attention, :broadcasting, ...] },
+#        { model: :global_workspace, coverage: 0.0, missing: [:attention, :global_workspace, :broadcasting, ...] },
 #        { model: :free_energy, coverage: 0.17, missing: [:free_energy, :predictive_coding, ...] },
 #        ...
 #      ],
@@ -41,7 +295,7 @@ client.analyze_gaps(existing_extensions: [:emotion, :memory, :prediction, :ident
 # Full cognitive profile
 client.cognitive_profile(existing_extensions: [:emotion, :memory])
 # => { success: true, total_extensions: 2,
-#      model_coverage: [...], overall_coverage: 0.15 }
+#      model_coverage: [...], overall_coverage: 0.04 }
 
 # Propose a new extension concept
 result = client.propose_concept(
@@ -79,25 +333,30 @@ client.build_extension(proposal_id: proposal_id)
 
 # List proposals by status
 client.list_proposals(status: :approved)
-# => { success: true, proposals: [...], count: 0 }
+# => { success: true, proposals: [], count: 0 }
 
 # Evaluate fitness of live extensions
 client.validate_fitness(extensions: [
   { invocation_count: 500, impact_score: 0.8, health_score: 1.0, error_rate: 0.02, avg_latency_ms: 120 },
   { invocation_count: 5,   impact_score: 0.3, health_score: 0.6, error_rate: 0.3,  avg_latency_ms: 4000 }
 ])
-# => { success: true, ranked: [...], prune_candidates: 1, improvement_candidates: 0 }
+# => { success: true, ranked: [...], prune_candidates: 0, improvement_candidates: 1 }
 ```
 
 ## Autonomous Build Policy
 
-Unattended builds are disabled by default. To opt in, configure Legion settings:
+Unattended builds are disabled by default. Move both settings from the former
+top-level `mind_growth` block to `extensions.mind_growth` to opt in. The former
+location cannot authorize a build. The orchestrator checks the current opt-in
+before creating proposals and again before building.
 
 ```json
 {
-  "mind_growth": {
-    "autonomous_build": true,
-    "base_path": "/srv/legion-generated"
+  "extensions": {
+    "mind_growth": {
+      "autonomous_build": true,
+      "base_path": "/srv/legion-generated"
+    }
   }
 }
 ```
@@ -106,8 +365,23 @@ Create the build directory before enabling the setting. It must be outside the d
 Git working tree (or its working directory when not in Git). Symlinks are resolved;
 per-request `base_path` overrides must stay within the configured directory.
 
-The hourly actor, governance-quorum callbacks, and parallel swarm builds share the same
-orchestration gate. They assess each approved proposal with `RiskAssessor` before building:
+The timer, governance callbacks and parallel swarm builds share the same gate.
+The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
+`tick_budget_ms` is the reporting threshold for a probe or heartbeat benchmark.
+Both require positive integers. `benchmark_iterations` sets the default heartbeat
+sample count. An explicit `iterations:` takes precedence.
+
+Each build reads `build.max_fix_attempts` and `build.timeout_ms` once at the start.
+The failure budget covers all stages together. Set it to one to stop on the first
+failure. It cannot exceed three. The elapsed time budget cannot exceed 600,000 ms.
+The pipeline checks the time before and after each stage attempt. A running stage
+can finish after the deadline, but the pipeline will fail and start no further work.
+
+To tighten governance, raise `governance.quorum` above three votes or increase the
+score thresholds. `min_dimension_score` must be at least 0.6. The automatic threshold
+`auto_approve_threshold` must be at least 0.9 and at least the minimum dimension score.
+Neither can exceed one. All five dimensions must meet the applicable threshold.
+`RiskAssessor` evaluates every unattended candidate before a build.
 
 | Risk | Unattended behavior |
 |------|---------------------|
@@ -134,8 +408,9 @@ path contract. The autonomous opt-in is not required for those calls.
 
 ```bash
 bundle install
-bundle exec rspec
-bundle exec rubocop
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
+bundle exec rubocop -A
 ```
 
 ## License

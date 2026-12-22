@@ -24,6 +24,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     p
   end
 
+  describe 'cache rehydration' do
+    it 'honors a false default while allowing an explicit per-store choice' do
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = instance_double(persistence_class, load_all_proposals: { proposal.id => proposal.to_h })
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: { rehydrate_proposals: false } } }) do
+        expect(described_class.new.all).to be_empty
+        expect(persistence).not_to have_received(:load_all_proposals)
+        expect(described_class.new(rehydrate: true).all.map(&:id)).to eq([proposal.id])
+      end
+      expect(described_class.new.all.map(&:id)).to eq([proposal.id])
+      expect(persistence).to have_received(:load_all_proposals).twice
+    end
+
+    it 'rejects ambiguous rehydration options' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposal_persistence: { rehydrate_proposals: 'false' } } }) do
+        expect { described_class.new }.to raise_error(ArgumentError, /rehydrate_proposals/)
+      end
+    end
+  end
+
   describe '#store and #get' do
     it 'stores and retrieves a proposal by id' do
       store.store(proposal)
@@ -156,9 +177,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
   end
 
-  describe 'MAX_PROPOSALS eviction' do
+  describe 'configured proposal capacity' do
+    let(:limits) { { capacity: 3 } }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: limits } }) { example.run }
+    end
+
+    it 'keeps existing records on replacement, and enforces a reduced capacity on the next insert' do
+      3.times do |index|
+        store.store(Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
+                      name: "lex-keep-#{index}", module_name: "K#{index}", category: :cognition, description: 'test'
+                    ))
+      end
+      store.store(store.all.last)
+      expect(store.stats[:total]).to eq(3)
+      limits[:capacity] = 1
+      store.store(proposal)
+      expect(store.all).to eq([proposal])
+    end
+
     it 'evicts the oldest proposal when at capacity' do
-      stub_const("#{described_class}::MAX_PROPOSALS", 3)
       small_store = described_class.new
       proposals = Array.new(4) do |i|
         Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
@@ -172,7 +211,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
 
     it 'keeps the most recent proposals' do
-      stub_const("#{described_class}::MAX_PROPOSALS", 2)
+      limits[:capacity] = 2
       small_store = described_class.new
       3.times do |i|
         p = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(

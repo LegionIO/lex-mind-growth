@@ -8,19 +8,18 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
   let(:governance) { Legion::Extensions::MindGrowth::Runners::Governance }
 
+  let(:growth) { { autonomous_build: true, base_path: @build_root } }
+
   around do |example|
     Dir.mktmpdir('mind-growth-integration') do |directory|
       @build_root = File.realpath(directory)
-      example.run
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
   end
 
   before do
     proposer.instance_variable_set(:@proposal_store, nil)
     governance.instance_variable_set(:@votes_store, nil)
-    allow(Legion::Settings).to receive(:dig).and_call_original
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(@build_root)
   end
 
   describe 'autonomous cycle risk gate' do

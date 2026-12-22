@@ -108,12 +108,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ConceptProposal do
       expect(proposal.evaluated_at).to be_a(Time)
     end
 
-    it 'approves when all scores >= MIN_DIMENSION_SCORE' do
+    it 'allows stricter evaluation and automatic approval without stale thresholds' do
+      stricter = { min_dimension_score: 0.8, auto_approve_threshold: 0.99 }
+      high = passing_scores.transform_values { 0.95 }
+      Legion::Settings.with_overlay(extensions: { mind_growth: { governance: stricter } }) do
+        proposal.evaluate!(passing_scores)
+        expect(proposal.status).to eq(:rejected)
+        expect(proposal).not_to be_passing_evaluation
+        proposal.evaluate!(high)
+        expect(proposal.status).to eq(:approved)
+        expect(proposal).not_to be_auto_approvable
+      end
+      expect(proposal).to be_auto_approvable
+    end
+
+    it 'rejects invalid or weaker thresholds before mutating the proposal' do
+      [{ min_dimension_score: 0.59 }, { auto_approve_threshold: 0.89 }, { min_dimension_score: 0.95, auto_approve_threshold: 0.94 },
+       { min_dimension_score: nil }, { auto_approve_threshold: Float::INFINITY }].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { mind_growth: { governance: invalid } }) do
+          expect { proposal.evaluate!(passing_scores) }.to raise_error(ArgumentError, /governance\./)
+        end
+      end
+      expect(proposal.status).to eq(:proposed)
+      expect(proposal.scores).to be_empty
+    end
+
+    it 'approves when all scores meet the minimum' do
       proposal.evaluate!(passing_scores)
       expect(proposal.status).to eq(:approved)
     end
 
-    it 'rejects when any score < MIN_DIMENSION_SCORE' do
+    it 'rejects when any score is below the minimum' do
       proposal.evaluate!(failing_scores)
       expect(proposal.status).to eq(:rejected)
     end
@@ -143,13 +168,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ConceptProposal do
       expect(proposal.auto_approvable?).to be false
     end
 
-    it 'returns true when all dimensions meet AUTO_APPROVE_THRESHOLD' do
+    it 'returns true when all dimensions meet the automatic approval threshold' do
       scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.95] }
       proposal.evaluate!(scores)
       expect(proposal.auto_approvable?).to be true
     end
 
-    it 'returns false when any dimension is below AUTO_APPROVE_THRESHOLD' do
+    it 'returns false when any dimension is below the automatic approval threshold' do
       scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |d| [d, 0.95] }
       scores[scores.keys.first] = 0.8
       proposal.evaluate!(scores)

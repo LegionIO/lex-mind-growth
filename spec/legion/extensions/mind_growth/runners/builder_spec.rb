@@ -127,6 +127,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         expect(result[:pipeline][:stage]).to eq(:complete)
       end
 
+      it 'uses one configured attempt without changing the next build' do
+        generate = Legion::Extensions::Codegen::Runners::Generate
+        allow(generate).to receive(:scaffold_extension).and_return(success: false, error: 'unavailable')
+        Legion::Settings.with_overlay(extensions: { mind_growth: { build: { max_fix_attempts: 1 } } }) do
+          result = builder.build_extension(proposal_id: proposal_id)
+          expect(result[:pipeline]).to include(stage: :failed, errors: [include(stage: :scaffold)])
+          expect(generate).to have_received(:scaffold_extension).once
+        end
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result[:pipeline][:errors].length).to eq(3)
+        expect(generate).to have_received(:scaffold_extension).exactly(4).times
+      end
+
+      it 'rejects an invalid budget before transitioning the proposal or invoking codegen' do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { build: { timeout_ms: 0 } } }) do
+          expect { builder.build_extension(proposal_id: proposal_id) }.to raise_error(ArgumentError, /build.timeout_ms/)
+        end
+        expect(Legion::Extensions::Codegen::Runners::Generate).not_to have_received(:scaffold_extension)
+        expect(builder.build_status(proposal_id: proposal_id)[:status]).to eq(:proposed)
+      end
+
       it 'pipeline fails when scaffold fails' do
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: false, error: 'disk full' })
@@ -223,8 +244,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'implement_stage with legion-llm' do
-      let(:mock_chat) { double('RubyLLM::Chat') }
-      let(:mock_response) { double('RubyLLM::Message', content: "# frozen_string_literal: true\n\n{ success: true }\n") }
+      let(:mock_response) { double('native reply', message: { content: "# frozen_string_literal: true\n\n{ success: true }\n" }) }
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-llm-test-#{SecureRandom.hex(4)}") }
 
       before do
@@ -233,9 +253,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
           def self.chat(**) = nil
         end
         stub_const('Legion::LLM', llm_mod)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_chat)
-        allow(mock_chat).to receive(:with_instructions).and_return(mock_chat)
-        allow(mock_chat).to receive(:ask).and_return(mock_response)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+        allow(Legion::LLM).to receive(:chat).and_return(mock_response)
 
         # Create a minimal scaffolded extension directory
         runner_dir = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners')
@@ -250,23 +269,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
       it 'calls LLM for each target file' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
-        expect(mock_chat).to have_received(:ask).twice
+        expect(Legion::LLM).to have_received(:chat).twice
       end
 
       it 'passes system instructions to chat' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
-        expect(mock_chat).to have_received(:with_instructions)
-          .with(a_string_including('Ruby code generator')).at_least(:once)
+        expect(Legion::LLM).to have_received(:chat)
+          .with(hash_including(system: a_string_including('Ruby code generator'), debate: false, tools: [], tool_choice: { mode: :none })).at_least(:once)
       end
 
       it 'includes proposal description in prompt' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
-        expect(mock_chat).to have_received(:ask)
-          .with(a_string_including('a buildable proposal')).at_least(:once)
+        expect(Legion::LLM).to have_received(:chat)
+          .with(hash_including(message: a_string_including('a buildable proposal'))).at_least(:once)
       end
 
       it 'writes LLM output back to files' do
-        allow(mock_response).to receive(:content).and_return("# frozen_string_literal: true\n\n# implemented\n")
+        allow(mock_response).to receive(:message).and_return({ content: "# frozen_string_literal: true\n\n# implemented\n" })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         runner_path = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb')
         expect(File.read(runner_path)).to include('# implemented')
@@ -281,9 +300,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         expect(File.read(runner_path)).to include('# native')
       end
 
+      it 'leaves the original file intact when there is no implementation' do
+        allow(mock_response).to receive(:message).and_return({ content: '  ' })
+        path = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb')
+        original = File.read(path)
+        result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        expect(result[:success]).to be(false)
+        expect(result[:pipeline][:errors].first[:error]).to include('missing model implementation')
+        expect(File.read(path)).to eq(original)
+      end
+
       it 'extracts code from markdown fences' do
         fenced = "Here's the code:\n```ruby\n# frozen_string_literal: true\n\nreal_code\n```\n"
-        allow(mock_response).to receive(:content).and_return(fenced)
+        allow(mock_response).to receive(:message).and_return({ content: fenced })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         runner_path = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb')
         content = File.read(runner_path)
@@ -297,11 +326,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         File.write(File.join(version_dir, 'client.rb'), "class Client; end\n")
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         # Only runner/example.rb and helper/store.rb should be targets (2 calls)
-        expect(mock_chat).to have_received(:ask).twice
+        expect(Legion::LLM).to have_received(:chat).twice
       end
 
       it 'handles LLM errors gracefully' do
-        allow(mock_chat).to receive(:ask).and_raise(StandardError, 'LLM timeout')
+        failure = Timeout::Error.new('LLM timeout')
+        allow(Legion::LLM).to receive(:chat).and_raise(failure)
+        expect(builder).to receive(:handle_exception).with(equal(failure), level: :warn, operation: :implement_with_model,
+                                                           proposal_id: proposal_id).exactly(6).times
         result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(result[:pipeline][:errors]).not_to be_empty
       end
@@ -318,7 +350,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         File.write(File.join(runner_dir, 'grow.rb'), "# stub\n")
 
         builder.build_extension(proposal_id: metaphor_id, base_path: ext_dir)
-        expect(mock_chat).to have_received(:ask).with(a_string_including('like a garden'))
+        expect(Legion::LLM).to have_received(:chat).with(hash_including(message: a_string_including('like a garden')))
       end
     end
 
@@ -441,8 +473,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'implement_stage fallback (no FromGap)' do
-      let(:mock_chat) { double('RubyLLM::Chat') }
-      let(:mock_response) { double('RubyLLM::Message', content: "# frozen_string_literal: true\n\n{ success: true }\n") }
+      let(:mock_response) { double('native reply', message: { content: "# frozen_string_literal: true\n\n{ success: true }\n" }) }
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-fallback-test-#{SecureRandom.hex(4)}") }
 
       before do
@@ -451,9 +482,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
           def self.chat(**) = nil
         end
         stub_const('Legion::LLM', llm_mod)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_chat)
-        allow(mock_chat).to receive(:with_instructions).and_return(mock_chat)
-        allow(mock_chat).to receive(:ask).and_return(mock_response)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+        allow(Legion::LLM).to receive(:chat).and_return(mock_response)
 
         runner_dir = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners')
         FileUtils.mkdir_p(runner_dir)
@@ -462,12 +492,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
       after { FileUtils.rm_rf(ext_dir) }
 
-      it 'falls back to legacy LLM implementation' do
+      it 'uses the native model when codegen is unavailable' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
-        expect(mock_chat).to have_received(:ask).at_least(:once)
+        expect(Legion::LLM).to have_received(:chat).at_least(:once)
       end
 
-      it 'writes LLM output to files via legacy path' do
+      it 'writes native model output to files without codegen' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         runner_path = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb')
         expect(File.read(runner_path)).to include('success: true')

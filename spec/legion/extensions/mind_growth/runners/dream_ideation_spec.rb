@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'sets origin to :dream on generated proposals' do
       result = dream.generate_dream_proposals(max_proposals: 1)
-      next if result[:proposals].empty?
+      expect(result[:proposals].first).to include(origin: :dream, scores: include(novelty: 0.15))
 
       proposal_id = result[:proposals].first[:id]
       obj = proposer.get_proposal_object(proposal_id)
@@ -118,8 +118,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
     it 'weight is between MIN and MAX bounds' do
       result = dream.dream_agenda_items
       result[:items].each do |item|
-        expect(item[:weight]).to be_between(described_class::MIN_AGENDA_WEIGHT,
-                                            described_class::MAX_AGENDA_WEIGHT)
+        expect(item[:weight]).to be_between(0.1, 1.0)
       end
     end
 
@@ -197,22 +196,50 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
     end
   end
 
-  # ─── DREAM_NOVELTY_BONUS ──────────────────────────────────────────────────
-
-  describe 'DREAM_NOVELTY_BONUS' do
-    it 'is 0.15' do
-      expect(described_class::DREAM_NOVELTY_BONUS).to eq(0.15)
-    end
-  end
-
-  describe 'DREAM_NOVELTY_BONUS application' do
-    it 'applies novelty bonus to generated proposals' do
+  describe 'dream settings' do
+    it 'retains the default novelty bonus on the stored proposal' do
       result = dream.generate_dream_proposals(max_proposals: 1)
-      return if result[:proposals].empty?
-
-      proposal_id = result[:proposals].first[:id]
-      obj = proposer.get_proposal_object(proposal_id)
+      expect(result[:proposals].size).to eq(1)
+      obj = proposer.get_proposal_object(result[:proposals].first[:id])
       expect(obj.scores[:novelty]).to eq(0.15)
+    end
+
+    it 'preserves zero limits and bonuses with an explicit per-call count' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { dream_ideation: { max_proposals: 0, novelty_bonus: 0 } } }) do
+        expect(dream.generate_dream_proposals[:count]).to eq(0)
+        proposal = dream.generate_dream_proposals(max_proposals: 1)[:proposals].first
+        expect(proposal[:scores][:novelty]).to eq(0)
+      end
+    end
+
+    it 'uses the configured count and novelty for all proposals' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { dream_ideation: { max_proposals: 3, novelty_bonus: 0.4 } } }) do
+        result = dream.generate_dream_proposals
+        expect(result[:count]).to eq(3)
+        expect(result[:proposals]).to all(include(origin: :dream, scores: include(novelty: 0.4)))
+      end
+    end
+
+    it 'applies a shared target distribution to agenda items and proposed categories' do
+      growth = { proposals:      { target_distribution: { memory: 1, cognition: 0 } },
+                 dream_ideation: { min_agenda_weight: 0.25, max_agenda_weight: 0.6 } }
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) do
+        expect(proposer.propose_concept(name: 'lex-extra', enrich: false)[:proposal][:category]).to eq(:memory)
+        items = dream.dream_agenda_items(existing_extensions: %i[working_memory episodic_buffer attention])[:items]
+        categories = items.map { |item| item[:content][:gap_name] }
+        expect(categories).not_to include(:cognition)
+        expect(items).to include(type: :architectural_gap, content: { gap_name: :memory, model: :target_distribution, coverage: 0.6 }, weight: 0.25)
+        expect(items.find { |item| item[:content][:gap_name] == :safety }[:weight]).to eq(0.6)
+      end
+    end
+
+    it 'refuses malformed agenda weights before creating a proposal' do
+      expect(proposer).not_to receive(:propose_concept)
+      [{ min_agenda_weight: 0.6, max_agenda_weight: 0.5 }, { max_proposals: -1 }, { novelty_bonus: Float::NAN }].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { mind_growth: { dream_ideation: invalid } }) do
+          expect { dream.generate_dream_proposals }.to raise_error(ArgumentError, /dream_ideation/)
+        end
+      end
     end
   end
 end

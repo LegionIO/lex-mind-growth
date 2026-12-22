@@ -54,9 +54,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
         fake_gaia = Module.new
         stub_const('Legion::Gaia', fake_gaia)
         stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
+        stub_const('Legion::Gaia::RunnerHost', Class.new do
+          def initialize(runner_module:, **)
+            extend runner_module
+          end
+        end)
       end
 
       it 'returns success: true when all checks pass' do
+        expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).with(ext_sym: :Test, runner_sym: :Cognition)
         result = tester.test_extension_in_tick(
           ext_module:    :Test,
           runner_module: :Cognition,
@@ -64,6 +70,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
           phase:         :working_memory_integration
         )
         expect(result[:success]).to be true
+      end
+
+      it 'uses the GAIA runner host when a module declares only instance methods' do
+        expect(Legion::Gaia::RunnerHost).to receive(:new).once.with(runner_module: working_runner).and_call_original
+        result = tester.test_extension_in_tick(ext_module: :Test, runner_module: :Cognition, fn: :think, phase: :working_memory_integration)
+        expect(result).to include(success: true, method_callable: true, valid_response: true)
       end
 
       it 'returns true for method_callable' do
@@ -140,7 +152,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
         expect(result[:reason]).to eq(:method_not_defined)
       end
 
-      it 'handles runner returning nil' do
+      it 'rejects a nil response before activation' do
         nil_runner = Module.new { def think(**) = nil }
         allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(nil_runner)
         result = tester.test_extension_in_tick(
@@ -149,11 +161,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
           fn:            :think,
           phase:         :working_memory_integration
         )
-        expect(result[:success]).to be true
-        expect(result[:valid_response]).to be true
+        expect(result).to include(success: false, valid_response: false, reason: :invalid_response)
       end
 
-      it 'handles runner returning non-hash' do
+      it 'rejects a non-hash response before activation' do
         string_runner = Module.new { def think(**) = 'a string result' }
         allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(string_runner)
         result = tester.test_extension_in_tick(
@@ -162,8 +173,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
           fn:            :think,
           phase:         :working_memory_integration
         )
-        expect(result[:success]).to be true
-        expect(result[:valid_response]).to be true
+        expect(result).to include(success: false, valid_response: false, reason: :invalid_response)
+      end
+
+      it 'invokes the selected function once and rejects an explicit failed result' do
+        runner = Module.new do
+          def self.think(value:, **) = { success: false, value: value }
+        end
+        expect(runner).to receive(:think).once.with(value: 42).and_call_original
+        allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(runner)
+        result = tester.test_extension_in_tick(ext_module: :Test, runner_module: :Cognition, fn: :think,
+                                               phase: :working_memory_integration, test_args: { value: 42 })
+        expect(result).to include(success: false, reason: :runner_failed)
+      end
+
+      it 'does not send inherited object methods to the probe receiver' do
+        result = tester.test_extension_in_tick(ext_module: :Test, runner_module: :Cognition, fn: :object_id, phase: :working_memory_integration)
+        expect(result).to include(success: false, reason: :method_not_defined)
+      end
+
+      it 'propagates a programming error from a runner' do
+        runner = Module.new { def think(**) = raise(NoMethodError, 'mistyped method') }
+        allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(runner)
+        expect do
+          tester.test_extension_in_tick(ext_module: :Test, runner_module: :Cognition, fn: :think, phase: :working_memory_integration)
+        end.to raise_error(NoMethodError, /mistyped method/)
       end
 
       it 'passes test_args to the runner method' do
@@ -195,6 +229,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
 
       it 'returns exception result when runner raises unexpectedly' do
         raising_runner = Module.new { def boom(**) = raise('exploded') }
+        expect(tester).to receive(:handle_exception).once.with(an_instance_of(RuntimeError), level: :warn,
+                                                               operation: :test_extension_in_tick, phase: :working_memory_integration)
         allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(raising_runner)
         result = tester.test_extension_in_tick(
           ext_module:    :Test,
@@ -235,6 +271,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
     context 'when GAIA is available' do
       before do
         fake_gaia = Module.new
+        allow(fake_gaia).to receive(:heartbeat).and_return({ success: true })
         stub_const('Legion::Gaia', fake_gaia)
       end
 
@@ -246,6 +283,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
       it 'runs the default number of iterations (5)' do
         result = tester.benchmark_tick
         expect(result[:iterations]).to eq(5)
+      end
+
+      it 'uses the configured iteration count unless the caller provides one' do
+        Legion::Settings.with_overlay(extensions: { mind_growth: { benchmark_iterations: 2 } }) do
+          expect(tester.benchmark_tick[:iterations]).to eq(2)
+          expect(tester.benchmark_tick(iterations: 1)[:iterations]).to eq(1)
+          expect(Legion::Gaia).to have_received(:heartbeat).exactly(3).times
+        end
       end
 
       it 'respects a custom iterations count' do
@@ -297,7 +342,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
 
       it 'calls Legion::Gaia.heartbeat if available' do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:heartbeat).and_return(true)
         allow(fake_gaia).to receive(:heartbeat)
         stub_const('Legion::Gaia', fake_gaia)
         tester.benchmark_tick(iterations: 2)
@@ -312,12 +356,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
     context 'when GAIA raises during benchmark' do
       before do
         fake_gaia = Module.new
-        allow(fake_gaia).to receive(:respond_to?).with(:heartbeat).and_return(true)
-        allow(fake_gaia).to receive(:heartbeat).and_raise(StandardError, 'gaia exploded')
+        allow(fake_gaia).to receive(:heartbeat).and_raise(IOError, 'gaia exploded')
         stub_const('Legion::Gaia', fake_gaia)
       end
 
       it 'returns failure with benchmark_failed reason' do
+        expect(tester).to receive(:handle_exception).once.with(an_instance_of(IOError), level: :warn, operation: :benchmark_tick)
         result = tester.benchmark_tick
         expect(result[:success]).to be false
         expect(result[:reason]).to eq(:benchmark_failed)
@@ -326,9 +370,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
     end
   end
 
-  describe 'TICK_BUDGET_MS' do
-    it 'is set to 5000' do
-      expect(described_class::TICK_BUDGET_MS).to eq(5000)
+  describe 'tick budget' do
+    it 'uses 5000 ms unless overridden' do
+      expect(described_class.settings[:tick_budget_ms]).to eq(5000)
+      stub_const('Legion::Gaia', Module.new)
+      expect(Legion::Gaia).not_to receive(:heartbeat)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { tick_budget_ms: 0 } }) do
+        expect { tester.benchmark_tick }.to raise_error(ArgumentError, /tick_budget_ms/)
+      end
     end
   end
 

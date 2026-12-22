@@ -1,12 +1,17 @@
 # frozen_string_literal: true
 
+require 'timeout'
+require 'legion/logging'
+require 'legion/extensions/mind_growth/runners/proposer'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Governance
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Logging::Helper
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
 
@@ -14,22 +19,21 @@ module Legion
           @votes_mutex = Mutex.new
 
           def submit_proposal(proposal_id:, **)
-            proposal = Runners::Proposer.get_proposal_object(proposal_id)
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
             return { success: false, error: :invalid_status, current_status: proposal.status } unless %i[proposed evaluating].include?(proposal.status)
 
             proposal.transition!(:evaluating)
-            Runners::Proposer.persist_proposal(proposal)
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
             { success: true, proposal_id: proposal_id, status: :evaluating }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
           def vote_on_proposal(proposal_id:, vote:, agent_id: 'default', rationale: nil, **)
             vote_sym = vote.to_sym
             return { success: false, error: :invalid_vote } unless VOTE_VALUES.include?(vote_sym)
 
+            validate_governance!(governance: settings[:governance])
             snapshot = @votes_mutex.synchronize do
               votes_store[proposal_id] ||= []
               votes_store[proposal_id] << { vote: vote_sym, agent_id: agent_id.to_s, rationale: rationale,
@@ -37,7 +41,7 @@ module Legion
               votes_store.transform_values(&:dup)
             end
 
-            Helpers::ProposalPersistence.new.save_votes(snapshot)
+            Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.save_votes(snapshot)
 
             tally = tally_votes(proposal_id: proposal_id)
             if tally[:verdict] != :pending
@@ -78,28 +82,30 @@ module Legion
               end
             when :rejected
               log.info "[governance] proposal rejected: #{proposal_id}"
-              proposal = Runners::Proposer.get_proposal_object(proposal_id)
+              proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
               if proposal
                 proposal.transition!(:rejected)
-                Runners::Proposer.persist_proposal(proposal)
+                Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
               end
               { action: :rejected, tally: tally }
             else
               { action: :pending, tally: tally }
             end
-          rescue StandardError => e
-            log.error "[governance] governance_resolved failed for #{proposal_id}: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :error, operation: :governance_resolved, proposal_id: proposal_id)
             { action: :error, error: e.message }
           end
 
           def tally_votes(proposal_id:, **)
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
             ballots = @votes_mutex.synchronize { (votes_store[proposal_id] || []).dup }
 
             approve_count = ballots.count { |b| b[:vote] == :approve }
             reject_count  = ballots.count { |b| b[:vote] == :reject }
             total         = ballots.size
 
-            verdict = if total < Helpers::Constants::QUORUM
+            verdict = if total < governance[:quorum]
                         :pending
                       elsif approve_count > reject_count
                         :approved
@@ -112,25 +118,21 @@ module Legion
           end
 
           def approve_proposal(proposal_id:, **)
-            proposal = Runners::Proposer.get_proposal_object(proposal_id)
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
             proposal.transition!(:approved)
-            Runners::Proposer.persist_proposal(proposal)
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
             { success: true, proposal_id: proposal_id, status: :approved }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
           def reject_proposal(proposal_id:, reason: nil, **)
-            proposal = Runners::Proposer.get_proposal_object(proposal_id)
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
             proposal.transition!(:rejected)
-            Runners::Proposer.persist_proposal(proposal)
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
             { success: true, proposal_id: proposal_id, status: :rejected, reason: reason }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
           def governance_stats(**)
@@ -147,10 +149,10 @@ module Legion
               }
             end
 
-            proposal_stats = Runners::Proposer.proposal_stats
+            proposal_stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
             by_status = proposal_stats[:stats][:by_status]
 
-            governance_breakdown = Helpers::Constants::GOVERNANCE_STATUSES.to_h do |s|
+            governance_breakdown = Legion::Extensions::MindGrowth::Helpers::Constants::GOVERNANCE_STATUSES.to_h do |s|
               [s, by_status[s] || 0]
             end
 
@@ -167,7 +169,7 @@ module Legion
 
           def votes_store
             @votes_store ||= begin
-              persistence = Helpers::ProposalPersistence.new
+              persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new
               cached      = persistence.load_votes
               cached.transform_keys(&:to_s).transform_values do |ballots|
                 ballots.map { |ballot| ballot.merge(vote: ballot[:vote].to_sym) }

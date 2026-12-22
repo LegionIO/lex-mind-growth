@@ -1,22 +1,33 @@
 # frozen_string_literal: true
 
 require 'pathname'
+require 'timeout'
+require 'legion/logging'
+
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Orchestrator
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+          include Legion::Logging::Helper
 
           extend self
 
-          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: 3, force: false, **)
+          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
             trace = { started_at: Time.now.utc, steps: [] }
+            growth = settings
+            return failure(trace, :autonomous_build_disabled) unless growth[:autonomous_build] == true
+
+            validate_proposals!(proposals: growth[:proposals])
+            max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
 
             # Step 1: Analyze gaps in the cognitive ecosystem
-            gaps = Runners::Analyzer.recommend_priorities(existing_extensions: existing_extensions)
+            gaps = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities(existing_extensions: existing_extensions)
             trace[:steps] << { step: :analyze, result: gaps }
             return failure(trace, 'gap analysis failed') unless gaps[:success]
             return failure(trace, 'extension inventory is empty') if gaps[:total_extensions].zero?
@@ -39,8 +50,8 @@ module Legion
 
             log_cycle_summary(trace)
             { success: true, trace: trace }
-          rescue StandardError => e
-            log.error "[mind_growth:orchestrator] growth cycle failed: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :error, operation: :run_growth_cycle)
             { success: false, error: e.message, trace: trace }
           end
 
@@ -71,8 +82,8 @@ module Legion
           }.freeze
 
           def growth_status(**)
-            stats = Runners::Proposer.proposal_stats
-            profile = Runners::Analyzer.cognitive_profile
+            stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
+            profile = Legion::Extensions::MindGrowth::Runners::Analyzer.cognitive_profile
 
             { success:        true,
               proposals:      stats[:stats],
@@ -91,36 +102,32 @@ module Legion
           end
 
           def post_build_pipeline(proposal_id:, **)
-            proposal = Runners::Proposer.get_proposal_object(proposal_id)
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, skipped: true, reason: 'proposal not found' } unless proposal
             return { success: false, skipped: true, reason: "not in :passing state (is #{proposal.status})" } unless proposal.status == :passing
 
             result = { proposal_id: proposal_id }
 
             log.info "[orchestrator] wiring proposal #{proposal_id}"
-            wire_result = wire_proposal(proposal)
+            target = activation_target(proposal: proposal)
+            wire_result = Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(extension_name: proposal.name, **target)
             result[:wire] = wire_result
 
-            gaia_wire_skip = wire_result[:reason] == :gaia_not_available
-            wire_failed    = !gaia_wire_skip && wire_result[:success] == false
-
-            if wire_failed
-              log.warn "[orchestrator] wiring failed for #{proposal_id}: #{wire_result[:reason]}"
-              result[:activated] = false
-              result[:success]   = false
-              result[:reason]    = :wire_failed
-              return result
-            end
-
-            if gaia_wire_skip
+            if wire_result[:reason] == :gaia_not_available
               log.info "[orchestrator] wiring skipped for #{proposal_id} (GAIA unavailable)"
-            else
-              proposal.transition!(:wired)
-              Runners::Proposer.persist_proposal(proposal)
+              return result.merge(success: false, activated: false, reason: :gaia_not_available,
+                                  integration_test: { success: false, skipped: true, reason: :gaia_not_available })
             end
+            unless wire_result[:success]
+              log.warn "[orchestrator] wiring failed for #{proposal_id}: #{wire_result[:reason]}"
+              return result.merge(success: false, activated: false, reason: :wire_failed)
+            end
+
+            proposal.transition!(:wired)
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
 
             log.info "[orchestrator] testing proposal #{proposal_id}"
-            test_result = test_proposal(proposal)
+            test_result = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(**target)
             result[:integration_test] = test_result
 
             if test_result[:reason] == :gaia_not_available
@@ -131,67 +138,42 @@ module Legion
               return result
             end
 
-            if test_result[:success] == false
-              proposal.transition!(:degraded)
-              Runners::Proposer.persist_proposal(proposal)
-              result[:activated] = false
-              result[:success]   = false
-              log.info "[orchestrator] proposal #{proposal_id} degraded after integration test"
-            else
+            if test_result[:success] == true
               proposal.transition!(:active)
-              Runners::Proposer.persist_proposal(proposal)
+              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
               result[:activated] = true
               result[:success]   = true
               log.info "[orchestrator] proposal #{proposal_id} activated"
+            else
+              proposal.transition!(:degraded)
+              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+              result[:activated] = false
+              result[:success]   = false
+              log.info "[orchestrator] proposal #{proposal_id} degraded after integration test"
             end
 
             result
-          rescue StandardError => e
-            log.error "[orchestrator] post_build_pipeline failed for #{proposal_id}: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :error, operation: :post_build_pipeline, proposal_id: proposal_id)
             { success: false, error: e.message }
           end
 
           private
 
-          def wire_proposal(proposal)
-            phase = Helpers::PhaseAllocator.allocate_phase(
-              category:       proposal.category,
-              runner_methods: proposal.runner_methods
+          def activation_target(proposal:)
+            phase = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_phase(
+              category: proposal.category, runner_methods: proposal.runner_methods
             )
-            log.info "[orchestrator] wiring #{proposal.name} into tick phase #{phase[:phase]}"
-            Runners::Wirer.wire_extension(
-              extension_name: proposal.name,
-              ext_module:     proposal.module_name,
-              runner_module:  "#{proposal.module_name}::Runners",
-              fn:             proposal.runner_methods&.first&.dig(:name) || 'status',
-              phase:          phase[:phase]
-            )
-          rescue StandardError => e
-            log.error "[orchestrator] wire_proposal failed for #{proposal.name}: #{e.message}"
-            { success: false, reason: e.message }
-          end
-
-          def test_proposal(proposal)
-            log.info "[orchestrator] running integration test for #{proposal.name}"
-            phase = Helpers::PhaseAllocator.allocate_phase(
-              category:       proposal.category,
-              runner_methods: proposal.runner_methods
-            )
-            Runners::IntegrationTester.test_extension_in_tick(
-              ext_module:    proposal.module_name,
-              runner_module: "#{proposal.module_name}::Runners",
-              fn:            proposal.runner_methods&.first&.dig(:name) || 'status',
-              phase:         phase[:phase]
-            )
-          rescue StandardError => e
-            log.error "[orchestrator] test_proposal failed for #{proposal.name}: #{e.message}"
-            { success: false, reason: e.message }
+            # Codegen creates one module under Runners per method, e.g. check_state -> CheckState.
+            function = proposal.runner_methods.first&.fetch(:name, nil) || 'status'
+            { ext_module: proposal.module_name, runner_module: function.to_s.split('_').map(&:capitalize).join,
+              fn: function, phase: phase[:phase] }
           end
 
           def propose_from_priorities(priorities, max)
             priorities.first(max).filter_map do |priority_name|
               name = "lex-#{priority_name.to_s.tr('_', '-')}"
-              result = Runners::Proposer.propose_concept(
+              result = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(
                 name:        name,
                 category:    category_for_requirement(priority_name),
                 description: "Cognitive extension for #{priority_name} (recommended by gap analysis)"
@@ -273,15 +255,17 @@ module Legion
           end
 
           def autonomous_build_path(base_path)
-            return { success: false, error: :autonomous_build_disabled } unless Legion::Settings.dig(:mind_growth, :autonomous_build) == true
+            growth = settings
+            return { success: false, error: :autonomous_build_disabled } unless growth[:autonomous_build] == true
 
-            configured = Legion::Settings.dig(:mind_growth, :base_path)
+            configured = growth[:base_path]
             return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
+
+            return { success: false, error: :invalid_base_path } unless base_path.nil? || base_path.is_a?(String) || base_path.is_a?(Pathname)
 
             configured_path = Pathname.new(configured).realpath
             target = base_path ? Pathname.new(base_path).realpath : configured_path
-            working_directory = Pathname.pwd.realpath
-            working_tree = working_directory.ascend.find { |directory| directory.join('.git').exist? } || working_directory
+            working_tree = daemon_working_tree
             unless configured_path.directory? && target.directory? && target.ascend.include?(configured_path)
               return { success: false, error: :invalid_base_path }
             end
@@ -290,14 +274,19 @@ module Legion
             end
 
             { success: true, path: target.to_s }
-          rescue StandardError => e
-            log.warn "[mind_growth:orchestrator] invalid autonomous build path: #{e.message}"
+          rescue SystemCallError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :autonomous_build_path)
             { success: false, error: :invalid_base_path }
+          end
+
+          def daemon_working_tree
+            directory = Pathname.pwd.realpath
+            directory.ascend.find { |parent| parent.join('.git').exist? } || directory
           end
 
           def evaluate_proposals(proposals)
             proposals.filter_map do |p|
-              result = Runners::Proposer.evaluate_proposal(proposal_id: p[:proposal][:id])
+              result = Legion::Extensions::MindGrowth::Runners::Proposer.evaluate_proposal(proposal_id: p[:proposal][:id])
               result if result[:success]
             end
           end

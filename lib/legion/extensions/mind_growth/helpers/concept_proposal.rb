@@ -1,12 +1,18 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'securerandom'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         class ConceptProposal
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
+
           FIELDS = %i[
             id name module_name category description metaphor helpers runner_methods
             rationale scores status origin created_at evaluated_at built_at
@@ -16,7 +22,7 @@ module Legion
           attr_writer :origin, :rationale
 
           def initialize(name:, module_name:, category:, description:, metaphor: nil, helpers: [], # rubocop:disable Metrics/ParameterLists
-                         runner_methods: [], rationale: nil, origin: :proposer)
+                         runner_methods: [], rationale: nil, origin: :proposer, **)
             @id             = SecureRandom.uuid
             @name           = name
             @module_name    = module_name
@@ -35,27 +41,30 @@ module Legion
           end
 
           def evaluate!(scores)
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
+            approved = meets_threshold?(scores: scores, threshold: governance[:min_dimension_score])
             @scores       = scores
             @evaluated_at = Time.now.utc
-            @status       = passing_evaluation? ? :approved : :rejected
+            @status       = approved ? :approved : :rejected
           end
 
           def passing_evaluation?
-            return false if @scores.empty?
-
-            Helpers::Constants::EVALUATION_DIMENSIONS.all? { |dim| (@scores[dim] || 0) >= Helpers::Constants::MIN_DIMENSION_SCORE }
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
+            meets_threshold?(scores: @scores, threshold: governance[:min_dimension_score])
           end
 
           def auto_approvable?
-            return false if @scores.empty?
-
-            Helpers::Constants::EVALUATION_DIMENSIONS.all? { |dim| (@scores[dim] || 0) >= Helpers::Constants::AUTO_APPROVE_THRESHOLD }
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
+            meets_threshold?(scores: @scores, threshold: governance[:auto_approve_threshold])
           end
 
           def transition!(new_status)
             new_status = new_status.to_sym
-            unless Helpers::Constants::PROPOSAL_STATUSES.include?(new_status)
-              raise ArgumentError, "invalid status: #{new_status} (valid: #{Helpers::Constants::PROPOSAL_STATUSES.join(', ')})"
+            unless Legion::Extensions::MindGrowth::Helpers::Constants::PROPOSAL_STATUSES.include?(new_status)
+              raise ArgumentError, "invalid status: #{new_status} (valid: #{Legion::Extensions::MindGrowth::Helpers::Constants::PROPOSAL_STATUSES.join(', ')})"
             end
 
             @status   = new_status
@@ -85,6 +94,15 @@ module Legion
 
           def to_h
             FIELDS.to_h { |f| [f, send(f)] }
+          end
+
+          private
+
+          def meets_threshold?(scores:, threshold:)
+            Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.all? do |dimension|
+              value = scores[dimension]
+              unit?(value: value) && value >= threshold
+            end
           end
         end
       end

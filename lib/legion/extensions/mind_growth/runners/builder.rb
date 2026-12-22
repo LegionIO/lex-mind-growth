@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/model_response'
+require 'legion/extensions/mind_growth/helpers/build_pipeline'
+require 'legion/extensions/mind_growth/runners/proposer'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Builder
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
           extend self
 
@@ -14,23 +17,21 @@ module Legion
             proposal = find_proposal(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            pipeline = Helpers::BuildPipeline.new(proposal)
+            pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
             proposal.transition!(:building)
             persist_proposal(proposal)
             base_path ||= ::Dir.pwd
 
-            run_stage(pipeline, :scaffold,  -> { scaffold_stage(proposal, base_path) })
-            run_stage(pipeline, :implement, -> { implement_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :test,      -> { test_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :validate,  -> { validate_stage(proposal, base_path) }) unless pipeline.failed?
-            run_stage(pipeline, :register,  -> { register_stage(proposal) }) unless pipeline.failed?
+            pipeline.run_stage!(stage: :scaffold) { scaffold_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :implement) { implement_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :test) { test_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :validate) { validate_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :register) { register_stage(proposal) }
 
             proposal.transition!(pipeline.complete? ? :passing : :build_failed)
             persist_proposal(proposal)
             log.info "[mind_growth:builder] #{proposal.name}: #{pipeline.stage}"
             { success: pipeline.complete?, pipeline: pipeline.to_h, proposal: proposal.to_h }
-          rescue ArgumentError => e
-            { success: false, error: e.message }
           end
 
           def build_status(proposal_id:, **)
@@ -43,30 +44,11 @@ module Legion
           private
 
           def find_proposal(proposal_id)
-            return nil unless defined?(Runners::Proposer) && Runners::Proposer.respond_to?(:get_proposal_object)
-
-            Runners::Proposer.get_proposal_object(proposal_id)
+            Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
           end
 
           def persist_proposal(proposal)
-            return unless defined?(Runners::Proposer) && Runners::Proposer.respond_to?(:persist_proposal)
-
-            Runners::Proposer.persist_proposal(proposal)
-          end
-
-          def run_stage(pipeline, stage, callable)
-            return if pipeline.stage != stage
-
-            max_attempts = Helpers::Constants::MAX_FIX_ATTEMPTS
-            attempt = 0
-
-            loop do
-              attempt += 1
-              result = callable.call
-              pipeline.advance!(result)
-
-              break if result[:success] || pipeline.failed? || attempt >= max_attempts
-            end
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
           end
 
           def ext_path(proposal, base_path)
@@ -78,16 +60,12 @@ module Legion
             name.to_s.delete_prefix('lex-')
           end
 
-          def proposal_id_for(proposal)
-            proposal.id if proposal.respond_to?(:id)
-          end
-
           # --- Scaffold Stage ---
           # Delegates to lex-codegen when loaded; stubs otherwise
           def scaffold_stage(proposal, base_path)
             unless codegen_available?
               return { success: true, stage: :scaffold, files: 0, message: 'scaffold requires lex-codegen',
-                       proposal_id: proposal_id_for(proposal),
+                       proposal_id: proposal.id,
                        path: ext_path(proposal, base_path) }
             end
 
@@ -104,7 +82,7 @@ module Legion
 
             { success: result[:success], stage: :scaffold, files: result[:files_created] || 0,
               path: result[:path] || ext_path(proposal, base_path), error: result[:error],
-              proposal_id: proposal_id_for(proposal) }
+              proposal_id: proposal.id }
           end
 
           # --- Implement Stage ---
@@ -113,7 +91,7 @@ module Legion
             unless llm_available? || codegen_from_gap_available?
               return { success: true, stage: :implement,
                        message: 'implementation requires legion-llm or lex-codegen',
-                       proposal_id: proposal_id_for(proposal),
+                       proposal_id: proposal.id,
                        path: ext_path(proposal, base_path) }
             end
 
@@ -123,7 +101,7 @@ module Legion
             if target_files.empty?
               return { success: true, stage: :implement, files_implemented: 0,
                        message: 'no implementation targets found',
-                       proposal_id: proposal_id_for(proposal),
+                       proposal_id: proposal.id,
                        path: path }
             end
 
@@ -142,7 +120,7 @@ module Legion
             success = errors.empty?
             { success: success, stage: :implement, files_implemented: files_implemented,
               total_files: target_files.size, error: success ? nil : errors.join('; '),
-              proposal_id: proposal_id_for(proposal),
+              proposal_id: proposal.id,
               path: path }
           end
 
@@ -151,12 +129,12 @@ module Legion
           def test_stage(proposal, base_path)
             unless exec_available?
               return { success: true, stage: :test, message: 'testing requires lex-exec',
-                       proposal_id: proposal_id_for(proposal),
+                       proposal_id: proposal.id,
                        path: ext_path(proposal, base_path) }
             end
 
             path    = ext_path(proposal, base_path)
-            pid     = proposal_id_for(proposal)
+            pid     = proposal.id
             install = Legion::Extensions::Exec::Runners::Bundler.install(path: path)
             unless install[:success]
               return { success: false, stage: :test, step: :install,
@@ -196,7 +174,7 @@ module Legion
           def validate_stage(proposal, base_path)
             unless codegen_available?
               return { success: true, stage: :validate, message: 'validation requires lex-codegen',
-                       proposal_id: proposal_id_for(proposal),
+                       proposal_id: proposal.id,
                        path: ext_path(proposal, base_path) }
             end
 
@@ -207,7 +185,7 @@ module Legion
             valid = structure[:valid] && gemspec[:valid]
             { success: valid, stage: :validate, structure: structure, gemspec: gemspec,
               error: valid ? nil : "structure: #{structure[:missing]}, gemspec: #{gemspec[:issues]}",
-              proposal_id: proposal_id_for(proposal),
+              proposal_id: proposal.id,
               path: path }
           end
 
@@ -217,7 +195,7 @@ module Legion
             unless registry_available?
               return { success: false, stage: :register,
                        error: 'registration requires lex-agentic-self metacognition registry',
-                       proposal_id: proposal_id_for(proposal) }
+                       proposal_id: proposal.id }
             end
 
             result = Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry.register_extension(
@@ -228,7 +206,7 @@ module Legion
             )
 
             { success: result[:success], stage: :register, error: result[:error],
-              proposal_id: proposal_id_for(proposal) }
+              proposal_id: proposal.id }
           end
 
           # --- LLM implementation helpers ---
@@ -239,7 +217,7 @@ module Legion
           end
 
           def implement_file(file_path, proposal)
-            return legacy_implement_file(file_path, proposal) unless codegen_from_gap_available?
+            return implement_with_model(file_path, proposal) unless codegen_from_gap_available?
 
             result = Legion::Extensions::Codegen::Runners::FromGap.implement_stub(
               file_path: file_path,
@@ -256,26 +234,25 @@ module Legion
 
             ::File.write(file_path, result[:code])
             { success: true, path: file_path }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :warn, operation: :implement_file, proposal_id: proposal.id)
             { success: false, error: e.message }
           end
 
-          def legacy_implement_file(file_path, proposal)
+          def implement_with_model(file_path, proposal)
             stub_content = ::File.read(file_path)
             prompt = file_implementation_prompt(stub_content, proposal)
 
-            response = Legion::LLM.chat( # rubocop:disable Legion/HelperMigration/DirectLlm
-              message: prompt,
-              caller:  { extension: 'lex-mind-growth', operation: 'build' },
-              intent:  { capability: :reasoning }
+            content = model_text(
+              prompt: prompt, system: implementation_instructions, intent: { capability: :reasoning },
+              caller: { extension: 'lex-mind-growth', operation: 'build', phase: 'implement', class: Legion::Extensions::MindGrowth::Runners::Builder.name },
+              operation: :implement_with_model, proposal_id: proposal.id
             )
-            content = implementation_content(response, prompt)
             code = extract_ruby_code(content)
+            return { success: false, error: 'missing model implementation' } if code.strip.empty?
 
             ::File.write(file_path, code)
             { success: true, path: file_path }
-          rescue StandardError => e
-            { success: false, error: e.message }
           end
 
           def proposal_context(proposal)
@@ -318,23 +295,6 @@ module Legion
             parts.join("\n")
           end
 
-          def implementation_content(response, prompt)
-            return response.strip if response.is_a?(String)
-            return response.content if response.respond_to?(:content)
-
-            if response.respond_to?(:ask)
-              response.with_instructions(implementation_instructions) if response.respond_to?(:with_instructions)
-              asked = response.ask(prompt)
-              return implementation_content(asked, prompt)
-            end
-
-            return nil unless response.is_a?(Hash)
-
-            response[:content] || response['content'] ||
-              response.dig(:message, :content) || response.dig('message', 'content') ||
-              response[:response] || response['response']
-          end
-
           def extract_ruby_code(content)
             return '' unless content
 
@@ -369,10 +329,6 @@ module Legion
 
           def registry_available?
             defined?(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry)
-          end
-
-          def llm_available?
-            defined?(Legion::LLM) && Legion::LLM.respond_to?(:started?) && Legion::LLM.started?
           end
         end
       end

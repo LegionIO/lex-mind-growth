@@ -1,12 +1,18 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
+require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/extensions/mind_growth/runners/proposer'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Retrospective
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
 
@@ -17,8 +23,11 @@ module Legion
 
           # Generates a summary of growth activity: proposals by status, recent builds, failures
           def session_report(**)
-            proposals = Runners::Proposer.proposal_stats
-            recent = Runners::Proposer.list_proposals(limit: 10)
+            proposals = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
+            retrospective = settings[:retrospective]
+            validate_retrospective!(retrospective: retrospective)
+            limit = retrospective[:session_limit]
+            recent = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: limit)
 
             built       = recent[:proposals].select { |p| BUILT_STATUSES.include?(p[:status]) }
             failed      = recent[:proposals].select { |p| FAILED_STATUSES.include?(p[:status]) }
@@ -40,12 +49,13 @@ module Legion
           # Tracks extension count, quality, coverage over time
           # Returns snapshot metrics suitable for time-series storage
           def trend_analysis(extensions: [], **)
-            profile = Runners::Analyzer.cognitive_profile(existing_extensions: extensions.empty? ? nil : extensions)
-            ranked = extensions.empty? ? [] : Helpers::FitnessEvaluator.rank(extensions)
+            profile = Legion::Extensions::MindGrowth::Runners::Analyzer.cognitive_profile(existing_extensions: extensions.empty? ? nil : extensions)
+            evolution = settings[:evolution]
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: extensions, evolution: evolution)
 
             avg_fitness = ranked.empty? ? 0.0 : (ranked.sum { |e| e[:fitness] } / ranked.size).round(3)
-            prune_count = ranked.count { |e| e[:fitness] < Helpers::Constants::PRUNE_THRESHOLD }
-            healthy_count = ranked.count { |e| e[:fitness] >= Helpers::Constants::IMPROVEMENT_THRESHOLD }
+            prune_count = ranked.count { |e| e[:fitness] < evolution[:prune_threshold] }
+            healthy_count = ranked.count { |e| e[:fitness] >= evolution[:improvement_threshold] }
 
             {
               success:      true,
@@ -64,7 +74,9 @@ module Legion
 
           # Identifies patterns from build failures to improve future LLM prompts
           def learning_extraction(**)
-            all_proposals = Runners::Proposer.list_proposals(limit: 100)
+            retrospective = settings[:retrospective]
+            validate_retrospective!(retrospective: retrospective)
+            all_proposals = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: retrospective[:analysis_limit])
             proposals = all_proposals[:proposals]
 
             failed = proposals.select { |p| p[:status] == :build_failed }
@@ -86,13 +98,23 @@ module Legion
                 build_failure_rate: proposals.empty? ? 0.0 : (failed.size.to_f / proposals.size).round(3),
                 category_stats:     category_stats,
                 failure_patterns:   failure_patterns,
-                recommendations:    generate_recommendations(category_stats, failure_patterns)
+                recommendations:    generate_recommendations(category_stats, failure_patterns, retrospective: retrospective)
               },
               generated_at: Time.now.utc
             }
           end
 
           private
+
+          def validate_retrospective!(retrospective:)
+            validate_counts!(section: :retrospective, values: retrospective,
+                             keys: %i[session_limit analysis_limit min_samples recurring_failures])
+            low = retrospective[:low_success_rate]
+            high = retrospective[:high_success_rate]
+            return if unit?(value: low) && unit?(value: high) && low < high
+
+            raise ArgumentError, 'retrospective.low_success_rate and high_success_rate must satisfy 0 <= low < high <= 1'
+          end
 
           def compute_category_stats(proposals)
             by_category = proposals.group_by { |p| p[:category] }
@@ -118,18 +140,18 @@ module Legion
             patterns.sort_by { |p| -p[:failure_count] }
           end
 
-          def generate_recommendations(category_stats, failure_patterns)
+          def generate_recommendations(category_stats, failure_patterns, retrospective:)
             recs = []
 
             # Recommend avoiding categories with high failure rates
             category_stats.each do |category, stats|
-              if stats[:total] >= 3 && stats[:success_rate] < 0.3
+              if stats[:total] >= retrospective[:min_samples] && stats[:success_rate] < retrospective[:low_success_rate]
                 recs << { type: :avoid_category, category: category,
                           reason: "low success rate (#{(stats[:success_rate] * 100).round}%)" }
               end
 
               # Recommend focus on categories with high success rates
-              if stats[:total] >= 3 && stats[:success_rate] > 0.8
+              if stats[:total] >= retrospective[:min_samples] && stats[:success_rate] > retrospective[:high_success_rate]
                 recs << { type: :focus_category, category: category,
                           reason: "high success rate (#{(stats[:success_rate] * 100).round}%)" }
               end
@@ -137,7 +159,7 @@ module Legion
 
             # Flag recurring failure patterns
             failure_patterns.each do |pattern|
-              if pattern[:failure_count] >= 3
+              if pattern[:failure_count] >= retrospective[:recurring_failures]
                 recs << { type: :investigate_failures, category: pattern[:category],
                           reason: "#{pattern[:failure_count]} build failures" }
               end

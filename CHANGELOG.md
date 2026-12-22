@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.3.5] - 2026-12-18
+### Added
+- `calibrate_forecast` pauses a repeatedly missed follow-up and requires independent correct predictions while withheld before it can influence a goal again. The analyzer consumes scoped inference grades without retaining a second journal.
+- The optional integration tester and extension wirer require `legion-gaia` 0.12.0 or later for named extension and runner arguments. The development Gemfile applies this requirement only to a local GAIA checkout.
+- Local development resolves all agentic peers and their companion privacy and knowledge extensions.
+
+### Changed
+- Configure build failure and time budgets, benchmark samples and stricter governance requirements under `extensions.mind_growth`. A build shares one failure budget across stages and checks its deadline before starting each attempt. Existing limits on automatic approval and unattended work still apply.
+- Configure category weights, enrichment, fallback scores, dream proposal counts, novelty and agenda weights. A zero category weight excludes that category from automatic selection. Dream items retain their `:architectural_gap` contract.
+- Configure proposal rehydration and the impact percentile used without peer observations. Fitness helpers support named inputs and their existing positional arguments.
+- Move the unattended build opt-in and output directory to `extensions.mind_growth.autonomous_build` and `extensions.mind_growth.base_path`. The previous top-level keys no longer authorize work. The actor and orchestrator both check the current opt-in.
+- Register extension defaults before standalone analysis. Native settings reads preserve partial overrides, thread-local overlays and reloads. Configure proposal capacity, timer interval and integration probe budget in the same section.
+- Configure cache retention, proposal counts, candidate selection and diagnostic thresholds under `extensions.mind_growth`. Explicit counts take precedence. The model prompt and redundancy decision now share a threshold.
+- Validate ordered pruning and improvement thresholds, signed fitness weights, scoring scales, health levels and retrospective policy. Each diagnostic report uses one settings snapshot.
+- Attribute model suggestions and proposal reviews to their service client and runner. Disable nested debate and read native response messages directly.
+- Configure practice windows, evidence limits and forecast thresholds under `extensions.mind_growth`. Each analyzer call validates the current settings and replays its own history without retaining state.
+- Require `legion-settings` 1.4.5 for default merging, `legion-logging` 1.5.0 for structured exceptions, and `legion-cache` 1.4.1 for synchronous cache helpers.
+
+### Fixed
+- Resolve a sibling `legion-mcp` checkout for local `legion-llm` development and exclude generated test reports from version control.
+- Resolve generated runner modules by their method names. Require successful registry rediscovery and a successful probe before activation. Each probe invokes its target once.
+- Read native model replies in one request per operation and preserve scaffold files when a model returns no implementation.
+- Keep a recovery or previously cited observation at a tied timestamp from resurfacing when the attempt window is full.
+- Report cache, model and JSON failures once through `handle_exception` with operation context. Invalid response shapes use existing fallbacks. Programming errors propagate, including failures in composition suggestions.
+
+## [0.3.4] - 2026-12-18
+### Added
+- `recommend_practice` selects one method to improve from recent independent failures in a single GAIA task and relationship. It cites the supporting outcome IDs, respects successful recovery and consumed evidence, and leaves goals and execution to GAIA.
+- Development bundles resolve GAIA's companion gems from sibling checkouts when available.
+
 ## [0.3.3] - 2026-12-16
 ### Fixed
 - Gap analysis reads the consolidated `lex-agentic-self` metacognition subsystem catalog; growth cycles stop before proposing when the inventory is unavailable or empty.

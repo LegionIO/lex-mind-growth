@@ -125,11 +125,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
     end
 
     it 'returns a suggestions array' do
-      begin
-        evolver.propose_improve(extension: low_ext)
-      rescue StandardError
-        nil
-      end
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
     end
@@ -163,13 +158,47 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       expect(result[:suggestions]).not_to be_empty
     end
 
-    if defined?(Legion::LLM)
+    context 'with a model provider' do
+      before do
+        stub_const('Legion::LLM', Module.new do
+          def self.started? = true
+          def self.chat(**) = nil
+        end)
+        stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+      end
+
+      it 'attributes the service request and reads a native response without another model call' do
+        client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
+        response = double('native response', message: { content: '["review the budget"]' })
+        expect(Legion::LLM).to receive(:chat).once.with(
+          message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [], tool_choice: { mode: :none },
+          caller: hash_including(class: described_class.name, client: client, user_agent: client,
+                                 requested_by: hash_including(type: :service, credential: :internal))
+        ).and_return(response)
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to eq(['review the budget'])
+      end
+
+      it 'reports a provider error once and falls back to heuristic suggestions' do
+        failure = IOError.new('disconnected')
+        allow(Legion::LLM).to receive(:chat).and_raise(failure)
+        expect(evolver).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :llm_suggestions, extension_name: 'lex-low')
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
+      it 'does not mistake a provider programming error for an unavailable model' do
+        allow(Legion::LLM).to receive(:chat).and_raise(NoMethodError, 'mistyped method')
+        expect { evolver.propose_improvement(extension: low_ext) }.to raise_error(NoMethodError, /mistyped method/)
+      end
+
+      it 'discards malformed suggestion data without inventing an exception' do
+        allow(Legion::LLM).to receive(:chat).and_return({ content: '[null, {}]' })
+        expect(evolver).not_to receive(:handle_exception)
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
       it 'returns LLM-enriched suggestions when LLM is available' do
-        mock_llm_session = double('session')
-        mock_response    = double('response', content: '["fix error handling", "add caching"]')
-        allow(mock_llm_session).to receive(:ask).and_return(mock_response)
-        allow(Legion::LLM).to receive(:started?).and_return(true)
-        allow(Legion::LLM).to receive(:chat).and_return(mock_llm_session)
+        response = double('native reply', message: { content: '["fix error handling", "add caching"]' })
+        expect(Legion::LLM).to receive(:chat).once.and_return(response)
 
         result = evolver.propose_improvement(extension: low_ext)
         expect(result[:suggestions]).to include('fix error handling')
@@ -186,11 +215,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
     end
 
     it 'falls back to heuristic suggestions when LLM is unavailable' do
-      begin
-        allow(Legion).to receive(:const_defined?).with(:LLM).and_return(false)
-      rescue StandardError
-        nil
-      end
+      hide_const('Legion::LLM')
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
       expect(result[:suggestions]).not_to be_empty
@@ -354,13 +379,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
 
   # ─── constants ─────────────────────────────────────────────────────────────
 
-  describe 'constants' do
-    it 'defines BOTTOM_PERCENTILE as 0.05' do
-      expect(described_class::BOTTOM_PERCENTILE).to eq(0.05)
+  describe 'selection defaults' do
+    it 'limits selection by configured count even in large populations' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { evolution: { candidate_count: 2 } } }) do
+        expect(evolver.select_for_improvement(extensions: Array.new(100, high_ext))[:count]).to eq(2)
+      end
     end
 
-    it 'defines SPECIATION_DRIFT_THRESHOLD as 0.5' do
-      expect(described_class::SPECIATION_DRIFT_THRESHOLD).to eq(0.5)
+    it 'uses the default speciation boundary at exactly 0.5' do
+      rows = [high_ext.merge(drift_score: 0.5), mid_ext.merge(drift_score: 0.499)]
+      expect(evolver.evolution_summary(extensions: rows)[:speciation_candidates]).to eq(['lex-high'])
     end
   end
 end

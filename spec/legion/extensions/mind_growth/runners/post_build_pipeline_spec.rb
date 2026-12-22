@@ -25,6 +25,33 @@ RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
       expect(result).to have_key(:integration_test)
     end
 
+    it 'resolves the generated runner name in GAIA for wiring and one successful probe' do
+      registry = double('registry', rediscover: { rediscovered: true })
+      stub_const('Legion::Gaia', Module.new)
+      stub_const('Legion::Gaia::PhaseWiring', Module.new)
+      allow(Legion::Gaia).to receive(:registry).and_return(registry)
+      runner = Module.new { def self.check_state(**) = { success: true } }
+      expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).twice.with(ext_sym: :TestWire, runner_sym: :CheckState).and_return(runner)
+      expect(runner).to receive(:check_state).once.and_call_original
+      id = proposer.propose_concept(name: 'lex-test-wire', category: :cognition, enrich: false)[:proposal][:id]
+      proposal = proposer.get_proposal_object(id)
+      proposal.runner_methods << { name: 'check_state' }
+      proposal.transition!(:passing)
+
+      expect(orchestrator.post_build_pipeline(proposal_id: id)).to include(success: true, activated: true)
+      expect(proposal.status).to eq(:active)
+    end
+
+    it 'does not activate or probe a runner when the GAIA registry has not started' do
+      stub_const('Legion::Gaia', Module.new { def self.registry = nil })
+      id = proposer.propose_concept(name: 'lex-test-wire', category: :cognition, enrich: false)[:proposal][:id]
+      proposal = proposer.get_proposal_object(id)
+      proposal.transition!(:passing)
+      expect(Legion::Extensions::MindGrowth::Runners::IntegrationTester).not_to receive(:test_extension_in_tick)
+      expect(orchestrator.post_build_pipeline(proposal_id: id)).to include(success: false, activated: false, reason: :gaia_not_available)
+      expect(proposal.status).to eq(:passing)
+    end
+
     it 'skips wire for non-passing proposals' do
       prop_result = proposer.propose_concept(name: 'lex-test-skip', category: :cognition,
                                              description: 'test skip', enrich: false)

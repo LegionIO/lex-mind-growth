@@ -64,12 +64,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer do
       expect(result[:success]).to be true
     end
 
-    it 'identifies weak links below IMPROVEMENT_THRESHOLD' do
+    it 'identifies weak links below the default improvement threshold' do
       result = analyzer.identify_weak_links(extensions: [healthy, weak])
       # The healthy extension should not appear as a weak link
       weak_fitnesses = result[:weak_links].map { |e| e[:fitness] }
       weak_fitnesses.each do |f|
-        expect(f).to be < Legion::Extensions::MindGrowth::Helpers::Constants::IMPROVEMENT_THRESHOLD
+        expect(f).to be < 0.4
       end
     end
 

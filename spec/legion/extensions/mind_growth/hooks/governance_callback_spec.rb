@@ -6,19 +6,18 @@ RSpec.describe 'Governance callback triggers build' do
   let(:governance) { Legion::Extensions::MindGrowth::Runners::Governance }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
+  let(:growth) { { autonomous_build: true, base_path: @build_root } }
+
   around do |example|
     Dir.mktmpdir('mind-growth-governance') do |directory|
       @build_root = File.realpath(directory)
-      example.run
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
   end
 
   before do
     proposer.instance_variable_set(:@proposal_store, nil)
     governance.instance_variable_set(:@votes_store, {})
-    allow(Legion::Settings).to receive(:dig).and_call_original
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(true)
-    allow(Legion::Settings).to receive(:dig).with(:mind_growth, :base_path).and_return(@build_root)
   end
 
   describe '.governance_resolved' do
@@ -79,7 +78,7 @@ RSpec.describe 'Governance callback triggers build' do
     end
 
     it 'cannot start a build when autonomous builds are disabled' do
-      allow(Legion::Settings).to receive(:dig).with(:mind_growth, :autonomous_build).and_return(false)
+      growth[:autonomous_build] = false
 
       proposal = vote_on_new_proposal(category: :cognition, vote: :approve)
 
