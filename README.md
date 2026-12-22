@@ -28,7 +28,7 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 Use `legion-gaia` 0.12.0 or later when testing or wiring runners into GAIA's tick cycle.
 The integration calls `Legion::Gaia::PhaseWiring.resolve_runner_class` with `ext_sym:`
 and `runner_sym:`. Bundler uses a sibling GAIA checkout for local integration tests
-when available. Standalone analysis and forecast calibration work without GAIA.
+when available. The development bundle also resolves local Legion LLM and MCP checkouts together when their gemspecs exist. Standalone analysis and forecast calibration work without GAIA.
 `Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items` supplies Imagination with `:architectural_gap`
 items containing a weight and a content hash with `gap_name`, `model` and `coverage`.
 GAIA owns schedules, episode history and any action taken in response to those items.
@@ -410,7 +410,7 @@ path contract. The autonomous opt-in is not required for those calls.
 bundle install
 mkdir -p tmp
 bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
-bundle exec rubocop
+bundle exec rubocop -A
 ```
 
 ## License

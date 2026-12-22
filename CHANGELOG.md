@@ -19,6 +19,7 @@
 - Require `legion-settings` 1.4.5 for default merging, `legion-logging` 1.5.0 for structured exceptions, and `legion-cache` 1.4.1 for synchronous cache helpers.
 
 ### Fixed
+- Resolve a sibling `legion-mcp` checkout for local `legion-llm` development and exclude generated test reports from version control.
 - Resolve generated runner modules by their method names. Require successful registry rediscovery and a successful probe before activation. Each probe invokes its target once.
 - Read native model replies in one request per operation and preserve scaffold files when a model returns no implementation.
 - Keep a recovery or previously cited observation at a tied timestamp from resurfacing when the attempt window is full.

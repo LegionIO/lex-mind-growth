@@ -39,6 +39,7 @@ end
 
 {
   'legion-llm'  => '../../legion-llm',
+  'legion-mcp'  => '../../legion-mcp',
   'lex-codegen' => '../../extensions-code/lex-codegen',
   'lex-exec'    => '../../extensions/lex-exec',
   'lex-llm'     => '../../extensions-ai/lex-llm'
