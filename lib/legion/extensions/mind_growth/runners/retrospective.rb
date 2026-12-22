@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
@@ -11,6 +13,8 @@ module Legion
     module MindGrowth
       module Runners
         module Retrospective
+          include Legion::Logging::Helper
+
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -32,6 +36,7 @@ module Legion
             built       = recent[:proposals].select { |p| BUILT_STATUSES.include?(p[:status]) }
             failed      = recent[:proposals].select { |p| FAILED_STATUSES.include?(p[:status]) }
             in_progress = recent[:proposals].select { |p| IN_PROGRESS_STATUSES.include?(p[:status]) }
+            log.debug { "operation=session_report recent=#{recent[:proposals].size} built=#{built.size} failed=#{failed.size} in_progress=#{in_progress.size}" }
 
             {
               success:      true,
@@ -56,6 +61,7 @@ module Legion
             avg_fitness = ranked.empty? ? 0.0 : (ranked.sum { |e| e[:fitness] } / ranked.size).round(3)
             prune_count = ranked.count { |e| e[:fitness] < evolution[:prune_threshold] }
             healthy_count = ranked.count { |e| e[:fitness] >= evolution[:improvement_threshold] }
+            log.debug { "operation=trend_analysis extensions=#{ranked.size} healthy=#{healthy_count} prune_candidates=#{prune_count}" }
 
             {
               success:      true,
@@ -88,6 +94,9 @@ module Legion
 
             # Extract patterns from failures
             failure_patterns = extract_failure_patterns(failed)
+            log.debug do
+              "operation=learning_extraction proposals=#{proposals.size} failed=#{failed.size} rejected=#{rejected.size} succeeded=#{succeeded.size}"
+            end
 
             {
               success:      true,

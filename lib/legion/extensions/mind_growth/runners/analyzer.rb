@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/cognitive_models'
@@ -12,6 +13,7 @@ module Legion
     module MindGrowth
       module Runners
         module Analyzer
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -47,18 +49,44 @@ module Legion
           # GAIA owns the scoped event journal and goal lifecycle. Replaying observations
           # here must never submit a proposal, build an extension or claim a goal.
           def recommend_practice(task:, outcomes:, now:, consumed_ids: [], **)
-            Legion::Extensions::MindGrowth::Helpers::Practice.recommend(
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            result = Legion::Extensions::MindGrowth::Helpers::Practice.recommend(
               task: task, outcomes: outcomes, now: now, consumed_ids: consumed_ids
             )
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+            if result[:success]
+              candidate = result[:candidate]
+              log.debug do
+                "operation=recommend_practice task=#{task} outcomes=#{outcomes.size} consumed=#{consumed_ids.size} " \
+                  "decision=#{candidate ? :recommend : :abstain} reason=#{result[:reason] || :repeated_failures} " \
+                  "target=#{candidate&.dig(:target)} focus=#{candidate&.dig(:focus)} failures=#{candidate&.dig(:failures)} " \
+                  "duration_ms=#{elapsed.round(2)}"
+              end
+            else
+              log.warn "operation=recommend_practice decision=reject reason=#{result[:error]} duration_ms=#{elapsed.round(2)}"
+            end
+            result
           end
 
           def calibrate_forecast(focus:, grades:, **)
-            Legion::Extensions::MindGrowth::Helpers::ForecastCalibration.assess(focus: focus, grades: grades)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            result = Legion::Extensions::MindGrowth::Helpers::ForecastCalibration.assess(focus: focus, grades: grades)
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+            if result[:success]
+              log.debug do
+                "operation=calibrate_forecast focus=#{result[:focus]} mode=#{result[:mode]} reason=#{result[:reason]} " \
+                  "evaluated=#{result[:evaluated]} withheld=#{result[:withheld]} hits_needed=#{result[:hits_needed]} duration_ms=#{elapsed.round(2)}"
+              end
+            else
+              log.warn "operation=calibrate_forecast mode=#{result[:mode]} reason=#{result[:reason]} duration_ms=#{elapsed.round(2)}"
+            end
+            result
           end
 
           def cognitive_profile(existing_extensions: nil, **)
             extensions = existing_extensions || current_extensions
             gap_data   = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
+            log.debug { "operation=cognitive_profile extensions=#{extensions.size} models=#{gap_data.size}" }
             {
               success:          true,
               total_extensions: extensions.size,
@@ -71,6 +99,7 @@ module Legion
             evolution = settings[:evolution]
             ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: extensions, evolution: evolution)
             weak = ranked.select { |extension| extension[:fitness] < evolution[:improvement_threshold] }
+            log.debug { "operation=identify_weak_links ranked=#{ranked.size} weak=#{weak.size} threshold=#{evolution[:improvement_threshold]}" }
             { success: true, weak_links: weak, count: weak.size }
           end
 
@@ -82,6 +111,7 @@ module Legion
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
             limit = proposals[:recommendation_limit]
+            log.debug { "operation=recommend_priorities extensions=#{extensions.size} gaps=#{gaps.size} limit=#{limit}" }
             { success: true, priorities: gaps.first(limit), total_extensions: extensions.size,
               rationale: 'Based on cognitive model gap analysis' }
           end

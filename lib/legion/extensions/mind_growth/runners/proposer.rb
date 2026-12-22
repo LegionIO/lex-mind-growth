@@ -25,10 +25,10 @@ module Legion
             extensions    = existing_extensions || current_extensions
             analysis      = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
             recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(analysis)
-            log.debug "[mind_growth:proposer] gap analysis: #{recommendations.size} recommendations"
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
             limit = proposals[:recommendation_limit]
+            log.debug { "operation=analyze_gaps extensions=#{extensions.size} models=#{analysis.size} recommendations=#{recommendations.size} limit=#{limit}" }
             { success: true, models: analysis, recommendations: recommendations.first(limit) }
           end
 
@@ -62,7 +62,7 @@ module Legion
               origin:         :manual
             )
             proposal_store.store(proposal)
-            log.info "[mind_growth:proposer] proposed: #{proposal.name} (#{cat})"
+            log.info "operation=propose_concept proposal_id=#{proposal.id} extension=#{proposal.name} category=#{cat} status=#{proposal.status}"
             { success: true, proposal: proposal.to_h }
           end
 
@@ -75,10 +75,11 @@ module Legion
               proposals = settings[:proposals]
               validate_proposals!(proposals: proposals)
               eval_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, proposals[:fallback_score]] }
+              log.debug { "operation=evaluate_proposal proposal_id=#{proposal_id} reason=no_model_scores fallback_score=#{proposals[:fallback_score]}" }
             end
             proposal.evaluate!(eval_scores)
             proposal_store.update(proposal)
-            log.info "[mind_growth:proposer] evaluated #{proposal.name}: #{proposal.status}"
+            log.info "operation=evaluate_proposal proposal_id=#{proposal_id} extension=#{proposal.name} status=#{proposal.status}"
             { success: true, proposal: proposal.to_h, approved: proposal.status == :approved,
               auto_approved: proposal.auto_approvable? }
           end

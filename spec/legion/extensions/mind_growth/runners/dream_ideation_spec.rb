@@ -65,6 +65,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
   # ─── dream_agenda_items ───────────────────────────────────────────────────
 
   describe '.dream_agenda_items' do
+    it 'identifies the architectural gaps passed to the dream runner' do
+      messages = []
+      allow(dream.log).to receive(:debug) { |&message| messages << message.call }
+      result = dream.dream_agenda_items(existing_extensions: [])
+      categories = result[:items].map { |item| item[:content][:gap_name] }
+      expect(categories).not_to be_empty
+      expect(messages).to include(a_string_including('operation=dream_agenda_items', 'reason=architectural_gap',
+                                                     "categories=#{categories.join(',')}", 'duration_ms='))
+    end
+
     it 'returns success: true' do
       result = dream.dream_agenda_items
       expect(result[:success]).to be true

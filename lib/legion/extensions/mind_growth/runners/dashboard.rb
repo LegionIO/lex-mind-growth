@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Dashboard
+          extend Legion::Logging::Helper
+
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
@@ -45,6 +49,7 @@ module Legion
 
             evaluated = approved + rejected
             approval_rate = evaluated.positive? ? (approved.to_f / evaluated).round(3) : 0.0
+            log.debug { "operation=build_metrics proposals=#{total} approved=#{approved} rejected=#{rejected} built=#{built} failed=#{failed}" }
 
             { success:         true,
               total_proposals: total,

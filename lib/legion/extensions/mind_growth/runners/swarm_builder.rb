@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module SwarmBuilder
+          include Legion::Logging::Helper
+
           extend self
 
           ACTIVITY_ROLES = {
@@ -30,7 +34,10 @@ module Legion
               roles:     roles
             )
 
-            return { success: false, reason: :swarm_creation_failed } unless result[:success]
+            unless result[:success]
+              log.warn "operation=create_build_swarm charter_type=#{charter_type_sym} reason=#{result[:reason] || :swarm_creation_failed}"
+              return { success: false, reason: :swarm_creation_failed }
+            end
 
             charter_id = result[:charter][:id]
 
@@ -41,6 +48,7 @@ module Legion
               author:     'mind-growth'
             )
 
+            log.info "operation=create_build_swarm charter_id=#{charter_id} type=#{charter_type_sym} roles=#{roles.size}"
             { success: true, charter_id: charter_id, charter_type: charter_type_sym, roles: roles }
           end
 
@@ -67,6 +75,7 @@ module Legion
                       when :integration_sweep   then execute_integration_sweep(charter_id)
                       end
 
+            log.debug { "operation=execute_swarm_build charter_id=#{charter_id} type=#{charter_type} results=#{Array(results).size}" }
             { success: true, charter_id: charter_id, charter_type: charter_type, results: Array(results) }
           end
 

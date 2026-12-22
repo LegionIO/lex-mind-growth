@@ -15,9 +15,13 @@ module Legion
 
           def build_extension(proposal_id:, base_path: nil, **)
             proposal = find_proposal(proposal_id)
-            return { success: false, error: :not_found } unless proposal
+            unless proposal
+              log.warn "operation=build_extension proposal_id=#{proposal_id} reason=not_found"
+              return { success: false, error: :not_found }
+            end
 
             pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
+            log.debug { "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} stage=#{pipeline.stage}" }
             proposal.transition!(:building)
             persist_proposal(proposal)
             base_path ||= ::Dir.pwd
@@ -30,7 +34,14 @@ module Legion
 
             proposal.transition!(pipeline.complete? ? :passing : :build_failed)
             persist_proposal(proposal)
-            log.info "[mind_growth:builder] #{proposal.name}: #{pipeline.stage}"
+            if pipeline.complete?
+              log.info "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=passing duration_ms=#{pipeline.duration_ms}"
+            else
+              failure = pipeline.errors.last
+              reason = failure[:error] == 'build timeout exceeded' ? :timeout : :attempts_exhausted
+              log.warn "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=failed stage=#{failure[:stage]} " \
+                       "reason=#{reason} errors=#{pipeline.errors.size} duration_ms=#{pipeline.duration_ms}"
+            end
             { success: pipeline.complete?, pipeline: pipeline.to_h, proposal: proposal.to_h }
           end
 

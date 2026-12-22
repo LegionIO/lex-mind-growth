@@ -2,12 +2,14 @@
 
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/logging'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         class BuildPipeline
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -41,10 +43,14 @@ module Legion
           def run_stage!(stage:, **)
             return unless stage == @stage && !complete? && !failed?
 
-            @max_fix_attempts.times do
+            @max_fix_attempts.times do |attempt|
               return expire! if timed_out?
 
               advance!(yield)
+              log.debug do
+                "operation=run_stage proposal_id=#{proposal.id} stage=#{stage} attempt=#{attempt + 1} next=#{@stage} " \
+                  "elapsed_ms=#{duration_ms} timeout_ms=#{@timeout_ms}"
+              end
               break unless @stage == stage
             end
           end

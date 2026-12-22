@@ -26,6 +26,7 @@ module Legion
 
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
+            log.debug { "operation=run_growth_cycle stage=analyze max_proposals=#{max_proposals} force=#{force}" }
 
             # Step 1: Analyze gaps in the cognitive ecosystem
             gaps = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities(existing_extensions: existing_extensions)
@@ -49,7 +50,9 @@ module Legion
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
 
-            log_cycle_summary(trace)
+            builds = trace[:steps].last
+            log.info "operation=run_growth_cycle status=completed proposed=#{proposals.size} attempted=#{builds[:attempted]} " \
+                     "built=#{builds[:succeeded]} failed=#{builds[:failed]} held=#{builds[:held]} duration_ms=#{trace[:duration_ms]}"
             { success: true, trace: trace }
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :run_growth_cycle)
@@ -94,21 +97,34 @@ module Legion
 
           def build_autonomous_proposals(proposal_ids:, base_path: nil, force: false, **)
             configuration = autonomous_build_path(base_path)
-            return configuration.merge(builds: [], held: []) unless configuration[:success]
+            unless configuration[:success]
+              log.debug { "operation=build_autonomous_proposals decision=skip reason=#{configuration[:error]}" }
+              return configuration.merge(builds: [], held: [])
+            end
 
             held = []
             buildable = select_buildable(proposal_ids, force, held)
+            log.debug do
+              "operation=build_autonomous_proposals candidates=#{buildable.size + held.size} selected=#{buildable.size} held=#{held.size} " \
+                "reasons=#{held.map { |entry| entry[:reason] }.tally}"
+            end
             builds = build_proposals(buildable, configuration[:path])
             { success: true, builds: builds, held: held, base_path: configuration[:path] }
           end
 
           def post_build_pipeline(proposal_id:, **)
             claimed = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.claim!(proposal_id: proposal_id)
-            return { success: false, skipped: true, activated: false, reason: :activation_in_progress } unless claimed
+            unless claimed
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=activation_in_progress" }
+              return { success: false, skipped: true, activated: false, reason: :activation_in_progress }
+            end
 
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
-            return { success: false, skipped: true, reason: 'proposal not found' } unless proposal
-            return { success: false, skipped: true, reason: "not in :passing state (is #{proposal.status})" } unless proposal.status == :passing
+            unless proposal&.status == :passing
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=#{proposal&.status || :not_found}" }
+              reason = proposal ? "not in :passing state (is #{proposal.status})" : 'proposal not found'
+              return { success: false, skipped: true, reason: reason }
+            end
 
             target = activation_target(proposal: proposal)
             wire = if target[:success]
@@ -120,13 +136,27 @@ module Legion
                      target
                    end
             result = { proposal_id: proposal_id, wire: wire, success: false, activated: false, scope: :process }
-            return result.merge(reason: wire[:reason], integration_test: { success: false, skipped: true, reason: wire[:reason] }) unless wire[:success]
-            return result.merge(reason: :stale_registration) unless wire[:revision] == target[:revision]
+            unless wire[:success]
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=#{wire[:reason]}" }
+              return result.merge(reason: wire[:reason], integration_test: { success: false, skipped: true, reason: wire[:reason] })
+            end
+            unless wire[:revision] == target[:revision]
+              log.warn "operation=post_build_pipeline proposal_id=#{proposal_id} decision=reject reason=stale_registration"
+              return result.merge(reason: :stale_registration)
+            end
 
             test = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(
               phase: target[:phase], ext_module: target[:ext], runner_module: target[:runner], fn: target[:fn], revision: wire[:revision]
             )
-            record_activation(proposal: proposal, target: target, result: result.merge(integration_test: test))
+            outcome = record_activation(proposal: proposal, target: target, result: result.merge(integration_test: test))
+            if outcome[:activated]
+              log.info "operation=post_build_pipeline proposal_id=#{proposal_id} phase=#{target[:phase]} revision=#{target[:revision]} " \
+                       "status=activated scope=process duration_ms=#{test.dig(:performance, :duration_ms)}"
+            else
+              log.warn "operation=post_build_pipeline proposal_id=#{proposal_id} phase=#{target[:phase]} status=#{proposal.status} " \
+                       "decision=reject reason=#{outcome[:reason]}"
+            end
+            outcome
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :post_build_pipeline, proposal_id: proposal_id)
             { success: false, activated: false, reason: :activation_failed, error: e.message }
@@ -242,6 +272,7 @@ module Legion
               reason ||= :score_threshold unless force || proposal.auto_approvable?
               if reason
                 held << { proposal_id: id, reason: reason, risk: risk }
+                log.debug { "operation=select_buildable proposal_id=#{id} decision=hold reason=#{reason} risk=#{risk[:risk_tier]}" }
                 next
               end
 
@@ -317,13 +348,12 @@ module Legion
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
             trace[:failure_reason] = reason
+            if [:autonomous_build_disabled, 'no priorities identified', 'no proposals created'].include?(reason)
+              log.debug { "operation=run_growth_cycle decision=skip reason=#{reason.inspect} duration_ms=#{trace[:duration_ms]}" }
+            else
+              log.warn "operation=run_growth_cycle status=failed reason=#{reason.inspect} duration_ms=#{trace[:duration_ms]}"
+            end
             { success: false, trace: trace, error: reason }
-          end
-
-          def log_cycle_summary(trace)
-            build_step = trace[:steps].find { |s| s[:step] == :build }
-            succeeded = build_step ? build_step[:succeeded] : 0
-            log.info "[mind_growth:orchestrator] cycle complete: #{succeeded} extensions built"
           end
         end
       end

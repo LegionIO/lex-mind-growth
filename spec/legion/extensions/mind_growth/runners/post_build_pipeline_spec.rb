@@ -29,6 +29,8 @@ RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
     end
 
     it 'probes once then records activation in this process without restarting anything' do
+      expect(orchestrator.log).to receive(:info).once.with(a_string_including("proposal_id=#{proposal.id}", 'phase=sensory_processing',
+                                                                              'status=activated scope=process', 'duration_ms='))
       result = orchestrator.post_build_pipeline(proposal_id: proposal.id, unknown: :value)
       expect(result).to include(success: true, proposal_id: proposal.id, activated: true, scope: :process)
       expect(result[:wire]).to include(success: true, phase: :sensory_processing, fn: :filter_signals)

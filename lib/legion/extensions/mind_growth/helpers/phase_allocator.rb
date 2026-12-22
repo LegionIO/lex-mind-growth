@@ -2,6 +2,7 @@
 
 require 'legion/extensions/mind_growth/settings'
 require 'legion/settings/helper'
+require 'legion/logging'
 
 module Legion
   module Extensions
@@ -9,6 +10,7 @@ module Legion
       module Helpers
         module PhaseAllocator
           extend Legion::Settings::Helper
+          extend Legion::Logging::Helper
 
           @probe_lock = Mutex.new
           @revision = 0
@@ -33,10 +35,12 @@ module Legion
           def self.probe=(operation)
             raise ArgumentError, 'phase probe must be a Proc or nil' unless operation.nil? || operation.is_a?(Proc)
 
-            @probe_lock.synchronize do
+            revision = @probe_lock.synchronize do
               @probe = operation
               @revision += 1
             end
+            log.info "operation=phase_probe status=#{operation ? :registered : :detached} revision=#{revision}"
+            revision
           end
 
           def self.registration(phase:, run: false, expected_revision: nil, **)
@@ -45,16 +49,27 @@ module Legion
 
             operation, revision = @probe_lock.synchronize { [@probe, @revision] }
             return { success: false, reason: :stale_registration } if expected_revision && expected_revision != revision
-            return { success: false, reason: :gaia_not_available } unless operation
+
+            unless operation
+              log.debug { "operation=phase_registration phase=#{phase} revision=#{revision} reason=gaia_not_available" }
+              return { success: false, reason: :gaia_not_available }
+            end
 
             value = operation.call(phase: phase, run: run)
-            return { success: false, reason: :stale_registration } unless current?(revision: revision)
+            unless current?(revision: revision)
+              log.warn "operation=phase_registration phase=#{phase} revision=#{revision} decision=reject reason=stale_registration"
+              return { success: false, reason: :stale_registration }
+            end
             return { success: false, reason: :phase_not_registered } unless registered?(value: value, phase: phase)
             return { success: false, reason: :invalid_response } if !run && value.key?(:result)
 
             record = value.slice(:phase, :ext, :runner, :fn, :extension_name)
             record[:extension_name] = record[:extension_name].dup.freeze
             record[:result] = value[:result] if run
+            log.debug do
+              "operation=phase_registration phase=#{phase} revision=#{revision} extension=#{record[:extension_name]} " \
+                "runner=#{record[:runner]} function=#{record[:fn]} run=#{run}"
+            end
             record.merge(success: true, revision: revision)
           end
 

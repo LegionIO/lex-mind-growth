@@ -61,6 +61,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
     it 'returns false when neither codegen nor exec is loaded' do
       hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
       hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+      expect(actor.log).to receive(:warn).with(a_string_including('enabled=false', 'reason=missing_codegen_and_exec'))
       expect(actor.enabled?).to be_falsey
     end
 

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module ConsensusBuilder
+          include Legion::Logging::Helper
+
           extend self
 
           CONSENSUS_THRESHOLD               = 0.67
@@ -24,6 +28,7 @@ module Legion
                 author:     'mind-growth'
               )
             else
+              log.debug { "operation=propose_to_swarm proposal_id=#{proposal_id} decision=use_governance reason=swarm_unavailable" }
               Runners::Governance.submit_proposal(proposal_id: proposal_id)
             end
 
@@ -65,6 +70,10 @@ module Legion
                           :no_consensus
                         end
 
+            log.debug do
+              "operation=tally_swarm_votes charter_id=#{charter_id} proposal_id=#{proposal_id} approved=#{approve_count} " \
+                "rejected=#{reject_count} consensus=#{consensus}"
+            end
             { success: true, approve_count: approve_count, reject_count: reject_count,
               total: total, consensus: consensus, threshold: CONSENSUS_THRESHOLD }
           end

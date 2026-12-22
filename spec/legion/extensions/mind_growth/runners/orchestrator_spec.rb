@@ -76,6 +76,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     end
 
     it 'refuses an explicitly empty inventory without creating proposals' do
+      expect(orchestrator.log).to receive(:warn).with(a_string_including('operation=run_growth_cycle', 'extension inventory is empty', 'duration_ms='))
       result = orchestrator.run_growth_cycle(existing_extensions: [], force: true)
 
       expect(result).to include(success: false, error: 'extension inventory is empty')

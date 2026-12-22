@@ -12,6 +12,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.calibrate_fo
     described_class.calibrate_forecast(focus: 'rollback', grades: grades)
   end
 
+  it 'reports why the forecast was withheld and what is needed to recover' do
+    messages = []
+    allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+    expect(calibrate(grades: misses)).to include(mode: :shadow)
+    expect(messages).to include(a_string_including('focus=rollback mode=shadow reason=repeated_misses', 'hits_needed=2', 'duration_ms='))
+  end
+
   it 'holds only the repeatedly wrong forecast and leaves other actions eligible' do
     expect(calibrate(grades: misses)).to include(mode: :shadow, reason: :repeated_misses, hits_needed: 2, evaluated: 2)
     expect(calibrate(grades: [trial(index: 1), trial(index: 2, focus: 'tests')])).to include(mode: :eligible, evaluated: 1)

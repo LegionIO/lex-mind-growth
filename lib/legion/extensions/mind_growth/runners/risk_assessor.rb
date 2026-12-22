@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module RiskAssessor
+          include Legion::Logging::Helper
+
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
@@ -21,6 +25,7 @@ module Legion
             dimensions = evaluate_dimensions(proposal)
             tier       = calculate_tier(dimensions)
             recommendation = Helpers::Constants::RISK_RECOMMENDATIONS[tier]
+            log.debug { "operation=assess_risk proposal_id=#{proposal_id} risk_tier=#{tier} recommendation=#{recommendation}" }
 
             { success: true, proposal_id: proposal_id, risk_tier: tier,
               dimensions: dimensions, recommendation: recommendation }

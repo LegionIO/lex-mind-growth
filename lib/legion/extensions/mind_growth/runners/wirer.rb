@@ -41,7 +41,10 @@ module Legion
             target = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.target(
               phase: phase, extension_name: extension_name, ext_module: ext_module, runner_module: runner_module, function: fn
             )
-            return target unless target[:success]
+            unless target[:success]
+              log.debug { "operation=wire_extension extension=#{extension_name} phase=#{phase} decision=skip reason=#{target[:reason]}" }
+              return target
+            end
 
             WIRING_LOCK.synchronize do
               unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.current?(revision: target[:revision])
@@ -50,6 +53,7 @@ module Legion
 
               wiring_registry[extension_name] = { target: target.freeze, wired_at: Time.now, enabled: true }.freeze
             end
+            log.debug { "operation=wire_extension extension=#{extension_name} phase=#{phase} scope=verification revision=#{target[:revision]}" }
             { success: true, extension: extension_name, phase: phase, fn: fn, revision: target[:revision], scope: :verification }
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :warn, operation: :wire_extension)
@@ -60,6 +64,8 @@ module Legion
           def unwire_extension(extension_name:, **)
             entry = WIRING_LOCK.synchronize { wiring_registry.delete(extension_name) }
             return { success: false, reason: :not_wired } unless entry
+
+            log.debug { "operation=unwire_extension extension=#{extension_name} phase=#{entry[:target][:phase]} scope=verification" }
 
             { success: true, extension: extension_name, unwired_phase: entry[:target][:phase], scope: :verification }
           end

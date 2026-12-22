@@ -33,11 +33,18 @@ module Legion
           def store(proposal)
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
-            @mutex.synchronize do
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            saved = @mutex.synchronize do
               @proposals[proposal.id] = proposal
               (@proposals.size - proposals[:capacity]).times { evict_oldest }
               @persistence.save_proposal(proposal.to_h) if @proposals.key?(proposal.id)
             end
+            log.debug do
+              elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+              "operation=store_proposal proposal_id=#{proposal.id} capacity=#{proposals[:capacity]} cache_result=#{saved.inspect} " \
+                "duration_ms=#{elapsed.round(2)}"
+            end
+            saved
           end
 
           def get(id)

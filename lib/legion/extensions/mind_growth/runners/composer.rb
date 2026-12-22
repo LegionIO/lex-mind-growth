@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 require 'legion/extensions/mind_growth/helpers/composition_map'
 
 module Legion
@@ -7,6 +9,8 @@ module Legion
     module MindGrowth
       module Runners
         module Composer
+          include Legion::Logging::Helper
+
           extend self
 
           # Category adjacency used for heuristic suggestions
@@ -53,6 +57,7 @@ module Legion
                 input:            input }
             end
 
+            log.debug { "operation=evaluate_output source=#{source_extension} dispatches=#{dispatches.size}" }
             { success: true, dispatches: dispatches, count: dispatches.size }
           end
 
@@ -62,6 +67,7 @@ module Legion
 
           def suggest_compositions(extensions:, **)
             suggestions = heuristic_suggestions(Array(extensions))
+            log.debug { "operation=suggest_compositions suggestions=#{suggestions.size}" }
             { success: true, suggestions: suggestions, count: suggestions.size }
           end
 

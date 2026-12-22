@@ -35,15 +35,25 @@ module Legion
           def model_text(prompt:, system:, caller:, operation:, intent: nil, **context)
             client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
             caller = caller.merge(client: client, user_agent: client, requested_by: { type: :service, identity: 'mind_growth', credential: :internal })
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            log.debug { "operation=#{operation} stage=model_request phase=#{caller[:phase]} input_bytes=#{prompt.bytesize} context=#{context}" }
             # The session helper cannot forward debate or tool_choice. Submit this request once.
             response = Legion::LLM.chat( # rubocop:disable Legion/HelperMigration/DirectLlm
               message: prompt, system: system, caller: caller, intent: intent, debate: false, tools: [], tool_choice: { mode: :none }
             )
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
             message = response.is_a?(Hash) ? response : response&.message
-            return unless message.is_a?(Hash)
+            content = message[:content] if message.is_a?(Hash)
+            unless content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
+              log.warn "operation=#{operation} stage=model_response reason=missing_or_invalid_content context=#{context} " \
+                       "duration_ms=#{elapsed.round(2)}"
+              return
+            end
 
-            content = message[:content]
-            content if content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
+            log.debug do
+              "operation=#{operation} stage=model_response output_bytes=#{content.bytesize} context=#{context} duration_ms=#{elapsed.round(2)}"
+            end
+            content
           rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: operation, **context)
             nil

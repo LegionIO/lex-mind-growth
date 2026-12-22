@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module CompetitiveEvolver
+          include Legion::Logging::Helper
+
           extend self
 
           COMPETITION_STATUSES  = %i[pending active evaluating decided cancelled].freeze
@@ -29,6 +33,7 @@ module Legion
             }
 
             store_competition(competition)
+            log.info "operation=create_competition competition_id=#{competition_id} competitors=#{ids.size}"
             { success: true, competition_id: competition_id, gap: gap.to_s, competitors: ids.size }
           end
 
@@ -53,6 +58,7 @@ module Legion
             }
 
             record_trial(competition_id, name, trial)
+            log.debug { "operation=run_trial competition_id=#{competition_id} extension=#{name} iterations=#{iterations} fitness=#{fitness}" }
             { success: true, competition_id: competition_id, trial: trial }
           end
 
@@ -96,6 +102,7 @@ module Legion
 
             transition_competition(competition_id, :decided)
             set_winner(competition_id, winner_name)
+            log.info "operation=declare_winner competition_id=#{competition_id} winner=#{winner_name} replaced=#{losers.size}"
 
             { success: true, winner: winner_name, losers: losers, competition_id: competition_id }
           end

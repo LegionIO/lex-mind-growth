@@ -29,9 +29,21 @@ module Legion
             raise ArgumentError, 'tick_budget_ms must be a positive integer' unless budget.is_a?(Integer) && budget.positive?
 
             result = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.measure(target: target)
-            return result unless result[:success]
+            unless result[:success]
+              log.warn "operation=test_extension_in_tick phase=#{phase} runner=#{runner_module} function=#{fn} reason=#{result[:reason]}"
+              return result
+            end
 
             elapsed = result[:duration_ms]
+            if elapsed > budget
+              log.warn "operation=test_extension_in_tick phase=#{phase} runner=#{runner_module} function=#{fn} reason=over_budget " \
+                       "duration_ms=#{elapsed.round(2)} budget_ms=#{budget}"
+            else
+              log.debug do
+                "operation=test_extension_in_tick phase=#{phase} runner=#{runner_module} function=#{fn} revision=#{target[:revision]} " \
+                  "duration_ms=#{elapsed.round(2)} budget_ms=#{budget}"
+              end
+            end
             { success: true, method_callable: true, valid_response: true, phase: phase, revision: target[:revision],
               performance: { duration_ms: elapsed.round(2), within_budget: elapsed <= budget } }
           rescue IOError, SystemCallError, Timeout::Error => e
@@ -72,7 +84,10 @@ module Legion
             longest = 0.0
             iterations.times do
               result = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.measure(target: target)
-              return result unless result[:success]
+              unless result[:success]
+                log.warn "operation=benchmark_tick phase=#{phase} revision=#{target[:revision]} reason=#{result[:reason]}"
+                return result
+              end
 
               elapsed = result[:duration_ms]
               total += elapsed
@@ -80,6 +95,8 @@ module Legion
               longest = elapsed if elapsed > longest
             end
 
+            log.info "operation=benchmark_tick phase=#{phase} scope=isolated_phase iterations=#{iterations} max_ms=#{longest.round(2)} " \
+                     "avg_ms=#{(total / iterations).round(2)} budget_ms=#{budget} within_budget=#{longest <= budget}"
             { success: true, scope: :isolated_phase, phase: phase, extension: target[:extension_name], with_extension: with_extension,
               iterations: iterations, avg_ms: (total / iterations).round(2), max_ms: longest.round(2), min_ms: shortest.round(2),
               within_budget: longest <= budget }

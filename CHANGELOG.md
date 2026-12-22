@@ -7,6 +7,7 @@
 - Prevent concurrent activation of the same proposal in one process. Report activation scope as `:process` because the existing proposal cache remains best effort.
 
 ### Changed
+- Trace GAIA practice recommendations, forecast decisions and dream agenda gaps with their inputs, outcomes and elapsed time. Record actor scheduling, proposal risk, build stages, governance, isolated probes and process activation through Legion Logging.
 - Remove GAIA and its peer checkout list from the development bundle. The host owns the optional probe and its controlled input.
 
 ## [0.3.5] - 2026-12-18

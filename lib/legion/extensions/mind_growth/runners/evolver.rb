@@ -25,6 +25,7 @@ module Legion
             eligible = eligible_extensions(Array(extensions))
             ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: eligible, evolution: evolution)
             bottom_n = ranked.last(count.nil? ? evolution[:candidate_count] : count)
+            log.debug { "operation=select_for_improvement eligible=#{eligible.size} candidates=#{bottom_n.size}" }
             { success: true, candidates: bottom_n, count: bottom_n.size, total_evaluated: eligible.size }
           end
 
@@ -37,6 +38,7 @@ module Legion
             suggestions = generate_suggestions(weaknesses)
 
             suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
+            log.debug { "operation=propose_improvement extension=#{name} fitness=#{fitness} weaknesses=#{weaknesses.size} suggestions=#{suggestions.size}" }
 
             { success: true, extension_name: name, fitness: fitness,
               weaknesses: weaknesses, suggestions: suggestions }
@@ -45,6 +47,7 @@ module Legion
           def replace_extension(old_name:, new_proposal_id:, **)
             status_store[old_name] = :pruned
             replacement_map[old_name] = new_proposal_id
+            log.info "operation=replace_extension scope=process extension=#{old_name} proposal_id=#{new_proposal_id}"
 
             { success: true, replaced: old_name, replacement_proposal_id: new_proposal_id }
           end

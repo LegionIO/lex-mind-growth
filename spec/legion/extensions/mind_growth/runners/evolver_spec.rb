@@ -185,6 +185,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
         expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
       end
 
+      it 'warns about unusable model content and preserves the fallback' do
+        allow(Legion::LLM).to receive(:chat).and_return({ content: '  ' })
+        expect(evolver.log).to receive(:warn).with(a_string_including('operation=llm_suggestions', 'reason=missing_or_invalid_content', 'duration_ms='))
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
       it 'does not mistake a provider programming error for an unavailable model' do
         allow(Legion::LLM).to receive(:chat).and_raise(NoMethodError, 'mistyped method')
         expect { evolver.propose_improvement(extension: low_ext) }.to raise_error(NoMethodError, /mistyped method/)

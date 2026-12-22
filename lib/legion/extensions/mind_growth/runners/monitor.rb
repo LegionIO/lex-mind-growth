@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
@@ -9,6 +11,8 @@ module Legion
     module MindGrowth
       module Runners
         module Monitor
+          include Legion::Logging::Helper
+
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -20,6 +24,11 @@ module Legion
             fitness = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.fitness(extension: extension, evolution: evolution)
             level   = classify_health(fitness, levels: evolution[:health_levels])
             alert   = %i[degraded critical].include?(level)
+            if alert
+              log.warn "operation=health_check extension=#{name} fitness=#{fitness} reason=#{level}"
+            else
+              log.debug { "operation=health_check extension=#{name} fitness=#{fitness} status=#{level}" }
+            end
 
             { success: true, extension_name: name, fitness: fitness,
               health_level: level, alert: alert }
@@ -68,6 +77,7 @@ module Legion
 
           def auto_prune(extensions:, **)
             pruned = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.prune_candidates(extensions: Array(extensions))
+            log.debug { "operation=auto_prune selected=#{pruned.size}" }
             { success: true, pruned: pruned, count: pruned.size }
           end
 
@@ -88,6 +98,7 @@ module Legion
               alerts << ext if %i[degraded critical].include?(level)
             end
 
+            log.debug { "operation=health_summary extensions=#{exts.size} alerts=#{alerts.size} prune_candidates=#{prune_candidates.size}" }
             { success: true, total: exts.size, by_health_level: by_health_level,
               alerts: alerts, prune_candidates: prune_candidates }
           end

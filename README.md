@@ -425,6 +425,19 @@ Each host still has to demonstrate the phase again after restart.
 Explicit `client.build_extension` calls remain manual operations with their existing
 path contract. The autonomous opt-in is not required for those calls.
 
+## Diagnostics
+
+Debug logs show how many observations went into each practice decision, which
+method was selected, why a forecast was withheld and how many correct predictions
+it needs to recover. The dream agenda reports the categories with architectural
+gaps. These decisions are separate from permission to build an extension.
+
+For a build, follow `proposal_id` from risk assessment through the build stages
+and isolated phase check. A cycle summary counts held and failed builds as
+well as completed ones. A successful activation reports `scope=process`.
+Warnings identify missing build providers, invalid inputs, failed builds,
+stale registrations and phases exceeding the configured tick budget.
+
 ## Development
 
 ```bash

@@ -26,6 +26,7 @@ module Legion
 
             proposal.transition!(:evaluating)
             Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+            log.debug { "operation=submit_proposal proposal_id=#{proposal_id} status=evaluating" }
             { success: true, proposal_id: proposal_id, status: :evaluating }
           end
 
@@ -113,6 +114,10 @@ module Legion
                         :rejected
                       end
 
+            log.debug do
+              "operation=tally_votes proposal_id=#{proposal_id} approved=#{approve_count} rejected=#{reject_count} " \
+                "quorum=#{governance[:quorum]} verdict=#{verdict}"
+            end
             { success: true, proposal_id: proposal_id, approve_count: approve_count,
               reject_count: reject_count, total: total, verdict: verdict }
           end
@@ -123,6 +128,7 @@ module Legion
 
             proposal.transition!(:approved)
             Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+            log.info "operation=approve_proposal proposal_id=#{proposal_id} status=approved"
             { success: true, proposal_id: proposal_id, status: :approved }
           end
 
@@ -132,6 +138,7 @@ module Legion
 
             proposal.transition!(:rejected)
             Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+            log.info "operation=reject_proposal proposal_id=#{proposal_id} status=rejected"
             { success: true, proposal_id: proposal_id, status: :rejected, reason: reason }
           end
 

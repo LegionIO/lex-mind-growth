@@ -12,8 +12,12 @@ module Legion
           module_function
 
           def register(**)
-            return unless defined?(Legion::Events)
+            unless defined?(Legion::Events)
+              log.debug { 'operation=register_governance_listener decision=skip reason=event_bus_unavailable' }
+              return
+            end
 
+            log.debug { 'operation=register_governance_listener event=governance.quorum_reached' }
             Legion::Events.on('governance.quorum_reached') do |event|
               next unless %i[approved rejected].include?(event[:verdict])
 

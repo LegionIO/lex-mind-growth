@@ -7,6 +7,7 @@ module Legion
     module MindGrowth
       module Runners
         module DreamIdeation
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -17,7 +18,10 @@ module Legion
             validate_dream!(dream: dream)
             max_proposals = dream[:max_proposals] if max_proposals.nil?
             gap_result = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
-            return { success: false, error: :gap_analysis_failed } unless gap_result[:success]
+            unless gap_result[:success]
+              log.warn "operation=generate_dream_proposals status=failed reason=#{gap_result[:error] || :gap_analysis_failed}"
+              return { success: false, error: :gap_analysis_failed }
+            end
 
             recommendations = gap_result[:recommendations] || []
             proposals       = []
@@ -42,13 +46,18 @@ module Legion
               proposals << proposal.to_h
             end
 
+            log.debug { "operation=generate_dream_proposals gaps=#{recommendations.size} limit=#{max_proposals} proposed=#{proposals.size}" }
             { success: true, proposals: proposals, count: proposals.size,
               gaps_analyzed: recommendations.size }
           end
 
           def dream_agenda_items(existing_extensions: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             gap_result = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
-            return { success: false, error: :gap_analysis_failed } unless gap_result[:success]
+            unless gap_result[:success]
+              log.warn "operation=dream_agenda_items status=failed reason=#{gap_result[:error] || :gap_analysis_failed}"
+              return { success: false, error: :gap_analysis_failed }
+            end
 
             growth = settings
             dream = growth[:dream_ideation]
@@ -73,6 +82,12 @@ module Legion
                 weight:  weight }
             end
 
+            log.debug do
+              elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+              gaps = items.map { |item| item[:content][:gap_name] }
+              "operation=dream_agenda_items models=#{models.size} items=#{items.size} reason=#{items.empty? ? :coverage_met : :architectural_gap} " \
+                "categories=#{gaps.join(',')} duration_ms=#{elapsed.round(2)}"
+            end
             { success: true, items: items, count: items.size }
           end
 
@@ -86,6 +101,7 @@ module Legion
               new_rationale = existing.empty? ? additions : "#{existing}. Dream context: #{additions}"
               proposal.rationale = new_rationale
               Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+              log.debug { "operation=enrich_from_dream_context proposal_id=#{proposal_id} fields=#{dream_context.size}" }
               { success: true, proposal_id: proposal_id, enriched: true }
             else
               { success: true, proposal_id: proposal_id, enriched: false }
