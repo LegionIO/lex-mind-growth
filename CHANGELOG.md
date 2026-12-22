@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.6] - 2026-12-22
+### Fixed
+- Explicit post-build verification checks an existing host registration and measures its function once. Standalone installs and earlier GAIA versions now report an unavailable host. Unmapped proposals stay at `:passing`.
+- Benchmark the isolated sensory phase without draining live input, modifying the active runner, or rediscovering extensions. Reject custom probe inputs, wrong targets and stale results.
+- Prevent concurrent activation of the same proposal in one process. Report activation scope as `:process` because the existing proposal cache remains best effort.
+
+### Changed
+- Remove GAIA and its peer checkout list from the development bundle. The host owns the optional probe and its controlled input.
+
 ## [0.3.5] - 2026-12-18
 ### Added
 - `calibrate_forecast` pauses a repeatedly missed follow-up and requires independent correct predictions while withheld before it can influence a goal again. The analyzer consumes scoped inference grades without retaining a second journal.

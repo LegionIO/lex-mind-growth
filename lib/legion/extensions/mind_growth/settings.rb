@@ -14,6 +14,7 @@ module Legion
 
       def self.default_settings(**)
         {
+          enabled:              true,
           autonomous_build:     false,
           base_path:            nil,
           growth_cycle_seconds: 3600,

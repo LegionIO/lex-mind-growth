@@ -343,30 +343,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     end
   end
 
-  it 'leaves a successful unattended build unwired until explicit activation' do
-    activated = []
+  it 'leaves a successful unattended build unwired and refuses explicit activation without a registered target' do
     allow(Legion::Extensions::MindGrowth::Runners::Builder).to receive(:build_extension) do |proposal_id:, **|
       proposal = proposer.get_proposal_object(proposal_id)
       proposal.transition!(:passing)
       proposer.persist_proposal(proposal)
       { success: true, proposal: proposal.to_h }
     end
-    allow(Legion::Extensions::MindGrowth::Runners::Wirer).to receive(:wire_extension) do |extension_name:, **|
-      activated << extension_name
-      { success: true }
-    end
-    allow(Legion::Extensions::MindGrowth::Runners::IntegrationTester).to receive(:test_extension_in_tick)
-      .and_return(success: true)
+    expect(Legion::Extensions::MindGrowth::Runners::Wirer).not_to receive(:wire_extension)
+    expect(Legion::Extensions::MindGrowth::Runners::IntegrationTester).not_to receive(:test_extension_in_tick)
 
     result = orchestrator.run_growth_cycle(existing_extensions: low_risk_inventory, force: true)
     proposal_id = result[:trace][:steps].find { |step| step[:step] == :propose }[:proposals].first
     expect(result[:success]).to be true
     expect(proposer.get_proposal_object(proposal_id).status).to eq(:passing)
-    expect(activated).to be_empty
-
-    expect(orchestrator.post_build_pipeline(proposal_id: proposal_id)[:activated]).to be true
-    expect(proposer.get_proposal_object(proposal_id).status).to eq(:active)
-    expect(activated).to eq(['lex-broadcasting'])
+    expect(orchestrator.post_build_pipeline(proposal_id: proposal_id)).to include(success: false, activated: false, reason: :gaia_not_available)
+    expect(proposer.get_proposal_object(proposal_id).status).to eq(:passing)
   end
 
   describe '.growth_status' do

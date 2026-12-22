@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.5
+**Version**: 0.3.6
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -25,18 +25,27 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 
 ## Optional GAIA integration
 
-Use `legion-gaia` 0.12.0 or later when testing or wiring runners into GAIA's tick cycle.
-The integration calls `Legion::Gaia::PhaseWiring.resolve_runner_class` with `ext_sym:`
-and `runner_sym:`. Bundler uses a sibling GAIA checkout for local integration tests
-when available. The development bundle also resolves local Legion LLM and MCP checkouts together when their gemspecs exist. Standalone analysis and forecast calibration work without GAIA.
+Mind Growth runs independently of GAIA. A co-located GAIA host can register a
+phase probe at startup and withdraw it at shutdown. Standalone installs and hosts
+without the probe return `reason: :gaia_not_available` on verification or timing.
+Set `extensions.mind_growth.enabled` to `false` to disable the probe.
+
 `Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items` supplies Imagination with `:architectural_gap`
 items containing a weight and a content hash with `gap_name`, `model` and `coverage`.
 GAIA owns schedules, episode history and any action taken in response to those items.
 
-A post-build probe resolves the module produced by Codegen for the selected function.
-It invokes that function once, validates the reply and measures the elapsed time.
-A missing registry, failed rediscovery, malformed reply or explicit failure prevents
-activation. The timer and integration probes use seconds and milliseconds respectively.
+The host currently supports `lex-agentic-attention` and its `filter_signals` function
+in `:sensory_processing`. The host must already have observed that phase doing
+meaningful work on ordinary ambient input. Verification uses a fresh runner and a
+synthetic signal. It never runs a heartbeat, drains queued messages, or loads
+generated code. `Wirer.wire_extension` and related status, enable and disable
+operations refer to local verification records. They cannot change GAIA's schedule.
+
+`IntegrationTester.test_extension_in_tick` requires the exact registered extension,
+runner, function and phase. A nonempty `test_args:` returns
+`reason: :unsupported_test_args`. `IntegrationTester.benchmark_tick` reports
+`scope: :isolated_phase`. An explicit `with_extension:` must match the registered
+package. Replacing or withdrawing the host invalidates previous registrations.
 
 ## Personal practice goals
 
@@ -97,6 +106,7 @@ individual settings. The example shows the defaults.
 {
   "extensions": {
     "mind_growth": {
+      "enabled": true,
       "autonomous_build": false,
       "base_path": null,
       "growth_cycle_seconds": 3600,
@@ -367,9 +377,9 @@ per-request `base_path` overrides must stay within the configured directory.
 
 The timer, governance callbacks and parallel swarm builds share the same gate.
 The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
-`tick_budget_ms` is the reporting threshold for a probe or heartbeat benchmark.
-Both require positive integers. `benchmark_iterations` sets the default heartbeat
-sample count. An explicit `iterations:` takes precedence.
+`tick_budget_ms` is the reporting threshold for an isolated probe or benchmark.
+Both require positive integers. `benchmark_iterations` sets the default number
+of samples. An explicit positive integer `iterations:` takes precedence.
 
 Each build reads `build.max_fix_attempts` and `build.timeout_ms` once at the start.
 The failure budget covers all stages together. Set it to one to stop on the first
@@ -394,12 +404,23 @@ Neither can exceed one. All five dimensions must meet the applicable threshold.
 checks. A quorum callback can release a lower-scoring approved proposal but still
 applies the same safety checks. Build traces include each held proposal's reason.
 
-Successful unattended builds stop at `:passing`; they never wire themselves into GAIA.
-After reviewing the generated code and approving activation, explicitly invoke:
+Successful unattended builds stop at `:passing`. After reviewing the code for a
+registered phase, run the explicit verification step.
 
 ```ruby
 Legion::Extensions::MindGrowth::Runners::Orchestrator.post_build_pipeline(proposal_id: proposal_id)
 ```
+
+The proposal must name the registered package and module and declare just the
+verified function. An unsupported or unavailable target stays at `:passing`.
+A failed or malformed runner reply moves the proposal to `:degraded`. A successful
+measurement marks the proposal `:active` with `activated: true` and `scope: :process`.
+Only one activation per proposal can run at a time in this process. A second
+concurrent attempt reports `:activation_in_progress`.
+
+The proposal cache is best effort. Without it, a new process starts with an
+empty proposal store. A restored proposal records a previous verification.
+Each host still has to demonstrate the phase again after restart.
 
 Explicit `client.build_extension` calls remain manual operations with their existing
 path contract. The autonomous opt-in is not required for those calls.

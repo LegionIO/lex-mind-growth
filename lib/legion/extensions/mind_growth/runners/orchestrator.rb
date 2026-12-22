@@ -5,6 +5,7 @@ require 'timeout'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
@@ -102,72 +103,84 @@ module Legion
           end
 
           def post_build_pipeline(proposal_id:, **)
+            claimed = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.claim!(proposal_id: proposal_id)
+            return { success: false, skipped: true, activated: false, reason: :activation_in_progress } unless claimed
+
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, skipped: true, reason: 'proposal not found' } unless proposal
             return { success: false, skipped: true, reason: "not in :passing state (is #{proposal.status})" } unless proposal.status == :passing
 
-            result = { proposal_id: proposal_id }
-
-            log.info "[orchestrator] wiring proposal #{proposal_id}"
             target = activation_target(proposal: proposal)
-            wire_result = Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(extension_name: proposal.name, **target)
-            result[:wire] = wire_result
+            wire = if target[:success]
+                     Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(
+                       extension_name: proposal.name, phase: target[:phase], ext_module: target[:ext],
+                       runner_module: target[:runner], fn: target[:fn]
+                     )
+                   else
+                     target
+                   end
+            result = { proposal_id: proposal_id, wire: wire, success: false, activated: false, scope: :process }
+            return result.merge(reason: wire[:reason], integration_test: { success: false, skipped: true, reason: wire[:reason] }) unless wire[:success]
+            return result.merge(reason: :stale_registration) unless wire[:revision] == target[:revision]
 
-            if wire_result[:reason] == :gaia_not_available
-              log.info "[orchestrator] wiring skipped for #{proposal_id} (GAIA unavailable)"
-              return result.merge(success: false, activated: false, reason: :gaia_not_available,
-                                  integration_test: { success: false, skipped: true, reason: :gaia_not_available })
-            end
-            unless wire_result[:success]
-              log.warn "[orchestrator] wiring failed for #{proposal_id}: #{wire_result[:reason]}"
-              return result.merge(success: false, activated: false, reason: :wire_failed)
-            end
-
-            proposal.transition!(:wired)
-            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-
-            log.info "[orchestrator] testing proposal #{proposal_id}"
-            test_result = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(**target)
-            result[:integration_test] = test_result
-
-            if test_result[:reason] == :gaia_not_available
-              log.info "[orchestrator] integration test skipped for #{proposal_id} (GAIA unavailable)"
-              result[:success]   = false
-              result[:activated] = false
-              result[:reason]    = :gaia_not_available
-              return result
-            end
-
-            if test_result[:success] == true
-              proposal.transition!(:active)
-              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-              result[:activated] = true
-              result[:success]   = true
-              log.info "[orchestrator] proposal #{proposal_id} activated"
-            else
-              proposal.transition!(:degraded)
-              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-              result[:activated] = false
-              result[:success]   = false
-              log.info "[orchestrator] proposal #{proposal_id} degraded after integration test"
-            end
-
-            result
+            test = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(
+              phase: target[:phase], ext_module: target[:ext], runner_module: target[:runner], fn: target[:fn], revision: wire[:revision]
+            )
+            record_activation(proposal: proposal, target: target, result: result.merge(integration_test: test))
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :post_build_pipeline, proposal_id: proposal_id)
-            { success: false, error: e.message }
+            { success: false, activated: false, reason: :activation_failed, error: e.message }
+          ensure
+            Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.release!(proposal_id: proposal_id) if claimed
           end
 
           private
 
-          def activation_target(proposal:)
+          def record_activation(proposal:, target:, result:, **)
+            test = result[:integration_test]
+            current = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(result[:proposal_id])
+            return result.merge(reason: :stale_proposal) unless current.equal?(proposal) && proposal.status == :passing
+            return result.merge(reason: :stale_registration) unless activation_target(proposal: proposal) == target
+
+            unless test[:success]
+              # A registration can disappear during a reload. Leave the
+              # reviewed build eligible for a later explicit check.
+              return result.merge(reason: test[:reason]) unless %i[runner_failed invalid_response].include?(test[:reason])
+
+              proposal.transition!(:degraded)
+              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+              return result.merge(reason: test[:reason])
+            end
+
+            unless test[:revision] == target[:revision] &&
+                   Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.current?(revision: target[:revision])
+              return result.merge(reason: :stale_registration)
+            end
+
+            proposal.transition!(:wired)
+            proposal.transition!(:active)
+            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+            result.merge(activated: true, success: true)
+          end
+
+          def activation_target(proposal:, **)
             phase = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_phase(
               category: proposal.category, runner_methods: proposal.runner_methods
             )
-            # Codegen creates one module under Runners per method, e.g. check_state -> CheckState.
-            function = proposal.runner_methods.first&.fetch(:name, nil) || 'status'
-            { ext_module: proposal.module_name, runner_module: function.to_s.split('_').map(&:capitalize).join,
-              fn: function, phase: phase[:phase] }
+            target = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.registration(phase: phase[:phase])
+            return target unless target[:success]
+
+            declared = target[:extension_name].delete_prefix('lex-').split('-').map(&:capitalize).join
+            methods = proposal.runner_methods
+            return { success: false, reason: :phase_not_registered } unless methods.is_a?(Array) && methods.size == 1 && methods.first.is_a?(Hash)
+
+            function = methods.first[:name]
+            unless proposal.name == target[:extension_name] && [declared, target[:ext].to_s].include?(proposal.module_name.to_s) &&
+                   target[:fn].to_s == function.to_s
+              return { success: false, reason: :phase_not_registered }
+            end
+
+            target
           end
 
           def propose_from_priorities(priorities, max)

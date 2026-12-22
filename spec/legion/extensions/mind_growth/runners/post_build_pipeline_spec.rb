@@ -1,133 +1,148 @@
 # frozen_string_literal: true
 
+require 'support/phase_probe'
+
 RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
   let(:orchestrator) { Legion::Extensions::MindGrowth::Runners::Orchestrator }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
   before { proposer.instance_variable_set(:@proposal_store, nil) }
 
-  describe '.post_build_pipeline' do
-    it 'calls wire_extension after successful build' do
-      prop_result = proposer.propose_concept(name: 'lex-test-wire', category: :cognition,
-                                             description: 'test wiring', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      proposer.evaluate_proposal(
-        proposal_id: proposal_id,
-        scores:      { novelty: 0.95, fit: 0.95, cognitive_value: 0.95,
-                       implementability: 0.95, composability: 0.95 }
-      )
-      proposal = proposer.get_proposal_object(proposal_id)
-      proposal.transition!(:building)
-      proposal.transition!(:passing)
+  include_context 'a demonstrated sensory phase'
 
-      result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result).to have_key(:wire)
-      expect(result).to have_key(:integration_test)
+  let(:proposal) do
+    record = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
+      name: 'lex-agentic-attention', module_name: 'AgenticAttention', category: :perception,
+      description: 'Verify existing attention filter', runner_methods: [{ name: 'filter_signals' }]
+    )
+    record.transition!(:passing)
+    proposer.persist_proposal(record)
+    record
+  end
+
+  describe '.post_build_pipeline' do
+    it 'requires a passing proposal and skips missing or unreviewed candidates' do
+      expect(orchestrator.post_build_pipeline(proposal_id: 'missing')).to include(success: false, skipped: true, reason: 'proposal not found')
+      proposal.transition!(:building)
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, skipped: true, reason: /not in :passing/)
+      expect(executions).to be_empty
     end
 
-    it 'resolves the generated runner name in GAIA for wiring and one successful probe' do
-      registry = double('registry', rediscover: { rediscovered: true })
-      stub_const('Legion::Gaia', Module.new)
-      stub_const('Legion::Gaia::PhaseWiring', Module.new)
-      allow(Legion::Gaia).to receive(:registry).and_return(registry)
-      runner = Module.new { def self.check_state(**) = { success: true } }
-      expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).twice.with(ext_sym: :TestWire, runner_sym: :CheckState).and_return(runner)
-      expect(runner).to receive(:check_state).once.and_call_original
-      id = proposer.propose_concept(name: 'lex-test-wire', category: :cognition, enrich: false)[:proposal][:id]
-      proposal = proposer.get_proposal_object(id)
-      proposal.runner_methods << { name: 'check_state' }
-      proposal.transition!(:passing)
+    it 'probes once then records activation in this process without restarting anything' do
+      result = orchestrator.post_build_pipeline(proposal_id: proposal.id, unknown: :value)
+      expect(result).to include(success: true, proposal_id: proposal.id, activated: true, scope: :process)
+      expect(result[:wire]).to include(success: true, phase: :sensory_processing, fn: :filter_signals)
+      expect(result[:integration_test]).to include(success: true, phase: :sensory_processing, valid_response: true)
+      expect(proposal.status).to eq(:active)
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, skipped: true)
+      expect(executions).to eq([:sensory_processing])
+    end
 
-      expect(orchestrator.post_build_pipeline(proposal_id: id)).to include(success: true, activated: true)
+    it 'preserves local activation without claiming durability when the cache is unavailable' do
+      persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new
+      allow(persistence).to receive(:cache_connected?).and_return(false)
+      allow(Legion::Extensions::MindGrowth::Helpers::ProposalPersistence).to receive(:new).and_return(persistence)
+      expect(persistence).not_to receive(:cache_set)
+      result = orchestrator.post_build_pipeline(proposal_id: proposal.id)
+      expect(result).to include(success: true, activated: true, scope: :process)
+      expect(result).not_to include(:persisted, :durable)
+      expect(proposer.get_proposal_object(proposal.id).status).to eq(:active)
+      expect(Legion::Extensions::MindGrowth::Helpers::ProposalStore.new(rehydrate: true).get(proposal.id)).to be_nil
+    end
+
+    it 'admits only one concurrent activation of a passing proposal in this process' do
+      id = proposal.id
+      entered = Queue.new
+      release = Queue.new
+      allocator.probe = lambda do |phase:, run:|
+        if run
+          entered << true
+          raise 'activation timed out' unless release.pop(timeout: 5)
+        end
+        host_operation.call(phase: phase, run: run)
+      end
+      first = Thread.new { orchestrator.post_build_pipeline(proposal_id: id) }
+      begin
+        expect(entered.pop(timeout: 5)).to be(true)
+        2.times do
+          expect(orchestrator.post_build_pipeline(proposal_id: id)).to include(
+            success: false, skipped: true, activated: false, reason: :activation_in_progress
+          )
+        end
+      ensure
+        release << true
+        first.join
+      end
+      expect(first.value).to include(success: true, activated: true)
+      expect(executions).to eq([:sensory_processing])
       expect(proposal.status).to eq(:active)
     end
 
-    it 'does not activate or probe a runner when the GAIA registry has not started' do
-      stub_const('Legion::Gaia', Module.new { def self.registry = nil })
-      id = proposer.propose_concept(name: 'lex-test-wire', category: :cognition, enrich: false)[:proposal][:id]
-      proposal = proposer.get_proposal_object(id)
-      proposal.transition!(:passing)
-      expect(Legion::Extensions::MindGrowth::Runners::IntegrationTester).not_to receive(:test_extension_in_tick)
-      expect(orchestrator.post_build_pipeline(proposal_id: id)).to include(success: false, activated: false, reason: :gaia_not_available)
+    it 'leaves reviewed work pending while the host is unavailable or awaiting a real observation' do
+      allocator.probe = nil
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(
+        success: false, activated: false, reason: :gaia_not_available, integration_test: include(skipped: true)
+      )
+      allocator.probe = ->(**) {}
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, reason: :phase_not_registered)
+      expect(proposal.status).to eq(:passing)
+      expect(executions).to be_empty
+      allocator.probe = host_operation
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: true, activated: true)
+    end
+
+    it 'refuses an unsupported phase, another package, a different module or unverified methods' do
+      [{ category: :cognition }, { name: 'lex-custom' }, { module_name: 'Custom' },
+       { runner_methods: [] }, { runner_methods: ['filter_signals'] }, { runner_methods: [{ name: 'update' }] },
+       { runner_methods: [{ name: 'filter_signals' }, { name: 'update' }] }].each do |change|
+        candidate = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.from_h(proposal.to_h.merge(change))
+        proposer.persist_proposal(candidate)
+        expect(orchestrator.post_build_pipeline(proposal_id: candidate.id)).to include(
+          success: false, activated: false, reason: :phase_not_registered, integration_test: include(skipped: true)
+        )
+        expect(candidate.status).to eq(:passing)
+      end
+      expect(executions).to be_empty
+    end
+
+    it 'withholds activation when the host is replaced during the probe' do
+      allocator.probe = lambda do |phase:, run:|
+        value = host_operation.call(phase: phase, run: run)
+        allocator.probe = nil if run
+        value
+      end
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, activated: false, reason: :stale_registration)
       expect(proposal.status).to eq(:passing)
     end
 
-    it 'skips wire for non-passing proposals' do
-      prop_result = proposer.propose_concept(name: 'lex-test-skip', category: :cognition,
-                                             description: 'test skip', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result[:skipped]).to be true
-      expect(result[:reason]).to include('not in :passing')
+    it 'does not replace a proposal removed from the store during measurement' do
+      allocator.probe = lambda do |phase:, run:|
+        proposer.instance_variable_set(:@proposal_store, Legion::Extensions::MindGrowth::Helpers::ProposalStore.new(rehydrate: false)) if run
+        host_operation.call(phase: phase, run: run)
+      end
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, activated: false, reason: :stale_proposal)
+      expect(proposal.status).to eq(:passing)
+      expect(proposer.get_proposal_object(proposal.id)).to be_nil
     end
 
-    it 'returns skipped: true for unknown proposal_id' do
-      result = orchestrator.post_build_pipeline(proposal_id: 'nonexistent-id')
-      expect(result[:skipped]).to be true
-      expect(result[:reason]).to include('proposal not found')
+    it 'records a failed runner as degraded' do
+      measurement[:success] = false
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, activated: false, reason: :runner_failed)
+      expect(proposal.status).to eq(:degraded)
+      expect(executions.size).to eq(1)
     end
 
-    it 'includes proposal_id in the result' do
-      prop_result = proposer.propose_concept(name: 'lex-test-id', category: :cognition,
-                                             description: 'test id tracking', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      proposal = proposer.get_proposal_object(proposal_id)
-      proposal.transition!(:building)
-      proposal.transition!(:passing)
-
-      result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result[:proposal_id]).to eq(proposal_id)
-    end
-
-    it 'transitions to :active when integration test succeeds' do
-      prop_result = proposer.propose_concept(name: 'lex-test-active', category: :cognition,
-                                             description: 'test activation', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      proposal = proposer.get_proposal_object(proposal_id)
-      proposal.transition!(:building)
-      proposal.transition!(:passing)
-
-      allow(Legion::Extensions::MindGrowth::Runners::Wirer)
-        .to receive(:wire_extension)
-        .and_return({ success: true, extension: proposal.name, phase: :working_memory })
-      allow(Legion::Extensions::MindGrowth::Runners::IntegrationTester)
-        .to receive(:test_extension_in_tick)
-        .and_return({ success: true, phase: :working_memory_integration })
-
-      result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result[:activated]).to be true
-      expect(proposal.status).to eq(:active)
-    end
-
-    it 'transitions to :degraded when integration test fails' do
-      prop_result = proposer.propose_concept(name: 'lex-test-degraded', category: :cognition,
-                                             description: 'test degraded path', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      proposal = proposer.get_proposal_object(proposal_id)
-      proposal.transition!(:building)
-      proposal.transition!(:passing)
-
-      allow(Legion::Extensions::MindGrowth::Runners::Wirer)
-        .to receive(:wire_extension)
-        .and_return({ success: true, extension: proposal.name, phase: :working_memory })
-      allow(Legion::Extensions::MindGrowth::Runners::IntegrationTester)
-        .to receive(:test_extension_in_tick)
-        .and_return({ success: false, reason: :runner_not_found })
-
-      result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result[:activated]).to be false
+    it 'records a malformed result as degraded' do
+      measurement.clear
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, activated: false, reason: :invalid_response)
       expect(proposal.status).to eq(:degraded)
     end
 
-    it 'ignores unknown keyword arguments' do
-      prop_result = proposer.propose_concept(name: 'lex-test-kwargs', category: :cognition,
-                                             description: 'test kwargs', enrich: false)
-      proposal_id = prop_result[:proposal][:id]
-      proposal = proposer.get_proposal_object(proposal_id)
-      proposal.transition!(:building)
-      proposal.transition!(:passing)
-
-      expect { orchestrator.post_build_pipeline(proposal_id: proposal_id, unknown: :val) }.not_to raise_error
+    it 'propagates implementation errors and releases a failed activation claim' do
+      allocator.probe = ->(**) { raise NoMethodError, 'unknown operation' }
+      expect { orchestrator.post_build_pipeline(proposal_id: proposal.id) }.to raise_error(NoMethodError, /unknown operation/)
+      allocator.probe = host_operation
+      expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: true, activated: true)
     end
   end
 end

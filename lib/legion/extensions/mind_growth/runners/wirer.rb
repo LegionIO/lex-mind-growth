@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'timeout'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 
 module Legion
@@ -29,105 +30,91 @@ module Legion
             }
           end
 
+          WIRING_LOCK = Mutex.new
+          private_constant :WIRING_LOCK
+
+          # A proposal can recognize a phase the host already runs. It cannot
+          # add a route, install an extension, or trigger global rediscovery.
           def wire_extension(extension_name:, ext_module:, runner_module:, fn:, phase:, **) # rubocop:disable Naming/MethodParameterName
-            return { success: false, reason: :gaia_not_available } unless gaia_available?
-            return { success: false, reason: :invalid_phase } unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.valid_phase?(phase)
+            return { success: false, reason: :invalid_extension } unless extension_name.is_a?(String) && !extension_name.strip.empty?
 
-            # Verify the runner class exists and has the method
-            runner_class = resolve_runner(ext_module: ext_module, runner_module: runner_module)
-            return { success: false, reason: :runner_not_found } unless runner_class
+            target = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.target(
+              phase: phase, extension_name: extension_name, ext_module: ext_module, runner_module: runner_module, function: fn
+            )
+            return target unless target[:success]
 
-            unless runner_class.public_method_defined?(fn.to_sym, false) || runner_class.singleton_methods(false).include?(fn.to_sym)
-              return { success: false, reason: :method_not_found, method: fn }
+            WIRING_LOCK.synchronize do
+              unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.current?(revision: target[:revision])
+                return { success: false, reason: :stale_registration }
+              end
+
+              wiring_registry[extension_name] = { target: target.freeze, wired_at: Time.now, enabled: true }.freeze
             end
-
-            rediscover_result = trigger_rediscovery
-            return { success: false, reason: :rediscovery_failed, rediscovery: rediscover_result } unless rediscover_result[:rediscovered]
-
-            # Record the wiring only after the registry accepts rediscovery.
-            wiring_registry[extension_name] = {
-              ext_module:    ext_module,
-              runner_module: runner_module,
-              fn:            fn,
-              phase:         phase,
-              wired_at:      Time.now,
-              enabled:       true
-            }
-
-            {
-              success:     true,
-              extension:   extension_name,
-              phase:       phase,
-              fn:          fn,
-              rediscovery: rediscover_result
-            }
+            { success: true, extension: extension_name, phase: phase, fn: fn, revision: target[:revision], scope: :verification }
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :warn, operation: :wire_extension)
+            { success: false, reason: :registration_unavailable }
           end
 
+          # These operations change only this process's verification records.
           def unwire_extension(extension_name:, **)
-            entry = wiring_registry.delete(extension_name)
+            entry = WIRING_LOCK.synchronize { wiring_registry.delete(extension_name) }
             return { success: false, reason: :not_wired } unless entry
 
-            trigger_rediscovery
-
-            { success: true, extension: extension_name, unwired_phase: entry[:phase] }
+            { success: true, extension: extension_name, unwired_phase: entry[:target][:phase], scope: :verification }
           end
 
           def disable_extension(extension_name:, **)
-            entry = wiring_registry[extension_name]
-            return { success: false, reason: :not_wired } unless entry
+            WIRING_LOCK.synchronize do
+              entry = wiring_registry[extension_name]
+              return { success: false, reason: :not_wired } unless entry
 
-            entry[:enabled] = false
-            { success: true, extension: extension_name, status: :disabled }
+              wiring_registry[extension_name] = entry.merge(enabled: false).freeze
+            end
+            { success: true, extension: extension_name, status: :disabled, scope: :verification }
           end
 
           def enable_extension(extension_name:, **)
-            entry = wiring_registry[extension_name]
+            entry = WIRING_LOCK.synchronize { wiring_registry[extension_name] }
             return { success: false, reason: :not_wired } unless entry
+            return { success: false, reason: :stale_registration } unless registered?(entry: entry)
 
-            entry[:enabled] = true
-            trigger_rediscovery
-            { success: true, extension: extension_name, status: :enabled }
+            WIRING_LOCK.synchronize do
+              return { success: false, reason: :not_wired } unless entry.equal?(wiring_registry[extension_name])
+
+              wiring_registry[extension_name] = entry.merge(enabled: true).freeze
+            end
+            { success: true, extension: extension_name, status: :enabled, scope: :verification }
           end
 
           def wiring_status(**)
+            entries = WIRING_LOCK.synchronize { wiring_registry.dup }
+            live = entries.select { |_, entry| registered?(entry: entry) }
             {
-              success:       true,
-              wired_count:   wiring_registry.size,
-              enabled_count: wiring_registry.count { |_, v| v[:enabled] },
-              extensions:    wiring_registry.transform_values { |v| v.slice(:phase, :fn, :enabled, :wired_at) }
+              success: true, scope: :verification, wired_count: live.size, enabled_count: live.count { |_, entry| entry[:enabled] },
+              extensions: live.transform_values { |entry| entry[:target].slice(:phase, :fn).merge(entry.slice(:enabled, :wired_at)) }
             }
           end
 
           def rewire_all(**)
-            return { success: false, reason: :gaia_not_available } unless gaia_available?
+            return { success: false, reason: :gaia_not_available } unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.available?
 
-            result = trigger_rediscovery
-            { success: result[:rediscovered], rediscovery: result }
+            entries = WIRING_LOCK.synchronize { wiring_registry.dup }
+            missing = entries.reject { |_, entry| registered?(entry: entry) }.keys
+            { success: missing.empty?, scope: :verification, checked: entries.size, unavailable: missing }
           end
 
           private
 
-          def gaia_available?
-            defined?(Legion::Gaia.registry) && !Legion::Gaia.registry.nil?
-          end
-
-          def resolve_runner(ext_module:, runner_module:)
-            return nil unless defined?(Legion::Gaia::PhaseWiring)
-
-            Legion::Gaia::PhaseWiring.resolve_runner_class(ext_sym: ext_module.to_sym, runner_sym: runner_module.to_sym)
-          end
-
-          def trigger_rediscovery
-            return { rediscovered: false, reason: :gaia_not_available } unless gaia_available?
-
-            Legion::Gaia.registry.rediscover
-          rescue IOError, SystemCallError, RuntimeError => e
-            handle_exception(e, level: :warn, operation: :rediscover)
-            { rediscovered: false, error: e.message }
-          end
-
+          # Each native runner receiver owns its verification records.
+          # Call only while holding WIRING_LOCK, including initialization.
           def wiring_registry
             @wiring_registry ||= {}
+          end
+
+          def registered?(entry:, **)
+            target = entry[:target]
+            Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.registration(phase: target[:phase]) == target
           end
 
           def build_recommendation(active_alloc, dream_alloc)
