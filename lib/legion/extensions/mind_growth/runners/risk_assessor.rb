@@ -48,6 +48,7 @@ module Legion
             grouped = Helpers::Constants::RISK_TIERS.to_h { |tier| [tier, []] }
             results.each { |r| grouped[r[:risk_tier]] << r }
 
+            log.debug { "operation=risk_summary requested=#{ids.size} assessed=#{results.size} missing=#{ids.size - results.size}" }
             { success: true, total: results.size, by_tier: grouped }
           end
 

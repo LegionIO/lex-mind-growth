@@ -32,7 +32,10 @@ module Legion
 
           def vote_on_proposal(proposal_id:, vote:, agent_id: 'default', rationale: nil, **)
             vote_sym = vote.to_sym
-            return { success: false, error: :invalid_vote } unless VOTE_VALUES.include?(vote_sym)
+            unless VOTE_VALUES.include?(vote_sym)
+              log.warn "operation=vote_on_proposal proposal_id=#{proposal_id} reason=invalid_vote"
+              return { success: false, error: :invalid_vote }
+            end
 
             validate_governance!(governance: settings[:governance])
             snapshot = @votes_mutex.synchronize do
@@ -42,9 +45,12 @@ module Legion
               votes_store.transform_values(&:dup)
             end
 
-            Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.save_votes(snapshot)
+            saved = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.save_votes(snapshot)
 
             tally = tally_votes(proposal_id: proposal_id)
+            log.debug do
+              "operation=vote_on_proposal proposal_id=#{proposal_id} vote=#{vote_sym} verdict=#{tally[:verdict]} total=#{tally[:total]} cache_saved=#{saved}"
+            end
             if tally[:verdict] != :pending
               log.info "[governance] quorum reached for #{proposal_id}: #{tally[:verdict]}"
               if defined?(Legion::Events)
@@ -163,6 +169,7 @@ module Legion
               [s, by_status[s] || 0]
             end
 
+            log.debug { "operation=governance_stats votes=#{total_votes} proposals_with_votes=#{proposals_with_votes} statuses=#{governance_breakdown}" }
             {
               success:              true,
               total_votes:          total_votes,

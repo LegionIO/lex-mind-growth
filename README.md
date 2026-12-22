@@ -438,6 +438,11 @@ well as completed ones. A successful activation reports `scope=process`.
 Warnings identify missing build providers, invalid inputs, failed builds,
 stale registrations and phases exceeding the configured tick budget.
 
+Composition changes share a `rule_id` across add and remove operations. Impact
+scores identify whether a peer distribution was available. A cross-extension
+report marked `scope=static` runs no phase. Enabling or disabling a verification
+record changes only this process's view of that registration.
+
 ## Development
 
 ```bash

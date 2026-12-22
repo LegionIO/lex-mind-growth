@@ -21,12 +21,17 @@ module Legion
               pending << { proposal_id: proposal_id, proposer_agent_id: proposer_agent_id,
                            proposed_at: Time.now.utc.iso8601 }
 
-              Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
+              result = Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
                 charter_id: charter_id,
                 key:        'pending_proposals',
                 value:      pending,
                 author:     'mind-growth'
               )
+              if result.is_a?(Hash) && result[:success]
+                log.debug { "operation=propose_to_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} status=pending" }
+              else
+                log.warn "operation=propose_to_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} reason=workspace_write_unconfirmed"
+              end
             else
               log.debug { "operation=propose_to_swarm proposal_id=#{proposal_id} decision=use_governance reason=swarm_unavailable" }
               Runners::Governance.submit_proposal(proposal_id: proposal_id)
@@ -37,19 +42,29 @@ module Legion
 
           def vote_in_swarm(charter_id:, proposal_id:, voter_agent_id:, vote:, rationale: nil, **)
             vote_sym = vote.to_sym
-            return { success: false, reason: :invalid_vote } unless %i[approve reject].include?(vote_sym)
+            unless %i[approve reject].include?(vote_sym)
+              log.warn "operation=vote_in_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} reason=invalid_vote"
+              return { success: false, reason: :invalid_vote }
+            end
 
             if swarm_available?
               votes = fetch_votes(charter_id, proposal_id)
               votes << { voter_agent_id: voter_agent_id, vote: vote_sym, rationale: rationale,
                          cast_at: Time.now.utc.iso8601 }
 
-              Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
+              result = Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
                 charter_id: charter_id,
                 key:        "votes:#{proposal_id}",
                 value:      votes,
                 author:     'mind-growth'
               )
+              if result.is_a?(Hash) && result[:success]
+                log.debug { "operation=vote_in_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} vote=#{vote_sym} status=recorded" }
+              else
+                log.warn "operation=vote_in_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} reason=workspace_write_unconfirmed"
+              end
+            else
+              log.warn "operation=vote_in_swarm charter_id=#{charter_id} proposal_id=#{proposal_id} decision=skip_write reason=swarm_unavailable"
             end
 
             { success: true, vote: vote_sym }
@@ -89,6 +104,7 @@ module Legion
                            :rejected_by_default
                          end
 
+            log.info "operation=resolve_disagreement charter_id=#{charter_id} proposal_id=#{proposal_id} votes=#{tally[:total]} resolution=#{resolution}"
             { success: true, resolution: resolution }
           end
 
@@ -112,6 +128,7 @@ module Legion
               end
             end
 
+            log.debug { "operation=consensus_summary charter_id=#{charter_id} proposals=#{proposals.size} decided=#{decided.size} pending=#{pending.size}" }
             { success: true, proposals: proposals, decided: decided, pending: pending }
           end
 

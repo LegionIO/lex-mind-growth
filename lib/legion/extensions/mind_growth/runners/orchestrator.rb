@@ -88,6 +88,7 @@ module Legion
           def growth_status(**)
             stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
             profile = Legion::Extensions::MindGrowth::Runners::Analyzer.cognitive_profile
+            log.debug { "operation=growth_status proposals=#{stats.dig(:stats, :total)} coverage=#{profile[:overall_coverage]}" }
 
             { success:        true,
               proposals:      stats[:stats],

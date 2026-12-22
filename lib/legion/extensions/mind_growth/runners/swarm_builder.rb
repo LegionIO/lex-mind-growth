@@ -21,9 +21,15 @@ module Legion
           CHARTER_TYPES = ACTIVITY_ROLES.keys.freeze
 
           def create_build_swarm(charter_type:, objective:, proposal_ids: [], **)
-            return { success: false, reason: :invalid_charter_type } unless CHARTER_TYPES.include?(charter_type.to_sym)
+            unless CHARTER_TYPES.include?(charter_type.to_sym)
+              log.warn 'operation=create_build_swarm reason=invalid_charter_type'
+              return { success: false, reason: :invalid_charter_type }
+            end
 
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.warn "operation=create_build_swarm type=#{charter_type} reason=swarm_unavailable"
+              return { success: false, reason: :swarm_unavailable }
+            end
 
             charter_type_sym = charter_type.to_sym
             roles = ACTIVITY_ROLES[charter_type_sym]
@@ -53,20 +59,36 @@ module Legion
           end
 
           def join_build_swarm(charter_id:, agent_id:, role:, **)
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.warn "operation=join_build_swarm charter_id=#{charter_id} reason=swarm_unavailable"
+              return { success: false, reason: :swarm_unavailable }
+            end
 
-            Legion::Extensions::Swarm::Runners::Swarm.join_swarm(
+            result = Legion::Extensions::Swarm::Runners::Swarm.join_swarm(
               charter_id: charter_id,
               agent_id:   agent_id,
               role:       role
             )
+            if result.is_a?(Hash) && result[:success]
+              log.info "operation=join_build_swarm charter_id=#{charter_id} agent_id=#{agent_id} role=#{role} status=joined"
+            else
+              reason = result.is_a?(Hash) ? result[:reason] || result[:error] : :invalid_response
+              log.warn "operation=join_build_swarm charter_id=#{charter_id} agent_id=#{agent_id} role=#{role} reason=#{reason || :join_failed}"
+            end
+            result
           end
 
           def execute_swarm_build(charter_id:, **)
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.warn "operation=execute_swarm_build charter_id=#{charter_id} reason=swarm_unavailable"
+              return { success: false, reason: :swarm_unavailable }
+            end
 
             charter_type = resolve_charter_type(charter_id)
-            return { success: false, reason: :unknown_charter_type } unless charter_type
+            unless charter_type
+              log.warn "operation=execute_swarm_build charter_id=#{charter_id} reason=unknown_charter_type"
+              return { success: false, reason: :unknown_charter_type }
+            end
 
             results = case charter_type
                       when :concept_exploration then execute_concept_exploration(charter_id)
@@ -80,30 +102,48 @@ module Legion
           end
 
           def complete_build_swarm(charter_id:, outcome: :success, **)
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.warn "operation=complete_build_swarm charter_id=#{charter_id} reason=swarm_unavailable"
+              return { success: false, reason: :swarm_unavailable }
+            end
 
-            Legion::Extensions::Swarm::Runners::Swarm.complete_swarm(
+            result = Legion::Extensions::Swarm::Runners::Swarm.complete_swarm(
               charter_id: charter_id,
               outcome:    outcome
             )
+            if result.is_a?(Hash) && result[:success]
+              log.info "operation=complete_build_swarm charter_id=#{charter_id} outcome=#{outcome} status=completed"
+            else
+              reason = result.is_a?(Hash) ? result[:reason] || result[:error] : :invalid_response
+              log.warn "operation=complete_build_swarm charter_id=#{charter_id} outcome=#{outcome} reason=#{reason || :completion_failed}"
+            end
+            result
           end
 
           def swarm_build_status(charter_id:, **)
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.debug { "operation=swarm_build_status charter_id=#{charter_id} reason=swarm_unavailable" }
+              return { success: false, reason: :swarm_unavailable }
+            end
 
             status_result = Legion::Extensions::Swarm::Runners::Swarm.swarm_status(charter_id: charter_id)
             workspace_result = Legion::Extensions::Swarm::Runners::Workspace.workspace_list(charter_id: charter_id)
 
             workspace_keys = workspace_result[:success] ? workspace_result[:entries].keys : []
+            log.debug { "operation=swarm_build_status charter_id=#{charter_id} status=#{status_result[:status]} workspace_keys=#{workspace_keys.size}" }
 
             { success: true, status: status_result[:status], workspace_keys: workspace_keys }
           end
 
           def active_build_swarms(**)
-            return { success: false, reason: :swarm_unavailable } unless swarm_available?
+            unless swarm_available?
+              log.debug { 'operation=active_build_swarms reason=swarm_unavailable' }
+              return { success: false, reason: :swarm_unavailable }
+            end
 
             all_swarms = Legion::Extensions::Swarm::Runners::Swarm.active_swarms
             swarms = Array(all_swarms[:swarms]).select { |s| mind_growth_swarm?(s) }
+            log.debug { "operation=active_build_swarms count=#{swarms.size}" }
 
             { success: true, swarms: swarms, count: swarms.size }
           end

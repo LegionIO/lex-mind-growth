@@ -173,6 +173,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
   end
 
   describe '.test_cross_extension' do
+    it 'distinguishes the static result from a live execution' do
+      messages = []
+      allow(tester.log).to receive(:debug) { |&message| messages << message.call }
+      tester.test_cross_extension(extension_a: { name: 'lex-x' }, extension_b: 'lex-y')
+      expect(messages).to include(a_string_including('operation=test_cross_extension', 'extension_a=lex-x extension_b=lex-y',
+                                                     'scope=static runner_invoked=false'))
+    end
+
     it 'returns success: true with compatible result' do
       result = tester.test_cross_extension(
         extension_a: { name: 'lex-alpha' },

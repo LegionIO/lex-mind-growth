@@ -18,6 +18,7 @@ module Legion
             count = Array(extensions).size
             today = Time.now.utc.strftime('%Y-%m-%d')
             series = [{ date: today, count: count }]
+            log.debug { "operation=extension_timeline date=#{today} extensions=#{count} range_days=#{days}" }
 
             { success: true, series: series, range_days: days }
           end
@@ -31,6 +32,7 @@ module Legion
               dist[cat] = (dist[cat] || 0) + 1
             end
 
+            log.debug { "operation=category_distribution extensions=#{exts.size} categories=#{dist.size}" }
             { success: true, distribution: dist, total: exts.size }
           end
 
@@ -70,6 +72,7 @@ module Legion
                 fitness:          e[:fitness] }
             end
 
+            log.debug { "operation=top_extensions ranked=#{ranked.size} limit=#{limit} returned=#{top.size}" }
             { success: true, top: top, limit: limit }
           end
 
@@ -82,16 +85,19 @@ module Legion
                 fitness:          e[:fitness] }
             end
 
+            log.debug { "operation=bottom_extensions ranked=#{ranked.size} limit=#{limit} returned=#{bottom.size}" }
             { success: true, bottom: bottom, limit: limit }
           end
 
           def recent_proposals(limit: 10, **)
             result = Runners::Proposer.list_proposals(limit: limit)
+            log.debug { "operation=recent_proposals limit=#{limit} returned=#{result[:count]}" }
             { success: true, proposals: result[:proposals], count: result[:count] }
           end
 
           def full_dashboard(extensions:, **)
             exts = Array(extensions)
+            log.debug { "operation=full_dashboard extensions=#{exts.size}" }
 
             { success:               true,
               category_distribution: category_distribution(extensions: exts)[:distribution],

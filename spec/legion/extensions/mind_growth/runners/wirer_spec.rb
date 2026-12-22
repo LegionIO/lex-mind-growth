@@ -95,6 +95,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
   let(:extension) { registered[:extension_name] }
   let(:wiring) { probe_target.merge(extension_name: extension) }
 
+  it 'records verification changes outside the registry lock and leaves the live phase untouched' do
+    messages = []
+    allow(wirer.log).to receive(:info) do |message|
+      messages << [message, wirer.wiring_status[:enabled_count]]
+    end
+    expect(wirer.wire_extension(**wiring)).to include(success: true)
+    expect(wirer.disable_extension(extension_name: extension)).to include(status: :disabled)
+    expect(wirer.enable_extension(extension_name: extension)).to include(status: :enabled)
+    expect(messages).to match([[a_string_including('operation=disable_extension', 'scope=verification'), 0],
+                               [a_string_including('operation=enable_extension', 'scope=verification'), 1]])
+    expect(executions).to be_empty
+  end
+
   describe '.wire_extension' do
     it 'requires a host operation even if an older host has a registry' do
       allocator.probe = nil

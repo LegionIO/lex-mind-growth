@@ -91,18 +91,24 @@ module Legion
               limit = limits[:list_limit]
             end
             proposals = status ? proposal_store.by_status(status).first(limit) : proposal_store.recent(limit: limit)
+            log.debug { "operation=list_proposals status=#{status || :all} limit=#{limit} returned=#{proposals.size}" }
             { success: true, proposals: proposals.map(&:to_h), count: proposals.size }
           end
 
           def proposal_stats(**)
-            { success: true, stats: proposal_store.stats }
+            stats = proposal_store.stats
+            log.debug { "operation=proposal_stats total=#{stats[:total]} statuses=#{stats[:by_status]}" }
+            { success: true, stats: stats }
           end
 
           def get_proposal_object(id)
-            proposal_store.get(id)
+            proposal = proposal_store.get(id)
+            log.debug { "operation=get_proposal_object proposal_id=#{id} found=#{!proposal.nil?}" }
+            proposal
           end
 
           def persist_proposal(proposal)
+            log.debug { "operation=persist_proposal proposal_id=#{proposal.id} status=#{proposal.status}" }
             proposal_store.update(proposal)
           end
 

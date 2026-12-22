@@ -66,6 +66,10 @@ module Legion
               enrich:      false
             )
 
+            log.debug do
+              "operation=merge_extensions sources=#{name_a},#{name_b} target=#{merged} proposed=#{proposal[:success]} " \
+                "reason=#{proposal[:error] || :proposal_created}"
+            end
             { success: true, merged_proposal: proposal, sources: [name_a, name_b] }
           end
 
@@ -98,6 +102,10 @@ module Legion
                                median: median }
                            end
 
+            log.debug do
+              "operation=evolution_summary extensions=#{ranked.size} improve=#{improvement_candidates.size} " \
+                "prune=#{prune_candidates.size} speciate=#{speciation_candidates.size} mean_fitness=#{distribution[:mean]}"
+            end
             { success:                true,
               improvement_candidates: improvement_candidates,
               prune_candidates:       prune_candidates,

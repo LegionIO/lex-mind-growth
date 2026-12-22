@@ -27,17 +27,25 @@ module Legion
 
           def add_composition(source_extension:, output_key:, target_extension:, target_method:,
                               transform: nil, **)
-            Legion::Extensions::MindGrowth::Helpers::CompositionMap.add_rule(
+            result = Legion::Extensions::MindGrowth::Helpers::CompositionMap.add_rule(
               source_extension: source_extension,
               output_key:       output_key,
               target_extension: target_extension,
               target_method:    target_method,
               transform:        transform
             )
+            log.info "operation=add_composition rule_id=#{result[:rule_id]} source=#{source_extension} key=#{output_key} " \
+                     "target=#{target_extension} method=#{target_method}"
+            result
           end
 
           def remove_composition(rule_id:, **)
             result = Legion::Extensions::MindGrowth::Helpers::CompositionMap.remove_rule(rule_id: rule_id)
+            if result[:success]
+              log.info "operation=remove_composition rule_id=#{rule_id} status=removed"
+            else
+              log.debug { "operation=remove_composition rule_id=#{rule_id} decision=skip reason=not_found" }
+            end
             { success: result[:success] }
           end
 
@@ -62,7 +70,9 @@ module Legion
           end
 
           def composition_stats(**)
-            { success: true, **Legion::Extensions::MindGrowth::Helpers::CompositionMap.stats }
+            stats = Legion::Extensions::MindGrowth::Helpers::CompositionMap.stats
+            log.debug { "operation=composition_stats rules=#{stats[:total_rules]} sources=#{stats[:by_source].size} targets=#{stats[:by_target].size}" }
+            { success: true, **stats }
           end
 
           def suggest_compositions(extensions:, **)
@@ -73,6 +83,7 @@ module Legion
 
           def list_compositions(**)
             rules = Legion::Extensions::MindGrowth::Helpers::CompositionMap.all_rules
+            log.debug { "operation=list_compositions count=#{rules.size}" }
             { success: true, rules: rules, count: rules.size }
           end
 

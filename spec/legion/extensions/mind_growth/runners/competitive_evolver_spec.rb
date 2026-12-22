@@ -133,6 +133,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
   describe '.compare_results' do
     let(:competition_id) { create_and_return_id }
 
+    it 'reports an empty comparison followed by the fitness and latency of a real trial' do
+      messages = []
+      allow(evolver.log).to receive(:debug) { |&message| messages << message.call }
+      evolver.compare_results(competition_id: competition_id)
+      evolver.run_trial(competition_id: competition_id, extension: build_extension(name: 'candidate', avg_latency_ms: 20))
+      evolver.compare_results(competition_id: competition_id)
+      expect(messages).to include(a_string_including('operation=compare_results', "competition_id=#{competition_id}", 'reason=no_trials'),
+                                  a_string_including('operation=compare_results', 'trials=1 leader=candidate fitness=', 'avg_latency_ms=20'))
+    end
+
     it 'returns empty comparison when no trials exist' do
       result = evolver.compare_results(competition_id: competition_id)
       expect(result[:success]).to be true

@@ -154,6 +154,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
   describe '.join_build_swarm' do
     context 'when lex-swarm is unavailable' do
       it 'returns success: false' do
+        expect(swarm_builder.log).to receive(:warn).with(a_string_including('operation=join_build_swarm', 'charter_id=c1', 'reason=swarm_unavailable'))
         result = swarm_builder.join_build_swarm(
           charter_id: 'c1', agent_id: 'agent-1', role: :finder
         )

@@ -64,10 +64,16 @@ module Legion
 
           def compare_results(competition_id:, **)
             competition = get_competition(competition_id)
-            return { success: false, reason: :not_found } unless competition
+            unless competition
+              log.debug { "operation=compare_results competition_id=#{competition_id} decision=skip reason=not_found" }
+              return { success: false, reason: :not_found }
+            end
 
             trials = competition[:trials]
-            return { success: true, comparison: [], leader: nil } if trials.empty?
+            if trials.empty?
+              log.debug { "operation=compare_results competition_id=#{competition_id} decision=abstain reason=no_trials" }
+              return { success: true, comparison: [], leader: nil }
+            end
 
             ranked = trials.values.sort_by { |t| [-t[:fitness], t[:avg_latency_ms]] }
             leader = ranked.first
@@ -82,6 +88,10 @@ module Legion
               }
             end
 
+            log.debug do
+              "operation=compare_results competition_id=#{competition_id} trials=#{trials.size} leader=#{leader[:extension_name]} " \
+                "fitness=#{leader[:fitness]} avg_latency_ms=#{leader[:avg_latency_ms]}"
+            end
             { success: true, comparison: comparison, leader: leader[:extension_name] }
           end
 
@@ -109,6 +119,7 @@ module Legion
 
           def competition_status(competition_id:, **)
             competition = get_competition(competition_id)
+            log.debug { "operation=competition_status competition_id=#{competition_id} status=#{competition&.dig(:status) || :not_found}" }
             return { success: false, reason: :not_found } unless competition
 
             { success: true, id: competition[:id], gap: competition[:gap],
@@ -118,6 +129,7 @@ module Legion
 
           def active_competitions(**)
             comps = all_competitions.select { |c| ACTIVE_STATUSES.include?(c[:status]) }
+            log.debug { "operation=active_competitions count=#{comps.size}" }
             { success: true, competitions: comps.map { |c| { id: c[:id], gap: c[:gap], status: c[:status] } },
               count: comps.size }
           end
@@ -128,6 +140,7 @@ module Legion
               { id: c[:id], gap: c[:gap], status: c[:status], winner: c[:winner],
                 competitors: c[:proposal_ids].size, trial_count: c[:trials].size }
             end
+            log.debug { "operation=competition_history limit=#{limit} count=#{entries.size}" }
             { success: true, competitions: entries, count: entries.size }
           end
 

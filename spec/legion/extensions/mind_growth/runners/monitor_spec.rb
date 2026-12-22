@@ -150,6 +150,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
   # ─── impact_score ─────────────────────────────────────────────────────────
 
   describe '.impact_score' do
+    it 'distinguishes default scores from observed percentiles at the client entry point' do
+      client = Legion::Extensions::MindGrowth::Client.new
+      messages = []
+      allow(monitor.log).to receive(:debug) { |&message| messages << message.call }
+      client.impact_score(extension: healthy_ext)
+      client.impact_score(extension: healthy_ext, extensions: [healthy_ext])
+      expect(messages).to include(a_string_including('operation=impact_score', 'source=unranked_default'),
+                                  a_string_including('operation=impact_score', 'percentile=100.0', 'source=peer_distribution'))
+    end
+
     it 'returns success: true' do
       result = monitor.impact_score(extension: healthy_ext)
       expect(result[:success]).to be true

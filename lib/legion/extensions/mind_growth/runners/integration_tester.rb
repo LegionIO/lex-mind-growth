@@ -54,6 +54,7 @@ module Legion
           def test_cross_extension(extension_a:, extension_b:, **)
             name_a = extract_extension_name(extension_a)
             name_b = extract_extension_name(extension_b)
+            log.debug { "operation=test_cross_extension extension_a=#{name_a} extension_b=#{name_b} scope=static runner_invoked=false" }
 
             {
               success:     true,

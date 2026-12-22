@@ -47,6 +47,7 @@ module Legion
 
           def build_status(proposal_id:, **)
             proposal = find_proposal(proposal_id)
+            log.debug { "operation=build_status proposal_id=#{proposal_id} status=#{proposal&.status || :not_found}" }
             return { success: false, error: :not_found } unless proposal
 
             { success: true, name: proposal.name, status: proposal.status }

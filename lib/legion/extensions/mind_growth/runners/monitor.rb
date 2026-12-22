@@ -42,6 +42,7 @@ module Legion
                 avg_latency_ms:   ext[:avg_latency_ms] || 0 }
             end
 
+            log.debug { "operation=usage_stats extensions=#{stats.size}" }
             { success: true, stats: stats, count: stats.size }
           end
 
@@ -60,6 +61,10 @@ module Legion
                            evolution[:unranked_percentile]
                          end
 
+            log.debug do
+              "operation=impact_score extension=#{name} impact=#{impact} percentile=#{percentile} " \
+                "source=#{all_impacts ? :peer_distribution : :unranked_default}"
+            end
             { success: true, extension_name: name, impact: impact, rank_percentile: percentile }
           end
 
@@ -72,6 +77,9 @@ module Legion
               count < evolution[:min_invocations] || fitness < evolution[:prune_threshold]
             end
 
+            log.debug do
+              "operation=decay_check selected=#{decayed.size} min_invocations=#{evolution[:min_invocations]} prune_threshold=#{evolution[:prune_threshold]}"
+            end
             { success: true, decayed: decayed, count: decayed.size }
           end
 

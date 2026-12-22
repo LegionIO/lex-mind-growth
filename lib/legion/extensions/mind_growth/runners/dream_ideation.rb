@@ -93,7 +93,10 @@ module Legion
 
           def enrich_from_dream_context(proposal_id:, dream_context: {}, **)
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
-            return { success: false, error: :not_found } unless proposal
+            unless proposal
+              log.debug { "operation=enrich_from_dream_context proposal_id=#{proposal_id} decision=skip reason=not_found" }
+              return { success: false, error: :not_found }
+            end
 
             if dream_context && !dream_context.empty?
               existing  = proposal.rationale.to_s
@@ -104,6 +107,7 @@ module Legion
               log.debug { "operation=enrich_from_dream_context proposal_id=#{proposal_id} fields=#{dream_context.size}" }
               { success: true, proposal_id: proposal_id, enriched: true }
             else
+              log.debug { "operation=enrich_from_dream_context proposal_id=#{proposal_id} decision=skip reason=no_context" }
               { success: true, proposal_id: proposal_id, enriched: false }
             end
           end

@@ -20,6 +20,10 @@ module Legion
             )
 
             dream_allocation = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_dream_phase(category: category)
+            log.debug do
+              "operation=analyze_fit extension=#{extension_name} category=#{category} phase=#{allocation[:phase]} " \
+                "confidence=#{allocation[:confidence]} dream_phase=#{dream_allocation&.dig(:phase)}"
+            end
 
             {
               success:        true,
@@ -63,39 +67,57 @@ module Legion
           # These operations change only this process's verification records.
           def unwire_extension(extension_name:, **)
             entry = WIRING_LOCK.synchronize { wiring_registry.delete(extension_name) }
-            return { success: false, reason: :not_wired } unless entry
+            unless entry
+              log.debug { "operation=unwire_extension extension=#{extension_name} decision=skip reason=not_wired" }
+              return { success: false, reason: :not_wired }
+            end
 
-            log.debug { "operation=unwire_extension extension=#{extension_name} phase=#{entry[:target][:phase]} scope=verification" }
+            log.info "operation=unwire_extension extension=#{extension_name} phase=#{entry[:target][:phase]} scope=verification"
 
             { success: true, extension: extension_name, unwired_phase: entry[:target][:phase], scope: :verification }
           end
 
           def disable_extension(extension_name:, **)
-            WIRING_LOCK.synchronize do
+            disabled = WIRING_LOCK.synchronize do
               entry = wiring_registry[extension_name]
-              return { success: false, reason: :not_wired } unless entry
-
-              wiring_registry[extension_name] = entry.merge(enabled: false).freeze
+              wiring_registry[extension_name] = entry.merge(enabled: false).freeze if entry
             end
+            unless disabled
+              log.debug { "operation=disable_extension extension=#{extension_name} decision=skip reason=not_wired" }
+              return { success: false, reason: :not_wired }
+            end
+
+            log.info "operation=disable_extension extension=#{extension_name} phase=#{disabled[:target][:phase]} scope=verification status=disabled"
             { success: true, extension: extension_name, status: :disabled, scope: :verification }
           end
 
           def enable_extension(extension_name:, **)
             entry = WIRING_LOCK.synchronize { wiring_registry[extension_name] }
-            return { success: false, reason: :not_wired } unless entry
-            return { success: false, reason: :stale_registration } unless registered?(entry: entry)
-
-            WIRING_LOCK.synchronize do
-              return { success: false, reason: :not_wired } unless entry.equal?(wiring_registry[extension_name])
-
-              wiring_registry[extension_name] = entry.merge(enabled: true).freeze
+            unless entry
+              log.debug { "operation=enable_extension extension=#{extension_name} decision=skip reason=not_wired" }
+              return { success: false, reason: :not_wired }
             end
+            unless registered?(entry: entry)
+              log.warn "operation=enable_extension extension=#{extension_name} decision=reject reason=stale_registration"
+              return { success: false, reason: :stale_registration }
+            end
+
+            enabled = WIRING_LOCK.synchronize do
+              wiring_registry[extension_name] = entry.merge(enabled: true).freeze if entry.equal?(wiring_registry[extension_name])
+            end
+            unless enabled
+              log.debug { "operation=enable_extension extension=#{extension_name} decision=skip reason=registration_changed" }
+              return { success: false, reason: :not_wired }
+            end
+
+            log.info "operation=enable_extension extension=#{extension_name} phase=#{enabled[:target][:phase]} scope=verification status=enabled"
             { success: true, extension: extension_name, status: :enabled, scope: :verification }
           end
 
           def wiring_status(**)
             entries = WIRING_LOCK.synchronize { wiring_registry.dup }
             live = entries.select { |_, entry| registered?(entry: entry) }
+            log.debug { "operation=wiring_status scope=verification registered=#{entries.size} live=#{live.size} stale=#{entries.size - live.size}" }
             {
               success: true, scope: :verification, wired_count: live.size, enabled_count: live.count { |_, entry| entry[:enabled] },
               extensions: live.transform_values { |entry| entry[:target].slice(:phase, :fn).merge(entry.slice(:enabled, :wired_at)) }
@@ -103,10 +125,18 @@ module Legion
           end
 
           def rewire_all(**)
-            return { success: false, reason: :gaia_not_available } unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.available?
+            unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.available?
+              log.debug { 'operation=rewire_all scope=verification decision=skip reason=gaia_not_available' }
+              return { success: false, reason: :gaia_not_available }
+            end
 
             entries = WIRING_LOCK.synchronize { wiring_registry.dup }
             missing = entries.reject { |_, entry| registered?(entry: entry) }.keys
+            if missing.empty?
+              log.debug { "operation=rewire_all scope=verification checked=#{entries.size} unavailable=0" }
+            else
+              log.warn "operation=rewire_all scope=verification checked=#{entries.size} reason=stale_registration extensions=#{missing.join(',')}"
+            end
             { success: missing.empty?, scope: :verification, checked: entries.size, unavailable: missing }
           end
 
