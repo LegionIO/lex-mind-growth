@@ -95,7 +95,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
   let(:extension) { registered[:extension_name] }
   let(:wiring) { probe_target.merge(extension_name: extension) }
 
-  it 'records verification changes outside the registry lock and leaves the live phase untouched' do
+  it 'logs published verification changes and leaves the live phase untouched' do
     messages = []
     allow(wirer.log).to receive(:info) do |message|
       messages << [message, wirer.wiring_status[:enabled_count]]
@@ -176,6 +176,84 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
   end
 
   describe 'local verification records' do
+    it 'lets a replacement host register while the previous callback is blocked' do
+      entered = Queue.new
+      resume = Queue.new
+      allocator.probe = lambda do |**|
+        entered << true
+        raise 'callback timed out' unless resume.pop(timeout: 5)
+
+        registered
+      end
+      stale = Thread.new { wirer.wire_extension(**wiring) }
+      begin
+        expect(entered.pop(timeout: 5)).to be(true)
+        allocator.probe = host_operation
+        expect(wirer.wire_extension(**wiring)).to include(success: true)
+      ensure
+        resume << true
+        stale.join
+      end
+      expect(stale.value).to include(success: false, reason: :stale_registration)
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 1)
+    end
+
+    it 'does not enable a record replaced during a host availability check' do
+      entered = Queue.new
+      resume = Queue.new
+      blocked = false
+      allocator.probe = lambda do |**|
+        if blocked
+          entered << true
+          raise 'availability check timed out' unless resume.pop(timeout: 5)
+        end
+        registered
+      end
+      wirer.wire_extension(**wiring)
+      wirer.disable_extension(extension_name: extension)
+      blocked = true
+      delayed = Thread.new { wirer.enable_extension(extension_name: extension) }
+      begin
+        expect(entered.pop(timeout: 5)).to be(true)
+        blocked = false
+        expect(wirer.unwire_extension(extension_name: extension)).to include(success: true)
+        expect(wirer.wire_extension(**wiring)).to include(success: true)
+        expect(wirer.disable_extension(extension_name: extension)).to include(success: true)
+      ensure
+        resume << true
+        delayed.join
+      end
+      expect(delayed.value).to include(success: false, reason: :not_wired)
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 0)
+    end
+
+    it 'retains concurrent first registrations for one constructorless receiver' do
+      receiver = Object.new.extend(described_class)
+      ready = Queue.new
+      resume = Queue.new
+      waiting = true
+      targets = [wiring, wiring.merge(phase: :prediction_engine, extension_name: 'lex-agentic-inference')]
+      allocator.probe = lambda do |phase:, **|
+        if waiting
+          ready << true
+          raise 'first registration timed out' unless resume.pop(timeout: 5)
+        end
+        target = targets.find { |row| row[:phase] == phase }
+        registered.merge(phase: phase, extension_name: target[:extension_name])
+      end
+      workers = targets.map { |target| Thread.new { receiver.wire_extension(**target) } }
+      begin
+        workers.each { expect(ready.pop(timeout: 5)).to be(true) }
+      ensure
+        waiting = false
+        workers.each { resume << true }
+        workers.each(&:join)
+      end
+      expect(workers.map(&:value)).to all(include(success: true))
+      expect(receiver.wiring_status[:extensions].keys).to match_array(targets.map { |target| target[:extension_name] })
+      expect(wirer.wiring_status[:extensions]).to be_empty
+    end
+
     it 'also isolates records on a runner receiver created without a constructor' do
       receiver = Object.new.extend(described_class)
       expect(receiver.wire_extension(**wiring)).to include(success: true)

@@ -6,6 +6,7 @@
 - Surface evidence IDs and a recovery question for each open check. Keep the review local with remote invocation and MCP exposure disabled.
 
 ### Fixed
+- Publish a host probe and its revision together. Claim each activation atomically and keep each receiver's verification records independent during concurrent reads, rebindings and removals.
 - Stop before registration when a build dependency or implementation target is missing. Require a measured RSpec run with at least one passing example and a clean RuboCop result. Preserve the manual path for existing scaffolds.
 - Recognize capabilities implemented inside active Global Workspace and Predictive Coding runners. Skip unmeasured categories, unavailable inventories and unverified operations when suggesting work. Support named rows and gem names in retrospective coverage.
 - Use Swarm's charter ID, lookup, membership and completion results. Check actual proposals for static conflicts, report unverified fields, and refuse to rerun closed charters. Report a failed or unconfirmed operation honestly.

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent'
 require 'legion/logging'
 require 'timeout'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
@@ -34,8 +35,8 @@ module Legion
             }
           end
 
-          WIRING_LOCK = Mutex.new
-          private_constant :WIRING_LOCK
+          INITIAL_REGISTRIES = Concurrent::Map.new
+          private_constant :INITIAL_REGISTRIES
 
           # A proposal can recognize a phase the host already runs. It cannot
           # add a route, install an extension, or trigger global rediscovery.
@@ -50,13 +51,16 @@ module Legion
               return target
             end
 
-            WIRING_LOCK.synchronize do
-              unless Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.current?(revision: target[:revision])
-                return { success: false, reason: :stale_registration }
-              end
-
-              wiring_registry[extension_name] = { target: target.freeze, wired_at: Time.now, enabled: true }.freeze
+            registry = wiring_registry
+            entry = { target: target.freeze, wired_at: Time.now, enabled: true }.freeze
+            installed = registry.compute(extension_name) do |current|
+              current && current[:target][:revision] > target[:revision] ? current : entry
             end
+            unless installed.equal?(entry) && Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.current?(revision: target[:revision])
+              registry.delete_pair(extension_name, entry)
+              return { success: false, reason: :stale_registration }
+            end
+
             log.debug { "operation=wire_extension extension=#{extension_name} phase=#{phase} scope=verification revision=#{target[:revision]}" }
             { success: true, extension: extension_name, phase: phase, fn: fn, revision: target[:revision], scope: :verification }
           rescue IOError, SystemCallError, Timeout::Error => e
@@ -66,7 +70,7 @@ module Legion
 
           # These operations change only this process's verification records.
           def unwire_extension(extension_name:, **)
-            entry = WIRING_LOCK.synchronize { wiring_registry.delete(extension_name) }
+            entry = wiring_registry.delete(extension_name)
             unless entry
               log.debug { "operation=unwire_extension extension=#{extension_name} decision=skip reason=not_wired" }
               return { success: false, reason: :not_wired }
@@ -78,10 +82,7 @@ module Legion
           end
 
           def disable_extension(extension_name:, **)
-            disabled = WIRING_LOCK.synchronize do
-              entry = wiring_registry[extension_name]
-              wiring_registry[extension_name] = entry.merge(enabled: false).freeze if entry
-            end
+            disabled = wiring_registry.compute_if_present(extension_name) { |entry| entry.merge(enabled: false).freeze }
             unless disabled
               log.debug { "operation=disable_extension extension=#{extension_name} decision=skip reason=not_wired" }
               return { success: false, reason: :not_wired }
@@ -92,7 +93,8 @@ module Legion
           end
 
           def enable_extension(extension_name:, **)
-            entry = WIRING_LOCK.synchronize { wiring_registry[extension_name] }
+            registry = wiring_registry
+            entry = registry[extension_name]
             unless entry
               log.debug { "operation=enable_extension extension=#{extension_name} decision=skip reason=not_wired" }
               return { success: false, reason: :not_wired }
@@ -102,10 +104,8 @@ module Legion
               return { success: false, reason: :stale_registration }
             end
 
-            enabled = WIRING_LOCK.synchronize do
-              wiring_registry[extension_name] = entry.merge(enabled: true).freeze if entry.equal?(wiring_registry[extension_name])
-            end
-            unless enabled
+            enabled = entry.merge(enabled: true).freeze
+            unless registry.replace_pair(extension_name, entry, enabled)
               log.debug { "operation=enable_extension extension=#{extension_name} decision=skip reason=registration_changed" }
               return { success: false, reason: :not_wired }
             end
@@ -115,7 +115,7 @@ module Legion
           end
 
           def wiring_status(**)
-            entries = WIRING_LOCK.synchronize { wiring_registry.dup }
+            entries = wiring_registry.each_pair.to_h
             live = entries.select { |_, entry| registered?(entry: entry) }
             log.debug { "operation=wiring_status scope=verification registered=#{entries.size} live=#{live.size} stale=#{entries.size - live.size}" }
             {
@@ -130,7 +130,7 @@ module Legion
               return { success: false, reason: :gaia_not_available }
             end
 
-            entries = WIRING_LOCK.synchronize { wiring_registry.dup }
+            entries = wiring_registry.each_pair.to_h
             missing = entries.reject { |_, entry| registered?(entry: entry) }.keys
             if missing.empty?
               log.debug { "operation=rewire_all scope=verification checked=#{entries.size} unavailable=0" }
@@ -142,10 +142,14 @@ module Legion
 
           private
 
-          # Each native runner receiver owns its verification records.
-          # Call only while holding WIRING_LOCK, including initialization.
+          # Constructors are optional. Concurrent first calls share one map
+          # until it is published on this receiver, then drop the temporary key.
           def wiring_registry
-            @wiring_registry ||= {}
+            return @wiring_registry if @wiring_registry
+
+            @wiring_registry = INITIAL_REGISTRIES.compute_if_absent(object_id) { @wiring_registry || Concurrent::Map.new }
+            INITIAL_REGISTRIES.delete_pair(object_id, @wiring_registry)
+            @wiring_registry
           end
 
           def registered?(entry:, **)

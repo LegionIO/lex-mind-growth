@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/settings/helper'
 require 'legion/logging'
@@ -12,22 +13,18 @@ module Legion
           extend Legion::Settings::Helper
           extend Legion::Logging::Helper
 
-          @probe_lock = Mutex.new
-          @revision = 0
+          ACTIVATIONS = Concurrent::Map.new
+          PHASE_PROBE = Concurrent::AtomicReference.new([nil, 0].freeze)
+          private_constant :ACTIVATIONS, :PHASE_PROBE
 
           # The proposal store returns a mutable process-local object. Admit
           # only one explicit activation for that ID at a time.
           def self.claim!(proposal_id:, **)
-            @probe_lock.synchronize do
-              @activations ||= {}
-              return false if @activations.key?(proposal_id)
-
-              @activations[proposal_id] = true
-            end
+            ACTIVATIONS.put_if_absent(proposal_id, true).nil?
           end
 
           def self.release!(proposal_id:, **)
-            @probe_lock.synchronize { @activations&.delete(proposal_id) }
+            ACTIVATIONS.delete(proposal_id)
           end
 
           # Only a co-located host supplies this operation. It owns the
@@ -35,10 +32,7 @@ module Legion
           def self.probe=(operation)
             raise ArgumentError, 'phase probe must be a Proc or nil' unless operation.nil? || operation.is_a?(Proc)
 
-            revision = @probe_lock.synchronize do
-              @probe = operation
-              @revision += 1
-            end
+            _, revision = PHASE_PROBE.update { |state| [operation, state.last + 1].freeze }
             log.info "operation=phase_probe status=#{operation ? :registered : :detached} revision=#{revision}"
             revision
           end
@@ -47,7 +41,7 @@ module Legion
             return { success: false, reason: :invalid_phase } unless valid_phase?(phase)
             return { success: false, reason: :disabled } unless settings[:enabled] == true
 
-            operation, revision = @probe_lock.synchronize { [@probe, @revision] }
+            operation, revision = PHASE_PROBE.get
             return { success: false, reason: :stale_registration } if expected_revision && expected_revision != revision
 
             unless operation
@@ -74,11 +68,14 @@ module Legion
           end
 
           def self.current?(revision:, **)
-            settings[:enabled] == true && @probe_lock.synchronize { !@probe.nil? && @revision == revision }
+            return false unless settings[:enabled] == true
+
+            operation, current = PHASE_PROBE.get
+            !operation.nil? && current == revision
           end
 
           def self.available?(**)
-            settings[:enabled] == true && @probe_lock.synchronize { !@probe.nil? }
+            settings[:enabled] == true && !PHASE_PROBE.get.first.nil?
           end
 
           def self.target(phase:, ext_module:, runner_module:, function:, extension_name: nil, **)
