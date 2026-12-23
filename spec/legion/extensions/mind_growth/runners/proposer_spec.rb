@@ -140,13 +140,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
 
       it 'honors a disabled default for model enrichment and an explicit per-call opt-in' do
+        allow(proposer.log).to receive(:unknown)
         Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: { enrich: false } } }) do
           expect(proposer.propose_concept(name: 'lex-plain')[:proposal][:helpers]).to be_empty
           expect(Legion::LLM).not_to have_received(:chat)
+          expect(proposer.log).not_to have_received(:unknown)
           proposer.instance_variable_set(:@proposal_store, nil)
           expect(proposer.propose_concept(name: 'lex-enriched', enrich: true)[:proposal][:helpers]).not_to be_empty
           expect(Legion::LLM).to have_received(:chat).once
+          expect(proposer.log).to have_received(:unknown).once
         end
+      end
+
+      it 'marks each real proposal request immediately before dispatch with the operation and exact byte count' do
+        markers = []
+        sent = []
+        allow(proposer.log).to receive(:unknown) { |line| markers << line }
+        allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+          operation = { 'capability' => :enrich_proposal, 'validate' => :check_redundancy_with_llm, 'score' => :score_with_llm }.fetch(caller[:phase])
+          expect(markers.size).to eq(sent.size + 1)
+          expect(markers.last).to start_with("action=gaia_llm_call source=lex-mind-growth operation=#{operation} api=chat input_bytes=#{message.bytesize} ")
+          expect(markers.last).not_to include('café')
+          sent << operation
+          { content: '{}' }
+        end
+        first = proposer.propose_concept(name: 'lex-first', description: 'café', enrich: true)
+        proposer.propose_concept(name: 'lex-second', enrich: false)
+        proposer.evaluate_proposal(proposal_id: first[:proposal][:id])
+        expect(sent).to eq(%i[enrich_proposal check_redundancy_with_llm score_with_llm])
+        expect(markers.size).to eq(sent.size)
+        expect(markers.last).to include(first[:proposal][:id])
+      end
+
+      it 'emits no call marker when the service is stopped' do
+        allow(Legion::LLM).to receive(:started?).and_return(false)
+        expect(proposer.log).not_to receive(:unknown)
+        proposer.propose_concept(name: 'lex-offline', enrich: true)
+        expect(Legion::LLM).not_to have_received(:chat)
       end
 
       it 'populates helpers from LLM response' do

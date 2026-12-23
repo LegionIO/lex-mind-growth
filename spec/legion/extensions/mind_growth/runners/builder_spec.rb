@@ -268,6 +268,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       after { FileUtils.rm_rf(ext_dir) }
 
       it 'calls LLM for each target file' do
+        expect(builder.log).to receive(:unknown).twice.with(a_string_including('operation=implement_with_model api=chat input_bytes=', proposal_id))
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::LLM).to have_received(:chat).twice
       end
@@ -332,6 +333,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       it 'handles LLM errors gracefully' do
         failure = Timeout::Error.new('LLM timeout')
         allow(Legion::LLM).to receive(:chat).and_raise(failure)
+        expect(builder.log).to receive(:unknown).exactly(6).times.with(a_string_including('operation=implement_with_model', proposal_id))
         expect(builder).to receive(:handle_exception).with(equal(failure), level: :warn, operation: :implement_with_model,
                                                            proposal_id: proposal_id).exactly(6).times
         result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)

@@ -11,6 +11,7 @@
 - Prevent concurrent activation of the same proposal in one process. Report activation scope as `:process` because the existing proposal cache remains best effort.
 
 ### Changed
+- Emit one native `log.unknown` marker before each Mind Growth model request, including retries. Identify the operation, API, message size in bytes and existing proposal or extension context.
 - Trace composition rule changes, comparisons, scoring inputs, verification state, swarm actions and reports at their runner entry points. Distinguish static cross-extension checks from executing a phase.
 - Trace GAIA practice recommendations, forecast decisions and dream agenda gaps with their inputs, outcomes and elapsed time. Record actor scheduling, proposal risk, build stages, governance, isolated probes and process activation through Legion Logging.
 - Remove GAIA and its peer checkout list from the development bundle. The host owns the optional probe and its controlled input.

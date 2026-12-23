@@ -453,6 +453,11 @@ path contract. The autonomous opt-in is not required for those calls.
 
 ## Diagnostics
 
+Each direct model attempt emits one `unknown` log immediately before dispatch.
+Search for `action=gaia_llm_call source=lex-mind-growth` to see the operation,
+API, message size in bytes, phase and proposal or extension reference. Skipped
+calls emit no marker. A retry has its own marker.
+
 Debug logs show how many observations went into each practice decision, which
 method was selected, why a forecast was withheld and how many correct predictions
 it needs to recover. The dream agenda reports the categories with architectural

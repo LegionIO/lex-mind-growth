@@ -36,8 +36,9 @@ module Legion
             client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
             caller = caller.merge(client: client, user_agent: client, requested_by: { type: :service, identity: 'mind_growth', credential: :internal })
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            log.debug { "operation=#{operation} stage=model_request phase=#{caller[:phase]} input_bytes=#{prompt.bytesize} context=#{context}" }
             # The session helper cannot forward debate or tool_choice. Submit this request once.
+            log.unknown "action=gaia_llm_call source=lex-mind-growth operation=#{operation} api=chat input_bytes=#{prompt.bytesize} " \
+                        "phase=#{caller[:phase]} context=#{context}"
             response = Legion::LLM.chat( # rubocop:disable Legion/HelperMigration/DirectLlm
               message: prompt, system: system, caller: caller, intent: intent, debate: false, tools: [], tool_choice: { mode: :none }
             )

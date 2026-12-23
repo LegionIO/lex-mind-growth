@@ -170,11 +170,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       it 'attributes the service request and reads a native response without another model call' do
         client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
         response = double('native response', message: { content: '["review the budget"]' })
+        expect(evolver.log).to receive(:unknown).once.with(a_string_including('operation=llm_suggestions api=chat input_bytes=', 'lex-low')).ordered
         expect(Legion::LLM).to receive(:chat).once.with(
           message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [], tool_choice: { mode: :none },
           caller: hash_including(class: described_class.name, client: client, user_agent: client,
                                  requested_by: hash_including(type: :service, credential: :internal))
-        ).and_return(response)
+        ).ordered.and_return(response)
         expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to eq(['review the budget'])
       end
 
