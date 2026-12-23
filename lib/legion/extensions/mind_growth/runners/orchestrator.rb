@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'pathname'
 require 'timeout'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
@@ -300,33 +300,9 @@ module Legion
           end
 
           def autonomous_build_path(base_path)
-            growth = settings
-            return { success: false, error: :autonomous_build_disabled } unless growth[:autonomous_build] == true
+            return { success: false, error: :autonomous_build_disabled } unless settings[:autonomous_build] == true
 
-            configured = growth[:base_path]
-            return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
-
-            return { success: false, error: :invalid_base_path } unless base_path.nil? || base_path.is_a?(String) || base_path.is_a?(Pathname)
-
-            configured_path = Pathname.new(configured).realpath
-            target = base_path ? Pathname.new(base_path).realpath : configured_path
-            working_tree = daemon_working_tree
-            unless configured_path.directory? && target.directory? && target.ascend.include?(configured_path)
-              return { success: false, error: :invalid_base_path }
-            end
-            if configured_path.ascend.include?(working_tree) || target.ascend.include?(working_tree)
-              return { success: false, error: :base_path_in_working_tree }
-            end
-
-            { success: true, path: target.to_s }
-          rescue SystemCallError, ArgumentError => e
-            handle_exception(e, level: :warn, operation: :autonomous_build_path)
-            { success: false, error: :invalid_base_path }
-          end
-
-          def daemon_working_tree
-            directory = Pathname.pwd.realpath
-            directory.ascend.find { |parent| parent.join('.git').exist? } || directory
+            Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve(base_path: base_path)
           end
 
           def evaluate_proposals(proposals)

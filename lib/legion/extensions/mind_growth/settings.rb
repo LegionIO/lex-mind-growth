@@ -28,6 +28,7 @@ module Legion
           forecast_calibration: { miss_limit: 2, recovery_hits: 2, max_grades: 256 },
           practice:             { history_limit: 256, window_seconds: 2_592_000, attempt_limit: 12, citation_limit: 4, min_failures: 2 },
           technical_review:     { history_limit: 256, window_seconds: 604_800, min_failures: 2, max_checks: 5, citation_limit: 4 },
+          workflow_review:      { enabled: true, tenant_id: nil },
           approach_revision:    { min_unhelpful: 2, max_options: 16, max_scores: 512, max_receipts: 128 },
           proposal_persistence: { ttl_seconds: 604_800, rehydrate_proposals: true },
           proposals:            {

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.7
+**Version**: 0.3.8
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -22,7 +22,7 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 7. **Evolve** — evolutionary pressure: select weak extensions for improvement, merge, replace. Competitive tournament evolution (v0.2.1).
 8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
-10. **CLI** — `legion mind-growth` with 10 subcommands (v0.2.1 via LegionIO)
+10. **CLI** — Inspect local proposals and status with `legionio ai mind-growth` in a host that loads this extension.
 
 ## Optional GAIA integration
 
@@ -91,6 +91,41 @@ counts and omits the original inputs and outputs.
 Use `dream_agenda_items(technical_only: true)` to recheck the same open questions
 before acting, without inspecting the capability catalog. Match the runner,
 function and evidence IDs. A stale proposal cannot establish recovery.
+
+## Workflow reviews
+
+An operator can inspect the existing route with `legionio workflow gaia-review --status`.
+The route needs Tasker 0.4.2 or later, Synapse 0.4.43 or later and a tracked
+Executive `Goals#advance` receipt. An enrolled route starts one technical review
+when an Executive goal reaches `ready`.
+Mind Growth does not create relationships, start a timer for this read or
+require a new schedule.
+
+With Synapse 0.4.43 or later, the local client can inspect the latest confirmed
+workflow review.
+
+```ruby
+client = Legion::Extensions::MindGrowth::Client.new
+review = client.review_workflow
+review[:checks].each do |finding|
+  p finding.slice(:relationship_id, :task_ids, :review_task_id, :proposal_id, :challenge_id)
+end
+review[:recoveries].each do |finding|
+  p finding.slice(:relationship_id, :recovery_id, :challenge_outcome)
+end
+```
+
+Each full dream can use the verified report to ask a concrete question about
+the failing operation. A standalone task succeeding does not close a broken
+route. Its first independent successful delivery supplies the recovery evidence.
+If Synapse has graded its prediction, the next review can distinguish a
+prediction that came true from one that was disproved. New report IDs alone
+do not create new evidence. `technical_only: true` stays local and performs
+no shared workflow reads on the synchronous conversation path.
+
+The report describes delivery behavior. It cannot set a personal preference,
+grant permission for a build, or change the route. When the source is
+unavailable, disabled or empty, the result contains `measured: false`.
 
 ## Personal practice goals
 
@@ -214,6 +249,10 @@ individual settings. The example shows the defaults.
         "max_checks": 5,
         "citation_limit": 4
       },
+      "workflow_review": {
+        "enabled": true,
+        "tenant_id": null
+      },
       "approach_revision": {
         "min_unhelpful": 2,
         "max_options": 16,
@@ -303,6 +342,14 @@ All `technical_review` limits are positive integers. The failure threshold
 cannot exceed `history_limit`. The available history is also bounded by Learning.
 The review ranks checks by unresolved count and recency before applying
 `max_checks`. `citation_limit` limits the evidence IDs returned for each check.
+
+The workflow reader applies the same window, threshold and limits to Synapse's
+own bounded evidence. It reads exactly the host's `data.tenant_id`. A host
+without a tenant sees only rows with no tenant. The optional
+`workflow_review.tenant_id` constraint must match the host when configured.
+A mismatch stops the read and returns `tenant_mismatch`. Set
+`workflow_review.enabled` to `false` to omit this read while keeping local
+task history available.
 
 `proposal_persistence.ttl_seconds` controls the lifetime of new proposal, index
 and vote cache writes. Each proposal and its index use the same value, even
@@ -521,8 +568,8 @@ The proposal cache is best effort. Without it, a new process starts with an
 empty proposal store. A restored proposal records a previous verification.
 Each host still has to demonstrate the phase again after restart.
 
-Explicit `client.build_extension` calls remain manual operations with their existing
-path contract. The autonomous opt-in is not required for those calls.
+Explicit `client.build_extension` calls remain manual operations. The autonomous
+opt-in is not required for those calls.
 
 An existing scaffold with eligible runner or helper files can supply the
 implementation targets. A fresh build needs Codegen to create them.
@@ -533,8 +580,34 @@ gemspec before Self can register the proposal.
 When a required component is missing, `success` is false. Inspect
 `pipeline[:errors]` for the failed stage and reason, such as
 `:exec_unavailable`. A missing dependency consumes one attempt. Transient
-failures still use the configured retry budget. The proposal remains
-`:build_failed` until a later build succeeds.
+failures still use the configured retry budget. A failed preflight leaves the
+proposal untouched. A failure after the build starts sets `:build_failed`.
+
+### Verify an existing approved project
+
+On a trusted local verification host, set `extensions.mind_growth.base_path`
+to the workspace containing the approved project outside the daemon working
+tree. Exec 0.1.11 requires `extensions.exec.remote_invocable` and
+`extensions.exec.mcp_tools` both set to `false`. These are execution controls.
+Review the project's contents, configuration and installed dependencies
+before authorizing the check.
+
+```ruby
+result = client.validate_proposal(proposal_id: proposal_id, verify_project: true)
+p result[:project]
+```
+
+The local client derives the project directory from the approved name. It
+accepts no caller-selected project path or supplied test evidence. It checks
+the existing frozen bundle without installing dependencies or generating
+source. Only a measured suite with passing examples, zero failures, zero
+errors outside examples and a clean lint report qualifies. Missing or partial
+reports do not count. The check never advances the proposal to `:passing`
+or registers it. The public validation runner still checks metadata only.
+
+On Exec 0.1.11, an approved build uses the same verifier after implementation.
+Older Exec versions retain their original install and test stages. They cannot
+provide the separate local verification operation.
 
 ## Optional Swarm review
 

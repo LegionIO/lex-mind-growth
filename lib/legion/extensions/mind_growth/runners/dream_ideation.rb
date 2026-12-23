@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'legion/json/helper'
 require 'legion/extensions/mind_growth/runners/proposer'
 require 'legion/extensions/mind_growth/runners/monitor'
 require 'legion/extensions/mind_growth/runners/orchestrator'
@@ -9,6 +11,7 @@ module Legion
     module MindGrowth
       module Runners
         module DreamIdeation
+          include Legion::JSON::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
@@ -75,7 +78,7 @@ module Legion
 
             # An explicit inventory is a self-contained assessment. Do not mix
             # a simulation or another installation's inventory with local work.
-            review = existing_extensions.nil? ? technical_agenda(dream: dream) : { items: [], recoveries: [] }
+            review = existing_extensions.nil? ? observed_agenda(dream: dream) : { items: [], recoveries: [] }
             items = review.fetch(:items)
             checks = items.size
             items.concat(inventory_items(analysis: analysis, targets: growth[:proposals][:target_distribution], dream: dream))
@@ -145,6 +148,72 @@ module Legion
             items = review.fetch(:checks).map { |check| technical_item(check: check, dream: dream) }
             items.select! { |item| item[:weight].positive? }
             review.slice(:success, :measured, :reason, :recoveries).merge(items: items, count: items.size)
+          end
+
+          # Only the full dream reads workflow reports. A synchronous GAIA
+          # decision keeps using the local technical receipts above.
+          def observed_agenda(dream:)
+            local = technical_agenda(dream: dream)
+            workflow = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow
+            return local unless workflow[:measured]
+
+            # Prefer the confirmed route over a duplicate generic observation.
+            affected = workflow[:checks].map { |row| operation_key(row: row) }
+            recovered = workflow[:recoveries].map { |row| operation_key(row: row) }
+            items = local[:items].reject { |item| affected.include?(operation_key(row: item.dig(:content, :evidence))) }
+            # A standalone invocation can complete while a route to the same
+            # operation is still broken. Only a correlated delivery settles it.
+            reviewed = affected + recovered
+            closed = local[:recoveries].reject { |row| reviewed.include?(operation_key(row: row)) }
+            items.concat(workflow[:checks].map { |row| workflow_item(row: row, dream: dream) })
+            closed.concat(workflow[:recoveries].map { |row| workflow_recovery(row: row, another_open: affected.include?(operation_key(row: row))) })
+            { items: items, recoveries: closed }
+          end
+
+          def operation_key(row:)
+            [row[:runner_class].delete_prefix('::'), row[:function]]
+          end
+
+          def workflow_item(row:, dream:)
+            target = "#{row[:runner_class]}##{row[:function]}"
+            question = if row[:challenge_outcome] == 'correct'
+                         "The next delivery failed as predicted. Which precondition should be checked before retrying #{target}?"
+                       elsif row[:challenge_id]
+                         "Does the next independent delivery to #{target} confirm the proposal's prediction of another failure?"
+                       elsif row[:proposal_id]
+                         "What evidence from the next delivery to #{target} would test the workflow proposal?"
+                       else
+                         "What changed on the route to #{target}, and which successful delivery would confirm recovery?"
+                       end
+            count = row[:failures]
+            # An open episode has no verified recovery. Repeated reads of the
+            # same failures must keep their identity across review jobs.
+            content = {
+              gap_name:    target,
+              model:       :workflow_execution,
+              coverage:    0.0,
+              description: "The route to #{target} has #{count} failed #{count == 1 ? 'delivery' : 'deliveries'} without a confirmed recovery.",
+              question:    question,
+              evidence:    row.except(:review_task_id, :latest_at)
+            }
+            { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0, dream: dream) }
+          end
+
+          def workflow_recovery(row:, another_open:)
+            target = "#{row[:runner_class]}##{row[:function]}"
+            receipt = [:workflow_execution, row[:relationship_id], row[:synapse_id], target, row[:recovery_id]]
+            count = row[:failures]
+            description = "A later delivery to #{target} completed on the same route after #{count} failed #{count == 1 ? 'attempt' : 'attempts'}."
+            case row[:challenge_outcome]
+            when 'incorrect' then description << ' The next independent delivery disproved the prediction of another failure.'
+            when 'correct' then description << ' The predicted failure occurred before the route recovered.'
+            end
+            description << ' A separate route to this operation still needs a recovery check.' if another_open
+            row.except(:review_task_id, :latest_at).merge(
+              recovery_id:      Digest::SHA256.hexdigest(json_dump(receipt)),
+              recovery_task_id: row[:recovery_id],
+              description:      description
+            )
           end
 
           def technical_item(check:, dream:)

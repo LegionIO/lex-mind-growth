@@ -1,0 +1,163 @@
+# frozen_string_literal: true
+
+require 'pathname'
+require 'legion/logging'
+require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/runners/proposer'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # A project check belongs to one approved proposal. Resolve the
+        # operator's workspace before a build, then again at verification.
+        class BuildWorkspace
+          include Legion::Logging::Helper
+          include Legion::Settings::Helper
+
+          def self.verifier_available?(**)
+            # Exec is optional. Its 0.1.11 verifier runs only on a local host.
+            defined?(Legion::Extensions::Exec::Runners::Bundler) &&
+              Legion::Extensions::Exec::Runners::Bundler.respond_to?(:verify_project)
+          end
+
+          def resolve(base_path: nil, **)
+            configured = settings[:base_path]
+            return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
+            return { success: false, error: :invalid_base_path } unless base_path.nil? || base_path.is_a?(String) || base_path.is_a?(Pathname)
+
+            root = Pathname.new(configured).realpath
+            target = base_path ? Pathname.new(base_path).realpath : root
+            return { success: false, error: :invalid_base_path } unless root.directory? && target.directory? && target.ascend.include?(root)
+
+            directory = Pathname.pwd.realpath
+            working_tree = directory.ascend.find { |parent| parent.join('.git').exist? } || directory
+            return { success: false, error: :base_path_in_working_tree } if root.ascend.include?(working_tree) || target.ascend.include?(working_tree)
+
+            { success: true, path: target.to_s }
+          rescue SystemCallError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :resolve_build_workspace)
+            { success: false, error: :invalid_base_path }
+          end
+
+          def prepare(proposal:, base_path: nil, **)
+            @proposal = nil
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+            return { success: false, error: :not_approved } unless proposal&.status == :approved
+            return { success: false, error: :exec_unavailable } unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
+            return { success: false, error: :disabled } if Legion::Extensions::Exec.settings[:enabled] == false
+            return { success: false, error: :local_only } if Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
+
+            name = proposal.name.to_s.delete_prefix('lex-')
+            return { success: false, error: :invalid_project } unless name.match?(/\A[a-z0-9][a-z0-9_-]*\z/)
+
+            root = resolve(base_path: base_path)
+            return root unless root[:success]
+
+            @path = File.join(root[:path], "lex-#{name}")
+            return { success: false, error: :invalid_project } if File.symlink?(@path)
+
+            @name = proposal.name.dup
+            @proposal = proposal
+            root
+          end
+
+          def verify(status: :approved, **)
+            return refused(reason: :not_approved) unless current?(status: status)
+            return refused(reason: :invalid_project) unless File.directory?(@path)
+
+            result = Legion::Extensions::Exec::Runners::Bundler.verify_project(path: @path)
+            return refused(reason: :stale_verification) unless current?(status: status)
+            return refused(reason: :unverified_checks) unless result.is_a?(Hash)
+
+            report = checks(rspec: result[:rspec], rubocop: result[:rubocop], verified: true)
+            if result[:success] != true || !report[:success] || result[:error] || result[:timeout] || result[:truncated]
+              report = report.merge(refused(reason: result[:error] || :unverified_checks))
+            end
+            log.info "operation=verify_project proposal_id=#{@proposal.id} success=#{report[:success]} reason=#{report[:reason]}"
+            report.merge(stage: :test, proposal_id: @proposal.id, path: @path)
+          end
+
+          # Older Exec clients report parsed counts but no outside-example
+          # errors. The local verifier provides the richer, mandatory evidence.
+          def checks(rspec:, rubocop:, verified:, **)
+            suite_ok = suite_passed?(result: rspec, verified: verified)
+            lint_ok = lint_passed?(result: rubocop, verified: verified)
+            errors = []
+            errors << "rspec: #{summary(result: rspec)}" unless suite_ok
+            errors << "rubocop: #{summary(result: rubocop)}" unless lint_ok
+            report = { success: errors.empty?, error: errors.empty? ? nil : errors.join('; ') }
+            report[:rspec] = details(result: rspec, verified: verified) if rspec.is_a?(Hash)
+            report[:rubocop] = details(result: rubocop, verified: verified) if rubocop.is_a?(Hash)
+            if (!suite_ok && rspec.is_a?(Hash) && rspec[:success]) || (!lint_ok && rubocop.is_a?(Hash) && rubocop[:success])
+              report[:reason] = :unverified_checks
+              report[:retryable] = false
+            end
+            report
+          end
+
+          private
+
+          def refused(reason:)
+            { success: false, error: reason, reason: reason, retryable: false }
+          end
+
+          def details(result:, verified:)
+            return result[:parsed] if result[:parsed].is_a?(Hash)
+
+            verified ? result.slice(:error, :exit_code) : { raw: result[:stdout] }
+          end
+
+          def current?(status:)
+            return false unless %i[approved building].include?(status)
+            return false unless @proposal && @proposal.status == status && @proposal.name == @name && settings[:enabled] == true
+            if Legion::Extensions::Exec.settings[:enabled] == false || Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
+              return false
+            end
+            return false unless @proposal.equal?(Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(@proposal.id))
+
+            directory = File.dirname(@path)
+            !File.symlink?(@path) && resolve(base_path: directory)[:path] == directory
+          end
+
+          def summary(result:)
+            return 'check not run' unless result.is_a?(Hash)
+
+            result[:parsed] || result[:error] || result[:stderr] || 'missing summary'
+          end
+
+          def completed?(result:, verified:)
+            return false unless result.is_a?(Hash) && result[:success] == true && result[:parsed].is_a?(Hash)
+            return false if result[:timeout] || result[:truncated] || result[:error]
+
+            (!verified && !result.key?(:exit_code)) || (result[:exit_code].is_a?(Integer) && result[:exit_code].zero?)
+          end
+
+          def suite_passed?(result:, verified:)
+            return false unless completed?(result: result, verified: verified)
+
+            counts = result[:parsed]
+            if verified || counts.key?(:errors_outside_of_examples)
+              errors = counts[:errors_outside_of_examples]
+              return false unless errors.is_a?(Integer) && errors.zero?
+            end
+            examples, failures, pending, passed = counts.values_at(:examples, :failures, :pending, :passed)
+            return false unless examples.is_a?(Integer) && examples.positive? && failures.is_a?(Integer) && failures.zero?
+            return false unless pending.is_a?(Integer) && pending.between?(0, examples - 1)
+
+            passed == true || (passed.is_a?(Integer) && passed == examples - pending)
+          end
+
+          def lint_passed?(result:, verified:)
+            return false unless completed?(result: result, verified: verified)
+
+            lint = result[:parsed]
+            return false if verified && !(lint[:files].is_a?(Integer) && lint[:files].positive?)
+
+            lint[:clean] == true && lint[:offenses].is_a?(Integer) && lint[:offenses].zero?
+          end
+        end
+      end
+    end
+  end
+end

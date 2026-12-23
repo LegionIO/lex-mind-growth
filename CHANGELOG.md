@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.8] - 2026-12-23
+### Added
+- Review completed Tasker deliveries through the optional Synapse 0.4.43 client. Include bounded, tenant-specific workflow failures, challenges, grades and recoveries in the full dream agenda.
+- Let a local client verify an approved project with Exec 0.1.11 and its existing frozen bundle. Require the operator's configured workspace and a local-only verifier. Return the measured result without registering or activating the project.
+
+### Fixed
+- Suppress a duplicate local question and withhold a standalone success when a relationship to the same operation is still failing. Keep repeated deliveries and reviews out of the evidence count.
+- Reject missing suite evidence, errors outside examples, timeouts, truncated results, incomplete lint runs and stale approvals. Preserve older Exec callers and leave automatic builds off by default.
+
 ## [0.3.7] - 2026-12-23
 ### Added
 - Review bounded local technical receipts from optional Learning 0.1.17. Two distinct failed invocations of the same runner and function produce a dream check by default. A successful task closes it. Personal practice, governance and build permissions stay separate.

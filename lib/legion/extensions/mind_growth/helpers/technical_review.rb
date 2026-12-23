@@ -57,12 +57,7 @@ module Legion
             return false unless row.is_a?(Hash) && row[:at].is_a?(Integer) && [true, false].include?(row[:success])
             return false unless row[:id].is_a?(String) && row[:id].ascii_only? && row[:id].match?(/\A[0-9a-f]{64}\z/)
 
-            runner, function = row.values_at(:runner_class, :function)
-            return false unless runner.is_a?(String) && runner.ascii_only? && runner.match?(/\A(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/)
-            return false unless function.is_a?(String) && function.ascii_only? && function.match?(/\A[A-Za-z_]\w*[?!]?\z/)
-
-            # An abstention or failure while reading receipts cannot become a new reason to run this review.
-            !(runner.delete_prefix('::') == Legion::Extensions::MindGrowth::Runners::Monitor.name && function == 'review_outcomes')
+            reviewable_operation?(runner: row[:runner_class], function: row[:function])
           end
 
           def latest_episode(attempts:)

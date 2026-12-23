@@ -1,0 +1,67 @@
+# frozen_string_literal: true
+
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
+
+RSpec.describe 'Mind Growth with companion extensions' do
+  it 'uses the installed verification, review and workflow contracts without enabling external work' do
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.14', 'lex-eval' => '0.3.15', 'lex-synapse' => '0.4.43' }
+    missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
+    if missing.any?
+      expect(File.directory?('.ci-dependencies')).to be(false), "Missing staged companions: #{missing.keys.join(', ')}"
+      expect(Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow).to include(measured: false, checks: [], recoveries: [])
+      expect(Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?).to be_falsey
+      next
+    end
+
+    # Keep discovery, settings, local-only policies and approval state in a fresh worker.
+    probe = <<~'RUBY'
+      require 'legion/logging'
+      require 'legion/settings'
+      require 'legion/extensions/exec'
+      require 'legion/extensions/mind_growth'
+      require 'legion/extensions/eval'
+      require 'legion/extensions/codegen'
+      require 'legion/extensions/synapse/client'
+
+      approval = Legion::Extensions::MindGrowth::Client.new
+      check = Legion::Extensions::MindGrowth::Runners::Monitor
+      raise 'workflow is remotely exposed' unless check.definition_for(:review_workflow).slice(:remote_invocable, :mcp_exposed) == { remote_invocable: false, mcp_exposed: false }
+      raise 'unexpected workflow result without Data' unless approval.review_workflow[:reason] == :unavailable
+      raise 'model must be inactive' if Legion::LLM.started?
+      raise 'unexpected build opt-in' unless check.settings[:autonomous_build] == false
+
+      validate = Legion::Extensions::Codegen::Runners::Validate
+      raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]
+      raise 'invalid source metadata' unless validate.validate_gemspec(path: Dir.pwd)[:valid]
+      candidate = Legion::Extensions::Codegen::Runners::FromGap.implement_stub(file_path: 'missing.rb', context: {})
+      raise 'code generation started' unless candidate[:reason] == :llm_unavailable
+
+      policy = { codegen: { self_generate: { validation: { llm_review: true, run_specs: false } } } }
+      Legion::Settings.with_overlay(**policy) do
+        code = File.read('lib/legion/extensions/mind_growth/version.rb')
+        review = Legion::Extensions::Eval::Runners::CodeReview.review_generated(code: code, spec_code: nil, context: { source: :mind_growth })
+        raise 'missing reviewer approved code' if review[:passed] || review[:verdict] != 'reject'
+      end
+
+      root = ARGV.fetch(0)
+      Dir.mkdir(File.join(root, 'lex-unprepared'))
+      proposal = approval.propose_concept(name: 'lex-unprepared', category: :communication, enrich: false)
+      id = proposal.fetch(:proposal).fetch(:id)
+      approval.approve_proposal(proposal_id: id)
+      local = { mind_growth: { base_path: root }, exec: { remote_invocable: false, mcp_tools: false } }
+      Legion::Settings.with_overlay(extensions: local) do
+        result = approval.validate_proposal(proposal_id: id, verify_project: true)
+        raise "unprepared project accepted #{result.inspect}" unless result.dig(:project, :error) == :invalid_project
+        raise 'verification promoted a proposal' unless approval.build_status(proposal_id: id)[:status] == :approved
+      end
+    RUBY
+
+    Dir.mktmpdir('mind-growth-validation') do |dir|
+      environment = { 'HOME' => dir, 'LEGION_DNS_BOOTSTRAP' => 'false', 'RACK_ENV' => 'test' }
+      _, error, status = Open3.capture3(environment, RbConfig.ruby, '-rbundler/setup', '-Ilib', '-e', probe, dir)
+      expect(status).to be_success, error
+    end
+  end
+end

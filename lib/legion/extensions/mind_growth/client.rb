@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -26,7 +28,20 @@ module Legion
         def build_status(**)    = Legion::Extensions::MindGrowth::Runners::Builder.build_status(**)
 
         # Validator delegation
-        def validate_proposal(**) = Legion::Extensions::MindGrowth::Runners::Validator.validate_proposal(**)
+        # Project verification is an explicit local client operation. The
+        # corresponding runner continues to validate only proposal metadata.
+        def validate_proposal(proposal_id:, verify_project: false, **)
+          result = Legion::Extensions::MindGrowth::Runners::Validator.validate_proposal(proposal_id: proposal_id, **)
+          return result unless result[:valid] && verify_project == true
+
+          proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
+          workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
+          permission = workspace.prepare(proposal: proposal)
+          project = permission[:success] ? workspace.verify : permission
+          issues = project[:success] ? [] : [project[:error].to_s]
+          result.merge(success: project[:success], valid: project[:success], issues: issues, project: project)
+        end
+
         def validate_scores(**)   = Legion::Extensions::MindGrowth::Runners::Validator.validate_scores(**)
         def validate_fitness(**)  = Legion::Extensions::MindGrowth::Runners::Validator.validate_fitness(**)
 
@@ -53,6 +68,7 @@ module Legion
 
         # Monitor delegation
         def review_outcomes(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes(**)
+        def review_workflow(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(**)
         def health_check(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.health_check(**)
         def usage_stats(**)     = Legion::Extensions::MindGrowth::Runners::Monitor.usage_stats(**)
         def impact_score(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.impact_score(**)

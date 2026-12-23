@@ -2,6 +2,7 @@
 
 require 'legion/extensions/mind_growth/helpers/model_response'
 require 'legion/extensions/mind_growth/helpers/build_pipeline'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/runners/proposer'
 
 module Legion
@@ -21,6 +22,16 @@ module Legion
             end
 
             pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
+            if Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
+              workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
+              target = workspace.prepare(proposal: proposal, base_path: base_path)
+              unless target[:success]
+                pipeline.advance!(target.merge(step: :preflight, retryable: false))
+                log.warn "operation=build_extension proposal_id=#{proposal_id} status=held reason=#{target[:error]}"
+                return target.merge(pipeline: pipeline.to_h, proposal: proposal.to_h)
+              end
+              base_path = target.fetch(:path)
+            end
             log.debug { "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} stage=#{pipeline.stage}" }
             proposal.transition!(:building)
             persist_proposal(proposal)
@@ -28,7 +39,7 @@ module Legion
 
             pipeline.run_stage!(stage: :scaffold) { scaffold_stage(proposal, base_path) }
             pipeline.run_stage!(stage: :implement) { implement_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :test) { test_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :test) { workspace ? workspace.verify(status: :building) : test_stage(proposal, base_path) }
             pipeline.run_stage!(stage: :validate) { validate_stage(proposal, base_path) }
             pipeline.run_stage!(stage: :register) { register_stage(proposal) }
 
@@ -166,39 +177,8 @@ module Legion
             rspec   = Legion::Extensions::Exec::Runners::Bundler.exec_rspec(path: path)
             rubocop = Legion::Extensions::Exec::Runners::Bundler.exec_rubocop(path: path)
 
-            rspec_ok = verified_suite?(result: rspec)
-            lint = rubocop[:parsed]
-            rubocop_ok = rubocop[:success] == true && lint.is_a?(Hash) && lint[:clean] == true &&
-                         lint[:offenses].is_a?(Integer) && lint[:offenses].zero?
-
-            errors = build_test_errors(rspec: rspec, rubocop: rubocop, rspec_ok: rspec_ok, rubocop_ok: rubocop_ok)
-            report = { success: rspec_ok && rubocop_ok, stage: :test,
-                       rspec: rspec[:parsed] || { raw: rspec[:stdout] },
-                       rubocop: lint || { raw: rubocop[:stdout] },
-                       error: errors.empty? ? nil : errors, proposal_id: pid, path: path }
-            if (rspec[:success] == true && !rspec_ok) || (rubocop[:success] == true && !rubocop_ok)
-              report[:reason] = :unverified_checks
-              report[:retryable] = false
-            end
-            report
-          end
-
-          def verified_suite?(result:)
-            return false unless result[:success] == true && result[:parsed].is_a?(Hash)
-
-            examples, failures, pending, passed = result[:parsed].values_at(:examples, :failures, :pending, :passed)
-            return false unless examples.is_a?(Integer) && examples.positive? && failures.is_a?(Integer) && failures.zero?
-            return false unless pending.is_a?(Integer) && pending.between?(0, examples - 1)
-
-            # Exec reports a boolean. Older clients also report the passing count.
-            passed == true || passed == examples - pending
-          end
-
-          def build_test_errors(rspec:, rubocop:, rspec_ok:, rubocop_ok:)
-            [
-              (rspec_ok ? nil : "rspec: #{rspec[:parsed] || rspec[:stderr] || 'missing summary'}"),
-              (rubocop_ok ? nil : "rubocop: #{rubocop[:parsed] || rubocop[:stderr] || 'missing summary'}")
-            ].compact.join('; ')
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
+            workspace.checks(rspec: rspec, rubocop: rubocop, verified: false).merge(stage: :test, proposal_id: pid, path: path)
           end
 
           def validate_stage(proposal, base_path)

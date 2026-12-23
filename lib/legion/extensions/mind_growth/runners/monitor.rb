@@ -6,6 +6,7 @@ require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/technical_review'
+require 'legion/extensions/mind_growth/helpers/workflow_review'
 
 module Legion
   module Extensions
@@ -52,6 +53,41 @@ module Legion
             log.debug do
               "operation=review_outcomes reason=#{result[:reason]} observed=#{result[:invocation_count]} " \
                 "failed=#{result[:failure_count]} checks=#{result[:checks].size} recovered=#{result[:recoveries].size}"
+            end
+            result
+          end
+
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            definition :review_workflow,
+                       desc: 'Inspect confirmed Synapse workflow failures and recoveries for the configured tenant.',
+                       remote_invocable: false, mcp_exposed: false,
+                       inputs: { now: { type: :integer, required: false, desc: 'Current UTC epoch seconds.' } },
+                       outputs: {
+                         success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
+                         checks: { type: :array }, recoveries: { type: :array }
+                       }
+          end
+
+          def review_workflow(now: Time.now.to_i, **)
+            growth = settings
+            workflow = growth[:workflow_review]
+            return unmeasured(reason: :disabled, operation: :review_workflow) unless growth[:enabled] == true && workflow[:enabled] == true
+
+            # Synapse is optional. Its 0.4.43 client reads completed reports,
+            # including corroborating Tasker and Synapse records.
+            return unmeasured(reason: :synapse_unavailable, operation: :review_workflow) unless defined?(Legion::Extensions::Synapse::Client)
+
+            client = Legion::Extensions::Synapse::Client.new
+            return unmeasured(reason: :synapse_unavailable, operation: :review_workflow) unless client.respond_to?(:workflow_reviews)
+
+            reader = Legion::Extensions::MindGrowth::Helpers::WorkflowReview.new(policy: growth[:technical_review], now: now)
+            # The host owns the optional tenant. A narrower local policy can
+            # decline this read, never switch it to a different tenant.
+            result = reader.summarize(client: client, tenant_id: Legion::Settings.dig(:data, :tenant_id),
+                                      required_tenant: workflow.fetch(:tenant_id))
+            log.debug do
+              "operation=review_workflow reason=#{result[:reason]} measured=#{result[:measured]} " \
+                "checks=#{result[:checks].size} recovered=#{result[:recoveries].size}"
             end
             result
           end
@@ -151,9 +187,10 @@ module Legion
 
           private
 
-          def unmeasured(reason:)
-            log.debug { "operation=review_outcomes measured=false reason=#{reason}" }
-            { success: false, measured: false, reason: reason, invocation_count: 0, failure_count: 0, checks: [], recoveries: [] }
+          def unmeasured(reason:, operation: :review_outcomes)
+            log.debug { "operation=#{operation} measured=false reason=#{reason}" }
+            result = { success: false, measured: false, reason: reason, checks: [], recoveries: [] }
+            operation == :review_outcomes ? result.merge(invocation_count: 0, failure_count: 0) : result
           end
 
           def classify_health(fitness, levels:)
