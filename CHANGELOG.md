@@ -6,6 +6,7 @@
 - Let a local client verify an approved project with Exec 0.1.11 and its existing frozen bundle. Require the operator's configured workspace and a local-only verifier. Return the measured result without registering or activating the project.
 
 ### Fixed
+- Exclude review jobs from both the Learning request and the local history window so repeated checks cannot hide the failure they measure.
 - Suppress a duplicate local question and withhold a standalone success when a relationship to the same operation is still failing. Keep repeated deliveries and reviews out of the evidence count.
 - Reject missing suite evidence, errors outside examples, timeouts, truncated results, incomplete lint runs and stale approvals. Preserve older Exec callers and leave automatic builds off by default.
 

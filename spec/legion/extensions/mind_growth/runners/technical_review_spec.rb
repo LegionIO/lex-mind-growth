@@ -97,6 +97,25 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
     end
   end
 
+  it 'keeps independent failures in the bounded history when review jobs finish' do
+    failures = [receipt(id: 1), receipt(id: 2)]
+    reviews = [
+      receipt(id: 3, runner: monitor.name, function: 'review_outcomes', success: true),
+      receipt(id: 4, runner: 'Legion::Extensions::Synapse::Runners::GaiaReport', function: 'review_workflow', success: true)
+    ]
+    supply(outcomes: [receipt(id: 0, function: 'older'), *failures, *reviews])
+    Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { history_limit: 2 } } }) do
+      report = monitor.review_outcomes(now: 101)
+      expect(report).to include(invocation_count: 2, failure_count: 2, recoveries: [])
+      expect(report[:checks]).to contain_exactly(include(function: 'grow', evidence_ids: failures.map { |row| row[:id] }))
+      expect(client).to have_received(:technical_outcomes).with(exclude_operations: contain_exactly(
+        [monitor.name, 'review_outcomes'],
+        [monitor.name, 'review_workflow'],
+        %w[Legion::Extensions::Synapse::Runners::GaiaReport review_workflow]
+      ))
+    end
+  end
+
   it 'rejects invalid policy before touching the optional reader' do
     supply(outcomes: [])
     expect(client).not_to receive(:technical_outcomes)

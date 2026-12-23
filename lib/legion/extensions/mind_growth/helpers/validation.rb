@@ -8,6 +8,12 @@ module Legion
       module Helpers
         # Pure constraints. Callers own the native settings read for each operation.
         module Validation
+          REVIEW_OPERATIONS = [
+            %w[Legion::Extensions::MindGrowth::Runners::Monitor review_outcomes].freeze,
+            %w[Legion::Extensions::MindGrowth::Runners::Monitor review_workflow].freeze,
+            %w[Legion::Extensions::Synapse::Runners::GaiaReport review_workflow].freeze
+          ].freeze
+
           private
 
           # A review cannot become its own evidence.
@@ -15,14 +21,7 @@ module Legion
             return false unless runner.is_a?(String) && runner.ascii_only? && runner.match?(/\A(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/)
             return false unless function.is_a?(String) && function.ascii_only? && function.match?(/\A[A-Za-z_]\w*[?!]?\z/)
 
-            case runner.delete_prefix('::')
-            when 'Legion::Extensions::MindGrowth::Runners::Monitor'
-              !%w[review_outcomes review_workflow].include?(function)
-            when 'Legion::Extensions::Synapse::Runners::GaiaReport'
-              function != 'review_workflow'
-            else
-              true
-            end
+            !Legion::Extensions::MindGrowth::Helpers::Validation::REVIEW_OPERATIONS.include?([runner.delete_prefix('::'), function])
           end
 
           def validate_counts!(section:, values:, keys:)

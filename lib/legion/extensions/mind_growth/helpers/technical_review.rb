@@ -44,7 +44,8 @@ module Legion
             raise ArgumentError, 'technical outcomes must be an array' unless outcomes.is_a?(Array)
 
             oldest = now - @policy[:window_seconds]
-            rows = outcomes.last(@policy[:history_limit]).select { |row| eligible?(row: row) }
+            # A tracked review must not displace the work it just measured.
+            rows = outcomes.reverse_each.lazy.select { |row| eligible?(row: row) }.take(@policy[:history_limit]).to_a.reverse
             rows.group_by { |row| row[:id] }.values.filter_map do |copies|
               next unless copies.uniq { |row| row.values_at(:runner_class, :function, :success) }.one?
 

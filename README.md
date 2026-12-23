@@ -339,7 +339,12 @@ Each call reconstructs the decision from its supplied history. No counters carry
 to the next person, task, or call.
 
 All `technical_review` limits are positive integers. The failure threshold
-cannot exceed `history_limit`. The available history is also bounded by Learning.
+cannot exceed `history_limit`. Mind Growth excludes its own reviews and
+Synapse workflow reviews before selecting the latest eligible receipts.
+Learning 0.1.17 applies the same exclusions before its own `history_limit`
+when asked by Mind Growth. Its `outcome_listener.history_scan_limit`
+bounds that search to the latest 4,096 source records by default.
+An ordinary Learning history request still includes the review jobs.
 The review ranks checks by unresolved count and recency before applying
 `max_checks`. `citation_limit` limits the evidence IDs returned for each check.
 

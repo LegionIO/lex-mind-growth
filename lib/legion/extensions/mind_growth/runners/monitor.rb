@@ -46,7 +46,7 @@ module Legion
             return unmeasured(reason: :learning_unavailable) unless client.respond_to?(:technical_outcomes)
 
             review = Legion::Extensions::MindGrowth::Helpers::TechnicalReview.new(policy: growth[:technical_review])
-            history = client.technical_outcomes
+            history = client.technical_outcomes(exclude_operations: Legion::Extensions::MindGrowth::Helpers::Validation::REVIEW_OPERATIONS)
             return unmeasured(reason: history.fetch(:reason)) unless history[:success]
 
             result = review.summarize(outcomes: history.fetch(:outcomes), now: now)

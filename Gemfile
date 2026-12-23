@@ -15,13 +15,14 @@ end
 
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
-  'legion-llm'  => '../../legion-llm',
-  'legion-mcp'  => '../../legion-mcp',
-  'lex-codegen' => '../../extensions-code/lex-codegen',
-  'lex-eval'    => '../../extensions/lex-eval',
-  'lex-exec'    => '../../extensions/lex-exec',
-  'lex-llm'     => '../../extensions-ai/lex-llm',
-  'lex-synapse' => '../lex-synapse'
+  'legion-llm'           => '../../legion-llm',
+  'legion-mcp'           => '../../legion-mcp',
+  'lex-agentic-learning' => '../lex-agentic-learning',
+  'lex-codegen'          => '../../extensions-code/lex-codegen',
+  'lex-eval'             => '../../extensions/lex-eval',
+  'lex-exec'             => '../../extensions/lex-exec',
+  'lex-llm'              => '../../extensions-ai/lex-llm',
+  'lex-synapse'          => '../lex-synapse'
 }.each do |name, relative_path|
   path = File.directory?(companions) ? File.join(companions, name) : File.expand_path(relative_path, __dir__)
   gem name, path: path, require: false if File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec"))

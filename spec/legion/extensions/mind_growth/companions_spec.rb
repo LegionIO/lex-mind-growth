@@ -6,7 +6,8 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.14', 'lex-eval' => '0.3.15', 'lex-synapse' => '0.4.43' }
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.14', 'lex-eval' => '0.3.15', 'lex-synapse' => '0.4.43',
+                 'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
       expect(File.directory?('.ci-dependencies')).to be(false), "Missing staged companions: #{missing.keys.join(', ')}"
@@ -24,11 +25,13 @@ RSpec.describe 'Mind Growth with companion extensions' do
       require 'legion/extensions/eval'
       require 'legion/extensions/codegen'
       require 'legion/extensions/synapse/client'
+      require 'legion/extensions/agentic/learning/outcome_listener/client'
 
       approval = Legion::Extensions::MindGrowth::Client.new
       check = Legion::Extensions::MindGrowth::Runners::Monitor
       raise 'workflow is remotely exposed' unless check.definition_for(:review_workflow).slice(:remote_invocable, :mcp_exposed) == { remote_invocable: false, mcp_exposed: false }
       raise 'unexpected workflow result without Data' unless approval.review_workflow[:reason] == :unavailable
+      raise 'unexpected evidence without local Apollo' unless approval.review_outcomes[:reason] == :unavailable
       raise 'model must be inactive' if Legion::LLM.started?
       raise 'unexpected build opt-in' unless check.settings[:autonomous_build] == false
 
