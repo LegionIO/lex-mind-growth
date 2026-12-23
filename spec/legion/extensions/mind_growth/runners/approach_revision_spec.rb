@@ -65,6 +65,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.recommend_re
     expect(revision(selected: decision.merge(outcome_ids: receipts.reverse))).to be_nil
   end
 
+  it 'abstains without a warning when Synapse reports a shorter window than the receipts that Self retains' do
+    narrowed = current.merge(benefit: current[:benefit].merge(reports: 3, estimate: 0.363636))
+    expect(described_class.log).not_to receive(:warn)
+    result = described_class.recommend_revision(need: need, decision: decision.merge(scores: [narrowed, fresh, other]))
+    expect(result).to eq(success: true, candidate: nil, reason: :insufficient_evidence)
+  end
+
   it 'rejects missing or mixed scope and non-current selections' do
     %i[scope id focus domain evidence_ids].each { |key| expect(revision(offer: need.except(key))).to be_nil }
     expect(revision(offer: need.merge(withdrawn: true))).to be_nil

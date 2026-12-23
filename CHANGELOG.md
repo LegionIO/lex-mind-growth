@@ -3,6 +3,7 @@
 ## [0.3.6] - 2026-12-22
 ### Added
 - Recommend an untried approach for the same need when prior checks passed but every linked human report was unhelpful. Reuse Self’s scoped Synapse scores and receipt IDs. Preserve direct preferences, incomplete evidence and disabled transfer.
+- Treat a shortened Synapse report window as insufficient evidence when Self still retains the earlier checks.
 
 ### Fixed
 - Explicit post-build verification checks an existing host registration and measures its function once. Standalone installs and earlier GAIA versions now report an unavailable host. Unmapped proposals stay at `:passing`.

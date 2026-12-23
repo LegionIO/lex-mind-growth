@@ -100,7 +100,10 @@ module Legion
             return false unless counts.all? { |count| count.is_a?(Integer) && count.between?(0, @policy[:max_receipts]) }
 
             reports, direct, helpful, attempts, successes = counts
-            direct <= reports && helpful <= reports && reports <= successes && successes <= attempts && row[:outcome_ids].size == reports + attempts
+            # A narrower Synapse window can hide a grade while Self still
+            # cites its receipt. A revision requires all grades to be visible.
+            direct <= reports && helpful <= reports && reports <= successes && successes <= attempts &&
+              row[:outcome_ids].size.between?(reports + attempts, successes + attempts)
           end
 
           def repeated_misses?(row:)
