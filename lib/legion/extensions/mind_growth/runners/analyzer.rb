@@ -7,6 +7,7 @@ require 'legion/extensions/mind_growth/helpers/cognitive_models'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/forecast_calibration'
 require 'legion/extensions/mind_growth/helpers/practice'
+require 'legion/extensions/mind_growth/helpers/approach_revision'
 
 module Legion
   module Extensions
@@ -34,6 +35,12 @@ module Legion
                        outputs: {
                          success: { type: :boolean }, candidate: { type: :hash }, reason: { type: :symbol }, error: { type: :symbol }
                        }
+
+            definition :recommend_revision,
+                       desc: 'Suggest an untried approach for one selected need after repeated unhelpful results.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: { need: { type: :hash, required: true }, decision: { type: :hash, required: true } },
+                       outputs: { success: { type: :boolean }, candidate: { type: :hash }, reason: { type: :symbol } }
 
             definition :calibrate_forecast,
                        desc: 'Determine eligibility for one forecast from chronological grades.',
@@ -64,6 +71,29 @@ module Legion
               end
             else
               log.warn "operation=recommend_practice decision=reject reason=#{result[:error]} duration_ms=#{elapsed.round(2)}"
+            end
+            result
+          end
+
+          def recommend_revision(need:, decision:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            growth = settings
+            unless growth[:enabled] == true
+              log.debug { 'operation=recommend_revision decision=skip reason=disabled' }
+              return { success: true, candidate: nil, reason: :disabled }
+            end
+
+            result = Legion::Extensions::MindGrowth::Helpers::ApproachRevision.new(
+              need: need, decision: decision, policy: growth[:approach_revision]
+            ).recommend
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+            if result[:candidate]
+              log.info "operation=recommend_revision need_id=#{need[:id]} from=#{decision[:approach]} to=#{result[:candidate][:approach]} " \
+                       "reason=revised_after_feedback duration_ms=#{elapsed.round(2)}"
+            elsif result[:success]
+              log.debug { "operation=recommend_revision decision=keep reason=#{result[:reason]} duration_ms=#{elapsed.round(2)}" }
+            else
+              log.warn "operation=recommend_revision decision=reject reason=#{result[:reason]} duration_ms=#{elapsed.round(2)}"
             end
             result
           end

@@ -83,6 +83,26 @@ Pass IDs already used in a goal back as `consumed_ids` (up to 256), and retain t
 event IDs when handing evidence to the goal owner. With insufficient evidence, the result
 has `candidate: nil`. The recommendation carries no execution permission.
 
+## Revising an approach after human feedback
+
+`Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_revision(need:, decision:)`
+compares the exact need selected by Self with the in-process decision that
+scored it. A technically successful checklist can keep winning even when
+the person rated every checklist on earlier topics unhelpful. If every
+successful check has a distinct negative report, Mind Growth can suggest a
+fresh approach such as a draft. The alternative must be eligible for that
+need and have a strictly higher benefit estimate from Synapse.
+
+The default minimum is two reports. A direct preference, feedback on the
+current topic, a missing grade, any helpful report for the selected approach
+or equal estimates leaves the selection intact. The caller must use Self’s
+fresh decision and original need from the same private context. Scores omit
+attempts that never reached a check. Before applying a candidate, GAIA replays
+the scoped receipts to confirm that the proposed approach was never tried and
+that each earlier attempt at the selected approach has both grades. The local
+analyzer writes no profile, submits no proposal and runs no task. Technical
+practice goals use separate evidence.
+
 ## Calibrating anticipated questions
 
 `Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(focus:, grades:)` takes the chronological grades returned by
@@ -133,6 +153,12 @@ individual settings. The example shows the defaults.
         "attempt_limit": 12,
         "citation_limit": 4,
         "min_failures": 2
+      },
+      "approach_revision": {
+        "min_unhelpful": 2,
+        "max_options": 16,
+        "max_scores": 512,
+        "max_receipts": 128
       },
       "forecast_calibration": {
         "miss_limit": 2,

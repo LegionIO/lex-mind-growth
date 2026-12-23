@@ -18,6 +18,7 @@ module Legion
         def identify_weak_links(**)  = Legion::Extensions::MindGrowth::Runners::Analyzer.identify_weak_links(**)
         def recommend_priorities(**) = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities(**)
         def recommend_practice(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(**)
+        def recommend_revision(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_revision(**)
         def calibrate_forecast(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(**)
 
         # Builder delegation
