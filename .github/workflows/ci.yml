@@ -12,7 +12,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
       companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"688d4b5368dff2db76627bb486f15e65e423d544"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"}}' || '{}' }}
+        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"6fb479c792163761fd3df30d23333a050fb617fa"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"}}' || '{}' }}
 
   excluded-files:
     uses: LegionIO/.github/.github/workflows/excluded-files.yml@main
@@ -21,7 +21,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/security-scan.yml@main
     with:
       companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"688d4b5368dff2db76627bb486f15e65e423d544"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"}}' || '{}' }}
+        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"6fb479c792163761fd3df30d23333a050fb617fa"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"}}' || '{}' }}
 
   version-changelog:
     uses: LegionIO/.github/.github/workflows/version-changelog.yml@main
