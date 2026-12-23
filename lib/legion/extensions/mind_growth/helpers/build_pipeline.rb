@@ -59,14 +59,14 @@ module Legion
             return if complete? || failed?
             return expire! if timed_out?
 
-            if result[:success]
+            if result[:success] == true
               @artifacts[@stage] = result
               next_idx      = STAGES.index(@stage) + 1
               @stage        = STAGES[next_idx] || :complete
               @completed_at = Time.now.utc if @stage == :complete
             else
-              @errors << { stage: @stage, error: result[:error], at: Time.now.utc }
-              @stage = :failed if @errors.size >= @max_fix_attempts
+              @errors << { stage: @stage, error: result[:error], at: Time.now.utc }.merge(result.slice(:reason, :step))
+              @stage = :failed if result[:retryable] == false || @errors.size >= @max_fix_attempts
             end
           end
 

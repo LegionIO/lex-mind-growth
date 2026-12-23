@@ -94,15 +94,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Client do
       expect(priorities[:priorities]).to be_an(Array)
     end
 
-    it 'builds a proposal end-to-end' do
+    it 'keeps a proposal with only a registry available out of the passing catalog' do
       registry = Module.new
       stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', registry)
       allow(registry).to receive(:register_extension).and_return(success: true)
       propose_result = client.propose_concept(name: 'lex-build-e2e', category: :safety, description: 'build e2e')
       proposal_id    = propose_result[:proposal][:id]
       build_result   = client.build_extension(proposal_id: proposal_id)
-      expect(build_result[:success]).to be true
-      expect(build_result[:pipeline][:stage]).to eq(:complete)
+      expect(build_result[:success]).to be false
+      expect(build_result[:pipeline][:errors]).to contain_exactly(include(reason: :codegen_unavailable))
+      expect(client.build_status(proposal_id: proposal_id)).to include(status: :build_failed)
+      expect(registry).not_to have_received(:register_extension)
     end
 
     it 'validates scores before evaluation' do

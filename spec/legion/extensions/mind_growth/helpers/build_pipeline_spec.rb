@@ -31,6 +31,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
   end
 
   describe '#run_stage!' do
+    it 'does not retry a missing dependency or advance to a later stage' do
+      calls = 0
+      pipeline.run_stage!(stage: :scaffold) do
+        calls += 1
+        { success: false, retryable: false, reason: :codegen_unavailable, error: 'missing generator' }
+      end
+      expect(calls).to eq(1)
+      expect(pipeline.errors).to contain_exactly(include(stage: :scaffold, reason: :codegen_unavailable))
+      expect(pipeline).to be_failed
+      expect(pipeline.artifacts).to be_empty
+      expect { |block| pipeline.run_stage!(stage: :implement, &block) }.not_to yield_control
+    end
+
     it 'shares the configured failure limit across stages and stops when it runs out' do
       Legion::Settings.with_overlay(extensions: { mind_growth: { build: { max_fix_attempts: 2 } } }) do
         attempts = 0

@@ -17,6 +17,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     result[:proposal][:id]
   end
 
+  shared_context 'with completed implementation stages' do
+    before do
+      allow(builder).to receive(:scaffold_stage).and_return(success: true, stage: :scaffold, files: 3)
+      allow(builder).to receive(:implement_stage).and_return(success: true, stage: :implement, files_implemented: 1, total_files: 1)
+    end
+  end
+
+  shared_context 'with completed checks' do
+    before do
+      stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
+      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:install).and_return(success: true)
+      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec)
+        .and_return(success: true, parsed: { examples: 4, failures: 0, pending: 1, passed: true })
+      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rubocop)
+        .and_return(success: true, parsed: { files: 0, offenses: 0, clean: true }, stdout: '3 files inspected, no offenses detected')
+    end
+  end
+
   describe '.build_extension' do
     it 'returns not_found for unknown proposal_id' do
       result = builder.build_extension(proposal_id: 'nonexistent')
@@ -24,7 +42,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       expect(result[:error]).to eq(:not_found)
     end
 
-    it 'fails rather than claiming a build registered without the registry' do
+    it 'fails when no build dependencies are present' do
       result = builder.build_extension(proposal_id: proposal_id)
       expect(result[:success]).to be false
     end
@@ -40,7 +58,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       expect(result[:proposal]).to be_a(Hash)
     end
 
-    it 'transitions the proposal to :build_failed when registration is unavailable' do
+    it 'transitions the proposal to :build_failed when dependencies are unavailable' do
       builder.build_extension(proposal_id: proposal_id)
       list = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals
       p = list[:proposals].find { |pr| pr[:id] == proposal_id }
@@ -77,10 +95,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
   end
 
   describe 'missing registration dependency' do
+    include_context 'with completed implementation stages'
+    include_context 'with completed checks'
+
     it 'does not report a complete pipeline without registering the extension' do
+      allow(builder).to receive(:validate_stage).and_return(success: true, stage: :validate)
       result = builder.build_extension(proposal_id: proposal_id)
       pipeline = result[:pipeline]
-      expect(pipeline[:errors]).not_to be_empty
+      expect(pipeline[:errors]).to contain_exactly(include(stage: :register, reason: :registry_unavailable))
       expect(pipeline[:stage]).to eq(:failed)
     end
   end
@@ -90,6 +112,42 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
       allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
         .and_return({ success: true, name: 'lex-buildable', category: 'cognition' })
+    end
+
+    it 'does not register an empty build when only Self is present' do
+      Dir.mktmpdir do |root|
+        result = builder.build_extension(proposal_id: proposal_id, base_path: root)
+        expect(result).to include(success: false, proposal: include(status: :build_failed, built_at: nil))
+        expect(result[:pipeline]).to include(stage: :failed, artifacts: {})
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :scaffold, reason: :codegen_unavailable))
+        expect(Dir.children(root)).to be_empty
+      end
+      expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).not_to have_received(:register_extension)
+    end
+
+    context 'without Exec' do
+      include_context 'with completed implementation stages'
+
+      it 'stops before validation and registration' do
+        expect(builder).not_to receive(:validate_stage)
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result).to include(success: false, proposal: include(status: :build_failed))
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :test, reason: :exec_unavailable))
+        expect(result[:pipeline][:artifacts].keys).to eq(%i[scaffold implement])
+        expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).not_to have_received(:register_extension)
+      end
+    end
+
+    context 'without a validator' do
+      include_context 'with completed implementation stages'
+      include_context 'with completed checks'
+
+      it 'requires the actual validation runner even if the scaffold runner is loaded' do
+        stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :validate, reason: :validation_unavailable))
+        expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).not_to have_received(:register_extension)
+      end
     end
 
     describe 'scaffold_stage with codegen' do
@@ -122,9 +180,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
           .with(hash_including(name: 'buildable'))
       end
 
-      it 'pipeline completes when codegen succeeds' do
-        result = builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
-        expect(result[:pipeline][:stage]).to eq(:complete)
+      it 'requires implementation targets after a successful scaffold' do
+        allow(builder).to receive(:implementation_targets).and_return([])
+        expect(builder).not_to receive(:implement_file)
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :no_targets))
+        expect(result[:pipeline][:artifacts].keys).to eq([:scaffold])
+      end
+
+      it 'requires an available implementation service' do
+        allow(builder).to receive(:implementation_targets).and_return(['fixture.rb'])
+        allow(builder).to receive(:llm_connected?).and_return(false)
+        expect(builder).not_to receive(:implement_file)
+        result = builder.build_extension(proposal_id: proposal_id)
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :implementation_unavailable))
       end
 
       it 'uses one configured attempt without changing the next build' do
@@ -158,6 +227,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'test_stage with exec' do
+      include_context 'with completed implementation stages'
+
       before do
         stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
         allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:install)
@@ -179,7 +250,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec)
           .and_return({ success: true, parsed: { examples: 10, failures: 2, pending: 0, passed: 8 } })
         result = builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
-        expect(result[:success]).to be false
+        expect(result[:pipeline][:errors].first).to include(stage: :test, error: a_string_including('rspec'))
+      end
+
+      it 'requires at least one executed passing example and no failures' do
+        [nil, {}, { examples: 0, failures: 0, pending: 0, passed: true },
+         { examples: 6, failures: 0, pending: 6, passed: true }, { examples: 3, failures: 0, pending: 0, passed: false },
+         { examples: 2, pending: 0, passed: true }, { examples: 2, failures: 0, pending: -1, passed: true }].each do |parsed|
+          allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec).and_return(success: true, parsed: parsed)
+          result = builder.build_extension(proposal_id: proposal_id)
+          expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :test, reason: :unverified_checks, error: a_string_including('rspec')))
+          expect(result[:pipeline][:artifacts]).not_to have_key(:test)
+        end
+        expect(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).not_to have_received(:register_extension)
+      end
+
+      it 'rejects unreported or contradictory RuboCop checks' do
+        [nil, { clean: true }, { files: 5, offenses: 1, clean: true }, { files: 5, offenses: 0, clean: false }].each do |parsed|
+          allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rubocop).and_return(success: true, parsed: parsed)
+          result = builder.build_extension(proposal_id: proposal_id)
+          expect(result[:pipeline][:errors].first).to include(stage: :test, error: a_string_including('rubocop'))
+        end
       end
 
       it 'pipeline fails when bundle install fails' do
@@ -198,6 +289,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'validate_stage with codegen validators' do
+      include_context 'with completed implementation stages'
+      include_context 'with completed checks'
+
       before do
         stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
@@ -224,7 +318,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'register_stage with metacognition registry' do
+      include_context 'with completed implementation stages'
+      include_context 'with completed checks'
+
       before do
+        allow(builder).to receive(:validate_stage).and_return(success: true, stage: :validate)
         stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
         allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
           .and_return({ success: true, name: 'lex-buildable', category: 'cognition' })
@@ -357,6 +455,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     end
 
     describe 'implement_stage with codegen FromGap' do
+      include_context 'with completed checks'
+
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-codegen-test-#{SecureRandom.hex(4)}") }
       let(:generated_code) { "# frozen_string_literal: true\n\nmodule Impl; end\n" }
 
@@ -417,9 +517,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(result[:pipeline][:errors]).not_to be_empty
       end
+
+      it 'stops once on an unavailable model' do
+        from_gap = Legion::Extensions::Codegen::Runners::FromGap
+        allow(from_gap).to receive(:implement_stub).and_return(success: false, reason: :llm_unavailable)
+        result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :llm_unavailable))
+        expect(from_gap).to have_received(:implement_stub).once
+        expect(Legion::Extensions::Exec::Runners::Bundler).not_to have_received(:install)
+      end
+
+      it 'does not replace a stub with an empty implementation' do
+        allow(Legion::Extensions::Codegen::Runners::FromGap).to receive(:implement_stub).and_return(success: true, code: ' ')
+        result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        expect(result[:pipeline][:errors].first[:error]).to include('missing model implementation')
+        expect(File.read(File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb'))).to eq("# stub\n")
+      end
     end
 
     describe 'implement_stage with codegen + eval' do
+      include_context 'with completed checks'
+
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-eval-test-#{SecureRandom.hex(4)}") }
       let(:generated_code) { "# frozen_string_literal: true\n\nmodule Reviewed; end\n" }
 
@@ -472,6 +590,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         runner_path = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners', 'example.rb')
         expect(File.read(runner_path)).to eq("# stub\n")
       end
+
+      it 'does not accept a contradictory revision response from an earlier reviewer' do
+        allow(Legion::Extensions::Eval::Runners::CodeReview).to receive(:review_generated)
+          .and_return({ passed: true, verdict: 'revise', issues: ['incomplete'] })
+        result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        expect(result[:pipeline][:errors].first[:error]).to include('review revise: incomplete')
+        expect(Legion::Extensions::Exec::Runners::Bundler).not_to have_received(:install)
+      end
     end
 
     describe 'implement_stage fallback (no FromGap)' do
@@ -495,7 +621,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       after { FileUtils.rm_rf(ext_dir) }
 
       it 'uses the native model when codegen is unavailable' do
-        builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        result = builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        expect(result[:pipeline][:artifacts][:scaffold]).to include(source: :existing, existing_files: 1, files: 0)
+        expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :test, reason: :exec_unavailable))
         expect(Legion::LLM).to have_received(:chat).at_least(:once)
       end
 
@@ -508,6 +636,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
     describe 'full wired pipeline' do
       before do
+        allow(builder).to receive(:implementation_targets).and_return(['fixture.rb'])
+        allow(builder).to receive(:llm_connected?).and_return(true)
+        allow(builder).to receive(:implement_file).and_return(success: true)
         stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
@@ -534,10 +665,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         expect(result[:success]).to be true
         expect(result[:pipeline][:stage]).to eq(:complete)
         expect(result[:pipeline][:errors]).to be_empty
+        expect(result[:pipeline][:artifacts].keys).to eq(%i[scaffold implement test validate register])
+        expect(result[:pipeline][:artifacts][:implement]).to include(files_implemented: 1)
       end
 
-      it 'transitions proposal to :passing' do
-        builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
+      it 'transitions the client proposal to :passing after all five stages' do
+        client = Legion::Extensions::MindGrowth::Client.new
+        expect(client.build_extension(proposal_id: proposal_id, base_path: '/tmp')).to include(success: true)
+        expect(client.build_status(proposal_id: proposal_id)).to include(status: :passing)
         proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
         expect(proposal.status).to eq(:passing)
       end

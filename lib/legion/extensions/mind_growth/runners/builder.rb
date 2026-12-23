@@ -38,7 +38,7 @@ module Legion
               log.info "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=passing duration_ms=#{pipeline.duration_ms}"
             else
               failure = pipeline.errors.last
-              reason = failure[:error] == 'build timeout exceeded' ? :timeout : :attempts_exhausted
+              reason = failure[:reason] || (failure[:error] == 'build timeout exceeded' ? :timeout : :attempts_exhausted)
               log.warn "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=failed stage=#{failure[:stage]} " \
                        "reason=#{reason} errors=#{pipeline.errors.size} duration_ms=#{pipeline.duration_ms}"
             end
@@ -72,13 +72,23 @@ module Legion
             name.to_s.delete_prefix('lex-')
           end
 
-          # --- Scaffold Stage ---
-          # Delegates to lex-codegen when loaded; stubs otherwise
+          def unavailable_stage(stage:, reason:, message:, proposal:, path: nil, **)
+            { success: false, stage: stage, reason: reason, error: message, message: message, retryable: false,
+              proposal_id: proposal.id, path: path }
+          end
+
+          # A caller may already have supplied a scaffold. A missing generator
+          # alone cannot establish that anything was created.
           def scaffold_stage(proposal, base_path)
             unless codegen_available?
-              return { success: true, stage: :scaffold, files: 0, message: 'scaffold requires lex-codegen',
-                       proposal_id: proposal.id,
-                       path: ext_path(proposal, base_path) }
+              path = ext_path(proposal, base_path)
+              targets = implementation_targets(path)
+              if targets.empty?
+                return unavailable_stage(stage: :scaffold, reason: :codegen_unavailable, message: 'scaffold requires lex-codegen',
+                                         proposal: proposal, path: path)
+              end
+
+              return { success: true, stage: :scaffold, files: 0, existing_files: targets.size, source: :existing, proposal_id: proposal.id, path: path }
             end
 
             name = strip_lex_prefix(proposal.name)
@@ -97,24 +107,17 @@ module Legion
               proposal_id: proposal.id }
           end
 
-          # --- Implement Stage ---
-          # Delegates to lex-codegen FromGap when loaded; falls back to legion-llm; stubs otherwise
           def implement_stage(proposal, base_path)
-            unless llm_connected? || codegen_from_gap_available?
-              return { success: true, stage: :implement,
-                       message: 'implementation requires legion-llm or lex-codegen',
-                       proposal_id: proposal.id,
-                       path: ext_path(proposal, base_path) }
-            end
-
             path = ext_path(proposal, base_path)
             target_files = implementation_targets(path)
 
             if target_files.empty?
-              return { success: true, stage: :implement, files_implemented: 0,
-                       message: 'no implementation targets found',
-                       proposal_id: proposal.id,
-                       path: path }
+              return unavailable_stage(stage: :implement, reason: :no_targets, message: 'no implementation targets found',
+                                       proposal: proposal, path: path)
+            end
+            unless codegen_from_gap_available? || llm_connected?
+              return unavailable_stage(stage: :implement, reason: :implementation_unavailable,
+                                       message: 'implementation requires legion-llm or lex-codegen', proposal: proposal, path: path)
             end
 
             files_implemented = 0
@@ -122,7 +125,12 @@ module Legion
 
             target_files.each do |file_path|
               result = implement_file(file_path, proposal)
-              if result[:success]
+              if result[:error] == :llm_unavailable
+                return unavailable_stage(stage: :implement, reason: :llm_unavailable, message: 'model unavailable for implementation',
+                                         proposal: proposal, path: path)
+              end
+
+              if result[:success] == true
                 files_implemented += 1
               else
                 errors << "#{::File.basename(file_path)}: #{result[:error]}"
@@ -136,19 +144,16 @@ module Legion
               path: path }
           end
 
-          # --- Test Stage ---
-          # Delegates to lex-exec bundler runners when loaded; stubs otherwise
           def test_stage(proposal, base_path)
             unless exec_available?
-              return { success: true, stage: :test, message: 'testing requires lex-exec',
-                       proposal_id: proposal.id,
-                       path: ext_path(proposal, base_path) }
+              return unavailable_stage(stage: :test, reason: :exec_unavailable, message: 'testing requires lex-exec',
+                                       proposal: proposal, path: ext_path(proposal, base_path))
             end
 
             path    = ext_path(proposal, base_path)
             pid     = proposal.id
             install = Legion::Extensions::Exec::Runners::Bundler.install(path: path)
-            unless install[:success]
+            unless install[:success] == true
               return { success: false, stage: :test, step: :install,
                        error: install[:stderr] || install[:error],
                        proposal_id: pid, path: path }
@@ -161,40 +166,52 @@ module Legion
             rspec   = Legion::Extensions::Exec::Runners::Bundler.exec_rspec(path: path)
             rubocop = Legion::Extensions::Exec::Runners::Bundler.exec_rubocop(path: path)
 
-            rspec_ok   = rspec[:success] && (rspec.dig(:parsed, :failures) || 0).zero?
-            rubocop_ok = rubocop[:success]
+            rspec_ok = verified_suite?(result: rspec)
+            lint = rubocop[:parsed]
+            rubocop_ok = rubocop[:success] == true && lint.is_a?(Hash) && lint[:clean] == true &&
+                         lint[:offenses].is_a?(Integer) && lint[:offenses].zero?
 
             errors = build_test_errors(rspec: rspec, rubocop: rubocop, rspec_ok: rspec_ok, rubocop_ok: rubocop_ok)
+            report = { success: rspec_ok && rubocop_ok, stage: :test,
+                       rspec: rspec[:parsed] || { raw: rspec[:stdout] },
+                       rubocop: lint || { raw: rubocop[:stdout] },
+                       error: errors.empty? ? nil : errors, proposal_id: pid, path: path }
+            if (rspec[:success] == true && !rspec_ok) || (rubocop[:success] == true && !rubocop_ok)
+              report[:reason] = :unverified_checks
+              report[:retryable] = false
+            end
+            report
+          end
 
-            { success: rspec_ok && rubocop_ok, stage: :test,
-              rspec: rspec[:parsed] || { raw: rspec[:stdout] },
-              rubocop: rubocop[:parsed] || { raw: rubocop[:stdout] },
-              error: errors.empty? ? nil : errors,
-              proposal_id: pid,
-              path: path }
+          def verified_suite?(result:)
+            return false unless result[:success] == true && result[:parsed].is_a?(Hash)
+
+            examples, failures, pending, passed = result[:parsed].values_at(:examples, :failures, :pending, :passed)
+            return false unless examples.is_a?(Integer) && examples.positive? && failures.is_a?(Integer) && failures.zero?
+            return false unless pending.is_a?(Integer) && pending.between?(0, examples - 1)
+
+            # Exec reports a boolean. Older clients also report the passing count.
+            passed == true || passed == examples - pending
           end
 
           def build_test_errors(rspec:, rubocop:, rspec_ok:, rubocop_ok:)
             [
-              (rspec_ok ? nil : "rspec: #{rspec[:parsed] || rspec[:stderr]}"),
-              (rubocop_ok ? nil : "rubocop: #{rubocop[:parsed] || rubocop[:stderr]}")
+              (rspec_ok ? nil : "rspec: #{rspec[:parsed] || rspec[:stderr] || 'missing summary'}"),
+              (rubocop_ok ? nil : "rubocop: #{rubocop[:parsed] || rubocop[:stderr] || 'missing summary'}")
             ].compact.join('; ')
           end
 
-          # --- Validate Stage ---
-          # Delegates to lex-codegen validators when loaded; stubs otherwise
           def validate_stage(proposal, base_path)
-            unless codegen_available?
-              return { success: true, stage: :validate, message: 'validation requires lex-codegen',
-                       proposal_id: proposal.id,
-                       path: ext_path(proposal, base_path) }
+            unless defined?(Legion::Extensions::Codegen::Runners::Validate)
+              return unavailable_stage(stage: :validate, reason: :validation_unavailable, message: 'validation requires lex-codegen',
+                                       proposal: proposal, path: ext_path(proposal, base_path))
             end
 
             path      = ext_path(proposal, base_path)
             structure = Legion::Extensions::Codegen::Runners::Validate.validate_structure(path: path)
             gemspec   = Legion::Extensions::Codegen::Runners::Validate.validate_gemspec(path: path)
 
-            valid = structure[:valid] && gemspec[:valid]
+            valid = structure[:valid] == true && gemspec[:valid] == true
             { success: valid, stage: :validate, structure: structure, gemspec: gemspec,
               error: valid ? nil : "structure: #{structure[:missing]}, gemspec: #{gemspec[:issues]}",
               proposal_id: proposal.id,
@@ -205,9 +222,8 @@ module Legion
           # Delegates registration to the consolidated metacognition registry.
           def register_stage(proposal)
             unless registry_available?
-              return { success: false, stage: :register,
-                       error: 'registration requires lex-agentic-self metacognition registry',
-                       proposal_id: proposal.id }
+              return unavailable_stage(stage: :register, reason: :registry_unavailable,
+                                       message: 'registration requires lex-agentic-self metacognition registry', proposal: proposal)
             end
 
             result = Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry.register_extension(
@@ -235,13 +251,16 @@ module Legion
               file_path: file_path,
               context:   proposal_context(proposal)
             )
-            return { success: false, error: result[:error] || result[:reason] } unless result[:success]
+            return { success: false, error: result[:error] || result[:reason] } unless result[:success] == true
+            return { success: false, error: 'missing model implementation' } unless result[:code].is_a?(String) && !result[:code].strip.empty?
 
             if eval_available?
               review = Legion::Extensions::Eval::Runners::CodeReview.review_generated(
                 code: result[:code], spec_code: nil, context: { source: :mind_growth }
               )
-              return { success: false, error: "review #{review[:verdict]}: #{review[:issues]&.join(', ')}" } unless review[:passed]
+              unless review[:passed] == true && review[:verdict].to_s == 'approve'
+                return { success: false, error: "review #{review[:verdict]}: #{review[:issues]&.join(', ')}" }
+              end
             end
 
             ::File.write(file_path, result[:code])

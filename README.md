@@ -15,7 +15,7 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 
 1. **Analyze** — compare the consolidated `lex-agentic-self` metacognition subsystem catalog against reference model requirements to find gaps. An empty or unavailable inventory stops growth before proposal creation.
 2. **Propose** — generate concept proposals for missing capabilities, scored on novelty, fit, cognitive value, implementability, and composability. Optional LLM enrichment and redundancy checking.
-3. **Build** — execute the staged build pipeline (scaffold, implement, test, validate, register). Registration requires the consolidated metacognition registry. Other optional stages retain stub behavior when their dependencies are unavailable; a stub result is not evidence that code was generated or tested.
+3. **Build** — scaffold, implement, test, validate and register. A missing stage or an empty test run stops the proposal before registration. Only a completed pipeline reaches `:passing`.
 4. **Validate** — confirm proposal structure and fitness of live extensions
 5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
@@ -523,6 +523,18 @@ Each host still has to demonstrate the phase again after restart.
 
 Explicit `client.build_extension` calls remain manual operations with their existing
 path contract. The autonomous opt-in is not required for those calls.
+
+An existing scaffold with eligible runner or helper files can supply the
+implementation targets. A fresh build needs Codegen to create them.
+Testing requires `lex-exec`, at least one executed RSpec example, zero
+failures and a clean RuboCop result. Codegen validates the structure and
+gemspec before Self can register the proposal.
+
+When a required component is missing, `success` is false. Inspect
+`pipeline[:errors]` for the failed stage and reason, such as
+`:exec_unavailable`. A missing dependency consumes one attempt. Transient
+failures still use the configured retry budget. The proposal remains
+`:build_failed` until a later build succeeds.
 
 ## Optional Swarm review
 
