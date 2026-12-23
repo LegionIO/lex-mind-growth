@@ -114,15 +114,10 @@ module Legion
           end
 
           def cognitive_profile(existing_extensions: nil, **)
-            extensions = existing_extensions || current_extensions
-            gap_data   = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
-            log.debug { "operation=cognitive_profile extensions=#{extensions.size} models=#{gap_data.size}" }
-            {
-              success:          true,
-              total_extensions: extensions.size,
-              model_coverage:   gap_data,
-              overall_coverage: (gap_data.sum { |g| g[:coverage] } / gap_data.size.to_f).round(2)
-            }
+            profile = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.profile(existing_extensions: existing_extensions)
+            models = profile.fetch(:models)
+            log.debug { "operation=cognitive_profile extensions=#{profile[:total_extensions]} models=#{models.size} source=#{profile[:inventory_source]}" }
+            profile.except(:models).merge(success: true, model_coverage: models, overall_coverage: overall_coverage(models: models))
           end
 
           def identify_weak_links(extensions: [], **)
@@ -134,26 +129,25 @@ module Legion
           end
 
           def recommend_priorities(existing_extensions: nil, **)
-            extensions = existing_extensions || current_extensions
-            gaps = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(
-              Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
-            )
+            profile = cognitive_profile(existing_extensions: existing_extensions)
+            gaps = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(gap_results: profile[:model_coverage])
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
             limit = proposals[:recommendation_limit]
-            log.debug { "operation=recommend_priorities extensions=#{extensions.size} gaps=#{gaps.size} limit=#{limit}" }
-            { success: true, priorities: gaps.first(limit), total_extensions: extensions.size,
-              rationale: 'Based on cognitive model gap analysis' }
+            log.debug { "operation=recommend_priorities extensions=#{profile[:total_extensions]} gaps=#{gaps.size} limit=#{limit}" }
+            { success: true, priorities: gaps.first(limit), total_extensions: profile[:total_extensions],
+              inventory_source: profile[:inventory_source], registered: profile[:registered],
+              rationale: profile[:inventory_source] == :unavailable ? 'No capability inventory available' : 'Based on cognitive model gap analysis' }
           end
 
           private
 
-          def current_extensions
-            if defined?(Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS)
-              Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS
-            else
-              []
-            end
+          def overall_coverage(models:)
+            # Keep the existing numeric field for older clients. The source
+            # field distinguishes an unavailable inventory from a measured zero.
+            return 0.0 if models.empty?
+
+            models.sum { |row| row[:coverage] }.fdiv(models.size).round(2)
           end
         end
       end

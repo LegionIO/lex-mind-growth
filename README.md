@@ -1,10 +1,11 @@
 # lex-mind-growth
 
-**Version**: 0.3.6
+**Version**: 0.3.7
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
-Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. The Analyzer runs
+Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. Model operations
+use the native helpers in `legion-llm` 0.16.61 or later. The Analyzer runs
 standalone. A LegionIO host discovers the extension and supplies its timer and runner
 infrastructure. GAIA remains an optional integration.
 
@@ -31,8 +32,16 @@ without the probe return `reason: :gaia_not_available` on verification or timing
 Set `extensions.mind_growth.enabled` to `false` to disable the probe.
 
 `Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items` supplies Imagination with `:architectural_gap`
-items containing a weight and a content hash with `gap_name`, `model` and `coverage`.
-GAIA owns schedules, episode history and any action taken in response to those items.
+items containing a weight and a content hash with `gap_name`, `model`, `coverage`,
+`description`, `question` and supporting `evidence`. GAIA owns schedules,
+episode history and any action taken in response to those items.
+
+The default inventory uses Self's catalog. When the host exposes built components,
+the analyzer checks registered Global Workspace and Predictive Coding functions.
+An unavailable operation stays `unverified`. A full catalog describes known
+interfaces only. Runtime outcomes are measured separately. Supplying
+`existing_extensions:` uses only the supplied inventory, including named rows
+or `lex-*` names, and excludes local receipts from that assessment.
 
 The host currently supports `lex-agentic-attention` and its `filter_signals` function
 in `:sensory_processing`. The host must already have observed that phase doing
@@ -46,6 +55,42 @@ runner, function and phase. A nonempty `test_args:` returns
 `reason: :unsupported_test_args`. `IntegrationTester.benchmark_tick` reports
 `scope: :isolated_phase`. An explicit `with_extension:` must match the registered
 package. Replacing or withdrawing the host invalidates previous registrations.
+
+## Technical recovery checks
+
+With `lex-agentic-learning` 0.1.17 or later and its local Apollo receipt store
+available, the host can ask which operations need a recovery check.
+
+```ruby
+report = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes
+if report[:measured]
+  report[:checks].each do |check|
+    puts [check[:runner_class], check[:function], check[:failures], check[:evidence_ids]].inspect
+  end
+end
+```
+
+The reader groups distinct, tracked task receipts by runner and function. The
+latest success closes earlier failures of that pair, including receipts recorded
+in the same second. By default, two new failures open a check. The next dream
+can ask what changed and what result would establish recovery. The review
+creates no tasks or builds, retains no second journal and never treats failure
+as a preference.
+
+An empty, disabled or unavailable history returns `success: false`,
+`measured: false`, a reason and an empty `checks` array. A measured window can
+have zero open checks. `failure_count` counts all observed failures in that
+window, including resolved ones. `checks` lists only unresolved episodes.
+The separate `recoveries` array cites the prior failures and the first
+successful receipt that closed each operation's latest episode. More
+successes keep the same recovery ID. A new failure retracts the resolved
+entry even before it reaches the threshold for a new check.
+The source is local to this installation. The check includes identifiers and
+counts and omits the original inputs and outputs.
+
+Use `dream_agenda_items(technical_only: true)` to recheck the same open questions
+before acting, without inspecting the capability catalog. Match the runner,
+function and evidence IDs. A stale proposal cannot establish recovery.
 
 ## Personal practice goals
 
@@ -154,6 +199,13 @@ individual settings. The example shows the defaults.
         "citation_limit": 4,
         "min_failures": 2
       },
+      "technical_review": {
+        "history_limit": 256,
+        "window_seconds": 604800,
+        "min_failures": 2,
+        "max_checks": 5,
+        "citation_limit": 4
+      },
       "approach_revision": {
         "min_unhelpful": 2,
         "max_options": 16,
@@ -239,6 +291,11 @@ calibration rejects oversized histories with `reason: :invalid_input` and `mode:
 Each call reconstructs the decision from its supplied history. No counters carry over
 to the next person, task, or call.
 
+All `technical_review` limits are positive integers. The failure threshold
+cannot exceed `history_limit`. The available history is also bounded by Learning.
+The review ranks checks by unresolved count and recency before applying
+`max_checks`. `citation_limit` limits the evidence IDs returned for each check.
+
 `proposal_persistence.ttl_seconds` controls the lifetime of new proposal, index
 and vote cache writes. Each proposal and its index use the same value, even
 if settings change during a write. Existing keys keep their expiry until rewritten.
@@ -258,10 +315,12 @@ If no scores are supplied and model scoring is unavailable, each dimension uses
 scores below the automatic approval floor.
 
 `proposals.target_distribution` supplies relative weights for suggested categories
-and dream agenda gaps. Use values from zero to one with at least one positive
+and capability inventory gaps. Use values from zero to one with at least one positive
 weight. Each operation divides by the sum of the weights, so a partial change
 keeps the remaining categories in proportion. Zero excludes a category from
-automatic suggestions and gap items.
+automatic suggestions and inventory gap items. Categories without any measured
+model requirements cannot produce a gap. Technical recovery checks use the
+observed task success fraction instead of a category target.
 
 `dream_ideation.max_proposals` limits dream proposals. Set it to zero to suppress
 generation unless the caller supplies a count. `novelty_bonus` can range from zero
@@ -450,6 +509,20 @@ Each host still has to demonstrate the phase again after restart.
 
 Explicit `client.build_extension` calls remain manual operations with their existing
 path contract. The autonomous opt-in is not required for those calls.
+
+## Optional Swarm review
+
+The host can supply `lex-swarm` for collaborative reviews. Create a charter
+with `create_build_swarm`, join with `join_build_swarm`, then call
+`execute_swarm_build` and `complete_build_swarm` with the returned `charter_id`.
+Closed charters cannot run again. Parallel builds still require the unattended
+build opt-in and all governance checks.
+
+An `integration_sweep` compares adjacent proposals from the workspace. Static
+checks report name collisions, invalid categories and duplicate or malformed
+method names. The `unverified` list identifies omitted metadata. A compatible
+result means no conflict was found in supplied declarations. The comparison
+never invokes a runner, installs code or activates an extension.
 
 ## Diagnostics
 

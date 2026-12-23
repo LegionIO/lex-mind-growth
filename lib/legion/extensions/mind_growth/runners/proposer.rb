@@ -22,14 +22,16 @@ module Legion
           extend self
 
           def analyze_gaps(existing_extensions: nil, **)
-            extensions    = existing_extensions || current_extensions
-            analysis      = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
-            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(analysis)
+            profile = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.profile(existing_extensions: existing_extensions)
+            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(gap_results: profile[:models])
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
             limit = proposals[:recommendation_limit]
-            log.debug { "operation=analyze_gaps extensions=#{extensions.size} models=#{analysis.size} recommendations=#{recommendations.size} limit=#{limit}" }
-            { success: true, models: analysis, recommendations: recommendations.first(limit) }
+            log.debug do
+              "operation=analyze_gaps extensions=#{profile[:total_extensions]} models=#{profile[:models].size} " \
+                "recommendations=#{recommendations.size} source=#{profile[:inventory_source]} limit=#{limit}"
+            end
+            profile.merge(success: true, recommendations: recommendations.first(limit))
           end
 
           def propose_concept(category: nil, description: nil, name: nil, enrich: nil, **)
@@ -118,14 +120,6 @@ module Legion
             @proposal_store ||= Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
           end
 
-          def current_extensions
-            if defined?(Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS)
-              Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS
-            else
-              []
-            end
-          end
-
           def derive_module_name(gem_name)
             gem_name.to_s.delete_prefix('lex-').split('-').map(&:capitalize).join
           end
@@ -148,7 +142,7 @@ module Legion
           end
 
           def enrich_proposal(name, category, description)
-            return {} unless llm_available?
+            return {} unless llm_connected?
 
             data = model_json(
               prompt: enrichment_prompt(name, category, description),
@@ -185,7 +179,7 @@ module Legion
           end
 
           def score_with_llm(proposal)
-            return nil unless llm_available?
+            return nil unless llm_connected?
 
             data = model_json(
               prompt: scoring_prompt(proposal),
@@ -239,7 +233,7 @@ module Legion
           end
 
           def check_redundancy_with_llm(name, description, existing)
-            return nil unless llm_available?
+            return nil unless llm_connected?
 
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)

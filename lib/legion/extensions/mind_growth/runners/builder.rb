@@ -100,7 +100,7 @@ module Legion
           # --- Implement Stage ---
           # Delegates to lex-codegen FromGap when loaded; falls back to legion-llm; stubs otherwise
           def implement_stage(proposal, base_path)
-            unless llm_available? || codegen_from_gap_available?
+            unless llm_connected? || codegen_from_gap_available?
               return { success: true, stage: :implement,
                        message: 'implementation requires legion-llm or lex-codegen',
                        proposal_id: proposal.id,

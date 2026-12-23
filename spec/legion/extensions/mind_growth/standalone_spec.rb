@@ -22,7 +22,9 @@ RSpec.describe 'Mind Growth before extension discovery' do
       raise unless analyzer.settings[:evolution][:prune_threshold].zero?
       raise unless monitor.health_check(extension: { name: 'safety' })[:fitness] == 0.4
       raise unless analyzer.recommend_priorities(existing_extensions: [])[:priorities].size == 2
-      items = Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items[:items]
+      dream = Legion::Extensions::MindGrowth::Runners::DreamIdeation
+      raise unless dream.dream_agenda_items[:items].empty?
+      items = dream.dream_agenda_items(existing_extensions: [:attention])[:items]
       raise if items.empty? || items.any? { |item| item[:type] != :architectural_gap }
 
       updated = { extensions: { mind_growth: { forecast_calibration: { miss_limit: 3 } }, sibling: { enabled: false } } }

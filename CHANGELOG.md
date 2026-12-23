@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.7] - 2026-12-23
+### Added
+- Review bounded local technical receipts from optional Learning 0.1.17. Two distinct failed invocations of the same runner and function produce a dream check by default. A successful task closes it. Personal practice, governance and build permissions stay separate.
+- Surface evidence IDs and a recovery question for each open check. Keep the review local with remote invocation and MCP exposure disabled.
+
+### Fixed
+- Recognize capabilities implemented inside active Global Workspace and Predictive Coding runners. Skip unmeasured categories, unavailable inventories and unverified operations when suggesting work. Support named rows and gem names in retrospective coverage.
+- Use Swarm's charter ID, lookup, membership and completion results. Check actual proposals for static conflicts, report unverified fields, and refuse to rerun closed charters. Report a failed or unconfirmed operation honestly.
+
+### Changed
+- Use the native `llm_chat` and `llm_connected?` helpers from `legion-llm` 0.16.61 or later. Keep routing under the host's control. Analysis and local verification still work without a running model.
+
 ## [0.3.6] - 2026-12-22
 ### Added
 - Recommend an untried approach for the same need when prior checks passed but every linked human report was unhelpful. Reuse Self’s scoped Synapse scores and receipt IDs. Preserve direct preferences, incomplete evidence and disabled transfer.

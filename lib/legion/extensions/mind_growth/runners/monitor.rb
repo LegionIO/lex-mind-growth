@@ -5,6 +5,7 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
+require 'legion/extensions/mind_growth/helpers/technical_review'
 
 module Legion
   module Extensions
@@ -17,6 +18,43 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
+
+          # Standalone analysis can load this file before the host DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :review_outcomes,
+                       desc: 'Review repeated local task failures and identify checks that can confirm recovery.',
+                       remote_invocable: false, mcp_exposed: false,
+                       inputs: { now: { type: :integer, required: false, desc: 'Current UTC epoch seconds.' } },
+                       outputs: {
+                         success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
+                         invocation_count: { type: :integer }, failure_count: { type: :integer }, checks: { type: :array },
+                         recoveries: { type: :array }
+                       }
+          end
+
+          def review_outcomes(now: Time.now.to_i, **)
+            growth = settings
+            return unmeasured(reason: :disabled) unless growth[:enabled] == true
+
+            # Learning is an optional extension. Version 0.1.17 added the local receipt reader.
+            return unmeasured(reason: :learning_unavailable) unless defined?(Legion::Extensions::Agentic::Learning::OutcomeListener::Client)
+
+            client = Legion::Extensions::Agentic::Learning::OutcomeListener::Client.new
+            return unmeasured(reason: :learning_unavailable) unless client.respond_to?(:technical_outcomes)
+
+            review = Legion::Extensions::MindGrowth::Helpers::TechnicalReview.new(policy: growth[:technical_review])
+            history = client.technical_outcomes
+            return unmeasured(reason: history.fetch(:reason)) unless history[:success]
+
+            result = review.summarize(outcomes: history.fetch(:outcomes), now: now)
+            log.debug do
+              "operation=review_outcomes reason=#{result[:reason]} observed=#{result[:invocation_count]} " \
+                "failed=#{result[:failure_count]} checks=#{result[:checks].size} recovered=#{result[:recoveries].size}"
+            end
+            result
+          end
 
           def health_check(extension:, **)
             name = extension[:name] || extension[:extension_name]
@@ -112,6 +150,11 @@ module Legion
           end
 
           private
+
+          def unmeasured(reason:)
+            log.debug { "operation=review_outcomes measured=false reason=#{reason}" }
+            { success: false, measured: false, reason: reason, invocation_count: 0, failure_count: 0, checks: [], recoveries: [] }
+          end
 
           def classify_health(fitness, levels:)
             %i[excellent good fair degraded].each do |level|

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/runners/proposer'
+require 'legion/extensions/mind_growth/runners/monitor'
+require 'legion/extensions/mind_growth/runners/orchestrator'
 
 module Legion
   module Extensions
@@ -51,44 +53,51 @@ module Legion
               gaps_analyzed: recommendations.size }
           end
 
-          def dream_agenda_items(existing_extensions: nil, **)
+          def dream_agenda_items(existing_extensions: nil, technical_only: false, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-            gap_result = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
-            unless gap_result[:success]
-              log.warn "operation=dream_agenda_items status=failed reason=#{gap_result[:error] || :gap_analysis_failed}"
+            growth = settings
+            return { success: true, items: [], recoveries: [], count: 0, reason: :disabled } unless growth[:enabled] == true
+
+            dream = growth[:dream_ideation]
+            validate_dream!(dream: dream)
+            if technical_only
+              return { success: false, reason: :conflicting_inputs, items: [], recoveries: [], count: 0 } unless existing_extensions.nil?
+
+              return technical_agenda(dream: dream)
+            end
+
+            validate_proposals!(proposals: growth[:proposals])
+            analysis = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(existing_extensions: existing_extensions)
+            unless analysis[:success]
+              log.warn "operation=dream_agenda_items status=failed reason=#{analysis[:error] || :gap_analysis_failed}"
               return { success: false, error: :gap_analysis_failed }
             end
 
-            growth = settings
-            dream = growth[:dream_ideation]
-            validate_dream!(dream: dream)
-            validate_proposals!(proposals: growth[:proposals])
-            targets = growth[:proposals][:target_distribution]
-            total = targets.values.sum
-            models = gap_result[:models] || []
-
-            coverage_by_cat = build_coverage_by_category(models)
-
-            items = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.filter_map do |category|
-              target_pct = targets[category].fdiv(total)
-              actual_pct = coverage_by_cat[category] || 0.0
-              gap        = (target_pct - actual_pct).clamp(0.0, 1.0)
-              next if gap <= 0.0
-
-              weight = (gap.fdiv(target_pct) * dream[:max_agenda_weight]).clamp(dream[:min_agenda_weight], dream[:max_agenda_weight]).round(3)
-
-              { type:    :architectural_gap,
-                content: { gap_name: category, model: :target_distribution, coverage: actual_pct },
-                weight:  weight }
-            end
-
+            # An explicit inventory is a self-contained assessment. Do not mix
+            # a simulation or another installation's inventory with local work.
+            review = existing_extensions.nil? ? technical_agenda(dream: dream) : { items: [], recoveries: [] }
+            items = review.fetch(:items)
+            checks = items.size
+            items.concat(inventory_items(analysis: analysis, targets: growth[:proposals][:target_distribution], dream: dream))
+            items.select! { |item| item[:weight].positive? }
+            reason = if items.any?
+                       :architectural_gap
+                     elsif review[:recoveries].any?
+                       :verified_recovery
+                     elsif analysis[:inventory_source] == :unavailable
+                       :inventory_unavailable
+                     elsif analysis[:models].any? { |model| model[:unverified]&.any? }
+                       :unverified_operations
+                     else
+                       :no_measured_gap
+                     end
             log.debug do
               elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
               gaps = items.map { |item| item[:content][:gap_name] }
-              "operation=dream_agenda_items models=#{models.size} items=#{items.size} reason=#{items.empty? ? :coverage_met : :architectural_gap} " \
-                "categories=#{gaps.join(',')} duration_ms=#{elapsed.round(2)}"
+              "operation=dream_agenda_items models=#{analysis[:models].size} checks=#{checks} items=#{items.size} " \
+                "reason=#{reason} categories=#{gaps.join(',')} duration_ms=#{elapsed.round(2)}"
             end
-            { success: true, items: items, count: items.size }
+            { success: true, items: items, count: items.size, recoveries: review[:recoveries], reason: reason }
           end
 
           def enrich_from_dream_context(proposal_id:, dream_context: {}, **)
@@ -131,34 +140,61 @@ module Legion
             proposal.scores[:novelty] = boosted
           end
 
-          def build_coverage_by_category(models)
-            coverage = {}
-            models.each do |model|
-              cat = infer_category_from_model(model[:model])
-              next unless cat
-
-              existing = coverage[cat] || 1.0
-              coverage[cat] = [existing, model_coverage_fraction(model)].min
-            end
-            coverage
+          def technical_agenda(dream:)
+            review = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes
+            items = review.fetch(:checks).map { |check| technical_item(check: check, dream: dream) }
+            items.select! { |item| item[:weight].positive? }
+            review.slice(:success, :measured, :reason, :recoveries).merge(items: items, count: items.size)
           end
 
-          def model_coverage_fraction(model)
-            total   = model[:total_required] || 1
-            missing = (model[:missing] || []).size
-            covered = total - missing
-            total.positive? ? (covered.to_f / total).round(3) : 0.0
-          end
-
-          def infer_category_from_model(model_name)
-            mapping = {
-              global_workspace: :cognition,
-              free_energy:      :introspection,
-              dual_process:     :cognition,
-              somatic_marker:   :motivation,
-              working_memory:   :memory
+          def technical_item(check:, dream:)
+            target = "#{check[:runner_class]}##{check[:function]}"
+            failures = check[:failures]
+            content = {
+              gap_name:    target,
+              model:       :technical_execution,
+              coverage:    check[:coverage],
+              description: "The last #{failures} tracked #{failures == 1 ? 'call' : 'calls'} to #{target} failed.",
+              question:    "What changed before #{target} failed, and which result would demonstrate recovery?",
+              evidence:    check.slice(:runner_class, :function, :attempts, :failures, :evidence_ids)
             }
-            mapping[model_name&.to_sym]
+            { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0 - check[:coverage], dream: dream) }
+          end
+
+          def inventory_items(analysis:, targets:, dream:)
+            models = analysis.fetch(:models)
+            missing = models.flat_map { |model| model.fetch(:missing) }.uniq
+            return [] if missing.empty?
+
+            categories = Legion::Extensions::MindGrowth::Runners::Orchestrator::REQUIREMENT_CATEGORIES
+            measured = models.flat_map do |model|
+              requirements = Legion::Extensions::MindGrowth::Helpers::CognitiveModels::MODELS.fetch(model[:model])[:required]
+              requirements - Array(model[:unverified])
+            end
+            total = targets.values.sum
+            measured.uniq.group_by { |name| categories.fetch(name) }.filter_map do |category, required|
+              absent = required & missing
+              next if absent.empty?
+
+              target = targets.fetch(category).fdiv(total)
+              coverage = (1.0 - absent.size.fdiv(required.size)).round(3)
+              next unless coverage < target
+
+              content = {
+                gap_name:    category,
+                model:       :target_distribution,
+                coverage:    coverage,
+                missing:     absent,
+                description: "The #{category} inventory lists #{required.size - absent.size} of #{required.size} expected capabilities.",
+                question:    "Which registered operations, if any, cover #{absent.join(', ')}?",
+                evidence:    { inventory_source: analysis[:inventory_source], required: required }
+              }
+              { type: :architectural_gap, content: content, weight: agenda_weight(deficit: (target - coverage).fdiv(target), dream: dream) }
+            end
+          end
+
+          def agenda_weight(deficit:, dream:)
+            (deficit * dream[:max_agenda_weight]).clamp(dream[:min_agenda_weight], dream[:max_agenda_weight]).round(3)
           end
         end
       end

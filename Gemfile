@@ -13,6 +13,7 @@ group :test do
   gem 'simplecov'
 end
 
+companions = File.expand_path('.ci-dependencies', __dir__)
 {
   'legion-llm'  => '../../legion-llm',
   'legion-mcp'  => '../../legion-mcp',
@@ -20,6 +21,6 @@ end
   'lex-exec'    => '../../extensions/lex-exec',
   'lex-llm'     => '../../extensions-ai/lex-llm'
 }.each do |name, relative_path|
-  path = File.expand_path(relative_path, __dir__)
+  path = File.directory?(companions) ? File.join(companions, name) : File.expand_path(relative_path, __dir__)
   gem name, path: path, require: false if File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec"))
 end

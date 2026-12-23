@@ -3,7 +3,53 @@
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::CognitiveModels do
   subject(:models) { described_class }
 
+  describe '.profile' do
+    let(:runner) { 'Legion::Extensions::Agentic::Integration::GlobalWorkspace::Runners::GlobalWorkspace' }
+    let(:catalog) { %i[attention global_workspace working_memory] }
+    let(:handle) { double('runtime handle', dispatchable?: true) }
+
+    before do
+      stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', catalog.freeze)
+      allow(Legion::Extensions).to receive(:extension_handle).with('lex-agentic-integration').and_return(handle)
+      methods = %i[submit_for_broadcast run_competition current_broadcast query_consciousness].to_h { |method| [method, {}] }
+      component = double('built component', runners: { global_workspace: { runner_class: runner, class_methods: methods } })
+      allow(Legion::Extensions).to receive(:find_extensions).and_return([
+                                                                          { gem_name: 'lex-other' },
+                                                                          { gem_name: 'lex-agentic-integration', tool_components: [component] }
+                                                                        ])
+    end
+
+    it 'recognizes operations bundled inside a registered runner without changing the subsystem count' do
+      report = models.profile
+      expect(report).to include(total_extensions: catalog.size, inventory_source: :catalog)
+      expect(report[:registered][:broadcasting][:runner_class]).to eq(runner)
+      expect(report[:registered].keys).to contain_exactly(:broadcasting, :consciousness)
+      expect(report[:models].first).to include(missing: [], coverage: 1.0, unverified: [])
+    end
+
+    it 'does not promote an unavailable runner to either coverage or a proposal' do
+      allow(handle).to receive(:dispatchable?).and_return(false)
+      report = models.profile
+      expect(report[:registered]).to be_empty
+      expect(report[:models].first).to include(missing: [], coverage: 0.6, unverified: %i[broadcasting consciousness])
+      expect(Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities[:priorities]).not_to include(:broadcasting, :consciousness)
+    end
+
+    it 'leaves explicit inventory simulations independent of the current host' do
+      expect(Legion::Extensions).not_to receive(:find_extensions)
+      report = models.profile(existing_extensions: catalog)
+      expect(report[:registered]).to be_empty
+      expect(report[:models].first).to include(coverage: 0.6, missing: %i[broadcasting consciousness])
+    end
+  end
+
   describe '.gap_analysis' do
+    it 'recognizes named rows, class names and gem names supplied by the retrospective' do
+      rows = [{ name: 'lex-global-workspace' }, { extension_name: 'attention' }, { module_name: 'WorkingMemory' }]
+      coverage = models.gap_analysis(existing_extensions: rows).find { |model| model[:model] == :global_workspace }
+      expect(coverage).to include(coverage: 0.6, missing: %i[broadcasting consciousness])
+    end
+
     context 'with no existing extensions' do
       it 'returns analysis for all cognitive models' do
         result = models.gap_analysis([])

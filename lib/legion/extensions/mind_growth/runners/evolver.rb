@@ -37,7 +37,7 @@ module Legion
             weaknesses = identify_weaknesses(extension, evolution: evolution)
             suggestions = generate_suggestions(weaknesses)
 
-            suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
+            suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_connected?
             log.debug { "operation=propose_improvement extension=#{name} fitness=#{fitness} weaknesses=#{weaknesses.size} suggestions=#{suggestions.size}" }
 
             { success: true, extension_name: name, fitness: fitness,

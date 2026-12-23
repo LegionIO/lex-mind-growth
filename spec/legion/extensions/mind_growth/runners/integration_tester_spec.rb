@@ -173,6 +173,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::IntegrationTester do
   end
 
   describe '.test_cross_extension' do
+    it 'reports identical namespaces, bad categories and duplicate interface names as static conflicts' do
+      left = { name: 'lex-one', module_name: 'Example', category: :cognition, runner_methods: [{ name: 'measure' }] }
+      right = { name: 'lex-two', module_name: 'Example', category: :unknown, runner_methods: [{ name: 'check' }, { name: 'check' }] }
+      result = tester.test_cross_extension(extension_a: left, extension_b: right)
+      expect(result).to include(success: true, scope: :static, runner_invoked: false, compatible: false)
+      expect(result[:conflicts]).to contain_exactly(:naming, :category, :interface)
+    end
+
+    it 'distinguishes omitted metadata from tests of compatibility' do
+      result = tester.test_cross_extension(extension_a: 'lex-alpha', extension_b: 'lex-beta')
+      expect(result).to include(compatible: true, scope: :static, runner_invoked: false)
+      expect(result[:unverified]).to contain_exactly(:category, :interface)
+    end
+
     it 'distinguishes the static result from a live execution' do
       messages = []
       allow(tester.log).to receive(:debug) { |&message| messages << message.call }

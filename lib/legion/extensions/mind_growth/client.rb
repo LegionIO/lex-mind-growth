@@ -52,6 +52,7 @@ module Legion
         def risk_summary(**)  = Legion::Extensions::MindGrowth::Runners::RiskAssessor.risk_summary(**)
 
         # Monitor delegation
+        def review_outcomes(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes(**)
         def health_check(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.health_check(**)
         def usage_stats(**)     = Legion::Extensions::MindGrowth::Runners::Monitor.usage_stats(**)
         def impact_score(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.impact_score(**)

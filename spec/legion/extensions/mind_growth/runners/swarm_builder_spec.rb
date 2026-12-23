@@ -12,7 +12,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
 
   def stub_create_swarm(charter_id: 'charter-abc-123')
     allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:create_swarm)
-      .and_return({ success: true, charter: { id: charter_id } })
+      .and_return({ charter_id: charter_id, status: :forming })
     allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put)
       .and_return({ success: true, version: 1 })
     charter_id
@@ -20,7 +20,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
 
   def stub_active_swarms(swarms = [])
     allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:active_swarms)
-      .and_return({ success: true, swarms: swarms })
+      .and_return({ charters: swarms, count: swarms.size })
   end
 
   # ─── CHARTER_TYPES / ACTIVITY_ROLES ───────────────────────────────────────
@@ -69,6 +69,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
 
     context 'when lex-swarm is available' do
       before { stub_swarm_available }
+
+      it 'reports an unconfirmed workspace write and keeps the charter ID for recovery' do
+        stub_create_swarm(charter_id: 'charter-1')
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put).and_return(success: false)
+        result = swarm_builder.create_build_swarm(charter_type: :parallel_build, objective: 'test')
+        expect(result).to include(success: false, reason: :workspace_write_unconfirmed, charter_id: 'charter-1')
+      end
 
       it 'returns success: false for an invalid charter_type' do
         result = swarm_builder.create_build_swarm(
@@ -182,6 +189,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
         expect(result[:success]).to be true
         expect(result[:joined]).to be true
       end
+
+      it 'preserves the native join result and reports a real error' do
+        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:join_swarm)
+          .with(charter_id: 'c1', agent_id: 'a1', role: :finder)
+          .and_return({ joined: true, charter_id: 'c1' }, { error: :already_joined })
+        expect(swarm_builder.join_build_swarm(charter_id: 'c1', agent_id: 'a1', role: 'finder')).to include(success: true, joined: true)
+        expect(swarm_builder.join_build_swarm(charter_id: 'c1', agent_id: 'a1', role: 'finder')).to include(success: false, error: :already_joined)
+      end
     end
   end
 
@@ -204,9 +219,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
       end
 
       def stub_charter_status(charter_id, name)
-        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:swarm_status)
+        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:get_swarm)
           .with(charter_id: charter_id)
-          .and_return({ success: true, status: :active, name: name })
+          .and_return({ found: true, charter: { charter_id: charter_id, status: :active, name: name } })
       end
 
       it 'dispatches to concept_exploration for that charter type' do
@@ -218,10 +233,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
         expect(result[:charter_type]).to eq(:concept_exploration)
       end
 
+      it 'rejects a completed charter before executing a second build' do
+        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:get_swarm)
+          .and_return(found: true, charter: { name: 'mind-growth-parallel_build', status: :completing })
+        expect(Legion::Extensions::Swarm::Runners::Workspace).not_to receive(:workspace_get)
+        expect(swarm_builder.execute_swarm_build(charter_id: 'closed')).to include(success: false, reason: :closed_swarm)
+      end
+
+      it 'does not mistake a missing workspace for a completed build' do
+        stub_charter_status('missing', 'mind-growth-parallel_build')
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get).and_return(success: false)
+        expect(swarm_builder.execute_swarm_build(charter_id: 'missing')).to include(success: false, reason: :workspace_unavailable)
+      end
+
+      it 'compares actual proposals and reports an incompatible pair' do
+        proposer = Legion::Extensions::MindGrowth::Runners::Proposer
+        proposer.instance_variable_set(:@proposal_store, nil)
+        one = proposer.propose_concept(name: 'lex-alpha', category: :memory, enrich: false)
+        two = proposer.propose_concept(name: 'lex-beta', category: :unknown, enrich: false)
+        ids = [one, two].map { |proposal| proposal.fetch(:proposal).fetch(:id) }
+        stub_charter_status('sweep', 'mind-growth-integration_sweep')
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get).and_return(success: true, entry: { value: ids })
+        report = swarm_builder.execute_swarm_build(charter_id: 'sweep')
+        expect(report[:success]).to be(false)
+        expect(report[:results]).to contain_exactly(include(extension_a: 'lex-alpha', extension_b: 'lex-beta',
+                                                            compatible: false, conflicts: [:category], scope: :static))
+      end
+
       it 'dispatches to parallel_build for that charter type' do
         stub_charter_status('c2', 'mind-growth-parallel_build')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
-          .and_return({ success: false })
+          .and_return({ success: true, entry: { value: [] } })
         result = swarm_builder.execute_swarm_build(charter_id: 'c2', agent_id: 'a1')
         expect(result[:success]).to be true
         expect(result[:charter_type]).to eq(:parallel_build)
@@ -242,13 +284,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
         end
 
         expect(result[:results]).to contain_exactly(success: false, proposal_id: id, error: :autonomous_build_disabled)
+        expect(result[:success]).to be(false)
         expect(proposer.get_proposal_object(id).status).to eq(:approved)
       end
 
       it 'dispatches to adversarial_review for that charter type' do
         stub_charter_status('c3', 'mind-growth-adversarial_review')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
-          .and_return({ success: false })
+          .and_return({ success: true, entry: { value: [] } })
         result = swarm_builder.execute_swarm_build(charter_id: 'c3', agent_id: 'a1')
         expect(result[:success]).to be true
         expect(result[:charter_type]).to eq(:adversarial_review)
@@ -257,7 +300,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
       it 'dispatches to integration_sweep for that charter type' do
         stub_charter_status('c4', 'mind-growth-integration_sweep')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
-          .and_return({ success: false })
+          .and_return({ success: true, entry: { value: [] } })
         result = swarm_builder.execute_swarm_build(charter_id: 'c4', agent_id: 'a1')
         expect(result[:success]).to be true
         expect(result[:charter_type]).to eq(:integration_sweep)
@@ -323,8 +366,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
       before { stub_swarm_available }
 
       before do
-        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:swarm_status)
-          .and_return({ success: true, status: :active })
+        allow(Legion::Extensions::Swarm::Runners::Swarm).to receive(:get_swarm)
+          .and_return({ found: true, charter: { status: :active } })
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_list)
           .and_return({ success: true, entries: { 'proposals' => [], 'build_results' => [] } })
       end

@@ -171,11 +171,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
         client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
         response = double('native response', message: { content: '["review the budget"]' })
         expect(evolver.log).to receive(:unknown).once.with(a_string_including('operation=llm_suggestions api=chat input_bytes=', 'lex-low')).ordered
-        expect(Legion::LLM).to receive(:chat).once.with(
+        request = hash_including(
           message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [], tool_choice: { mode: :none },
+          model: nil, provider: nil, tier: nil, escalate: false,
           caller: hash_including(class: described_class.name, client: client, user_agent: client,
                                  requested_by: hash_including(type: :service, credential: :internal))
-        ).ordered.and_return(response)
+        )
+        expect(Legion::LLM).to receive(:chat).once.with(request).ordered.and_return(response)
         expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to eq(['review the budget'])
       end
 
@@ -221,8 +223,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       end
     end
 
-    it 'falls back to heuristic suggestions when LLM is unavailable' do
-      hide_const('Legion::LLM')
+    it 'falls back to heuristic suggestions when the LLM service is stopped' do
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      expect(Legion::LLM).not_to receive(:chat)
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
       expect(result[:suggestions]).not_to be_empty

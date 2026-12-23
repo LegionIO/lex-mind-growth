@@ -3,6 +3,7 @@
 require 'legion/logging'
 require 'timeout'
 require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/constants'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 
 module Legion
@@ -54,15 +55,32 @@ module Legion
           def test_cross_extension(extension_a:, extension_b:, **)
             name_a = extract_extension_name(extension_a)
             name_b = extract_extension_name(extension_b)
-            log.debug { "operation=test_cross_extension extension_a=#{name_a} extension_b=#{name_b} scope=static runner_invoked=false" }
+            pair = [extension_a, extension_b].map { |entry| entry.is_a?(Hash) ? entry : {} }
+            modules = pair.filter_map { |entry| entry[:module_name] }
+            checks = {
+              naming:    !name_a.empty? && !name_b.empty? && name_a != name_b && modules.uniq.size == modules.size,
+              category:  pair.all? { |entry| valid_category?(entry: entry) },
+              interface: pair.all? { |entry| valid_interface?(entry: entry) }
+            }
+            conflicts = checks.reject { |_, valid| valid }.keys
+            unverified = []
+            unverified << :category if pair.any? { |entry| !entry.key?(:category) }
+            unverified << :interface if pair.any? { |entry| !entry.key?(:runner_methods) || entry[:runner_methods] == [] }
+            log.debug do
+              "operation=test_cross_extension extension_a=#{name_a} extension_b=#{name_b} scope=static runner_invoked=false " \
+                "conflicts=#{conflicts} unverified=#{unverified}"
+            end
 
             {
-              success:     true,
-              extension_a: name_a,
-              extension_b: name_b,
-              compatible:  true,
-              conflicts:   [],
-              checks:      { naming: true, category: true, interface: true }
+              success:        true,
+              extension_a:    name_a,
+              extension_b:    name_b,
+              compatible:     conflicts.empty?,
+              conflicts:      conflicts,
+              checks:         checks,
+              unverified:     unverified,
+              scope:          :static,
+              runner_invoked: false
             }
           end
 
@@ -109,9 +127,26 @@ module Legion
           private
 
           def extract_extension_name(ext)
-            return ext.to_s if ext.is_a?(String)
+            return ext.strip if ext.is_a?(String)
+            return '' unless ext.is_a?(Hash)
 
-            ext[:name] || ext[:id] || ext.to_s
+            (ext[:name] || ext[:id]).to_s.strip
+          end
+
+          def valid_category?(entry:)
+            return true unless entry.key?(:category)
+
+            Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.any? { |category| category.to_s == entry[:category].to_s }
+          end
+
+          def valid_interface?(entry:)
+            return true unless entry.key?(:runner_methods)
+
+            methods = entry[:runner_methods]
+            return false unless methods.is_a?(Array) && methods.all?(Hash)
+
+            names = methods.map { |method| method[:name].to_s }
+            names.uniq.size == names.size && names.all? { |name| name.match?(/\A[a-z_]\w*[!?]?\z/) }
           end
         end
       end
