@@ -6,8 +6,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
   before do
-    proposer.instance_variable_set(:@proposal_store, nil)
-    governance.instance_variable_set(:@votes_store, nil)
+    proposer.instance_variable_get(:@proposal_store).set(nil)
+    governance.instance_variable_get(:@votes_store).set(nil)
   end
 
   def create_proposal(name: 'lex-gov-test', category: :cognition, status: nil)
@@ -98,6 +98,64 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
 
   describe '.vote_on_proposal' do
     let(:proposal) { create_proposal }
+
+    it 'counts one reviewer once, even on simultaneous delivery or a conflicting second vote' do
+      id = proposal.id
+      votes = Array.new(4) { Thread.new { governance.vote_on_proposal(proposal_id: id, agent_id: 'reviewer', vote: :approve) } }.map(&:value)
+      expect(votes.count { |row| row[:duplicate] }).to eq(3)
+      expect(governance.vote_on_proposal(proposal_id: id, agent_id: ' reviewer ', vote: :reject)).to include(success: false, error: :already_voted)
+      expect(governance.tally_votes(proposal_id: id)).to include(approve_count: 1, total: 1, verdict: :pending)
+      expect(governance.governance_stats[:total_votes]).to eq(1)
+    end
+
+    it 'does not emit quorum reached again when the same verdict is already established' do
+      bus = stub_const('Legion::Events', Module.new)
+      allow(bus).to receive(:emit)
+      id = proposal.id
+      %w[first second third third fourth].each { |agent| governance.vote_on_proposal(proposal_id: id, agent_id: agent, vote: :approve) }
+      expect(bus).to have_received(:emit).once.with('governance.quorum_reached', proposal_id: id, verdict: :approved)
+    end
+
+    it 'does not count duplicated ballots from an older persisted snapshot as independent votes' do
+      id = proposal.id
+      persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      existing = { id => [{ agent_id: 'reviewer', vote: 'approve' }, { agent_id: ' reviewer ', vote: 'approve' }, { vote: 'approve' }] }
+      allow(persistence).to receive(:new).and_return(instance_double(persistence, load_votes: existing))
+      expect(governance.tally_votes(proposal_id: id)).to include(total: 1, verdict: :pending)
+    end
+
+    it 'retains newer votes when an earlier cache write is blocked' do
+      id = proposal.id
+      saved = {}
+      started = Queue.new
+      release = Queue.new
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = instance_double(persistence_class)
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      allow(persistence).to receive(:load_votes) { saved }
+      allow(persistence).to receive(:save_votes) do |snapshot|
+        if snapshot[id].size == 1
+          started << true
+          raise 'write not released' unless release.pop(timeout: 5)
+        end
+        saved = Legion::JSON.load(Legion::JSON.dump(snapshot))
+        true
+      end
+
+      writer = Thread.new { governance.vote_on_proposal(proposal_id: id, agent_id: 'first', vote: :approve) }
+      begin
+        expect(started.pop(timeout: 2)).to be(true)
+        later = Thread.new { governance.vote_on_proposal(proposal_id: id, agent_id: 'second', vote: :reject) }
+        expect(later.join(2)).to be(later)
+        expect(governance.tally_votes(proposal_id: id)).to include(total: 2, reject_count: 1)
+      ensure
+        release << true
+        writer.value
+        later&.value
+      end
+      governance.instance_variable_get(:@votes_store).set(nil)
+      expect(governance.tally_votes(proposal_id: id)).to include(approve_count: 1, reject_count: 1, total: 2, verdict: :pending)
+    end
 
     it 'returns success: true for :approve vote' do
       result = governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve)
@@ -209,11 +267,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
 
     it 'preserves approval quorum after votes are reloaded from JSON persistence' do
       3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
-      serialized = Legion::JSON.dump(governance.instance_variable_get(:@votes_store))
+      serialized = Legion::JSON.dump(governance.instance_variable_get(:@votes_store).get)
       persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
       persistence = instance_double(persistence_class, load_votes: Legion::JSON.load(serialized))
       allow(persistence_class).to receive(:new).and_return(persistence)
-      governance.instance_variable_set(:@votes_store, nil)
+      governance.instance_variable_get(:@votes_store).set(nil)
 
       expect(governance.tally_votes(proposal_id: proposal.id)).to include(approve_count: 3, reject_count: 0, verdict: :approved)
     end

@@ -248,7 +248,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
 
       it 'compares actual proposals and reports an incompatible pair' do
         proposer = Legion::Extensions::MindGrowth::Runners::Proposer
-        proposer.instance_variable_set(:@proposal_store, nil)
+        proposer.instance_variable_get(:@proposal_store).set(nil)
         one = proposer.propose_concept(name: 'lex-alpha', category: :memory, enrich: false)
         two = proposer.propose_concept(name: 'lex-beta', category: :unknown, enrich: false)
         ids = [one, two].map { |proposal| proposal.fetch(:proposal).fetch(:id) }
@@ -271,7 +271,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
 
       it 'leaves proposals unbuilt when unattended builds are not enabled' do
         proposer = Legion::Extensions::MindGrowth::Runners::Proposer
-        proposer.instance_variable_set(:@proposal_store, nil)
+        proposer.instance_variable_get(:@proposal_store).set(nil)
         proposal = proposer.propose_concept(name: 'lex-swarm-gated', category: :communication, enrich: false)
         id = proposal[:proposal][:id]
         proposer.evaluate_proposal(proposal_id: id)

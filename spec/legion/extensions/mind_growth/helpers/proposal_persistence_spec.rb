@@ -47,6 +47,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
   end
 
   describe '#save_proposal / #load_proposal' do
+    it 'does not index or acknowledge a failed cache write' do
+      allow(Legion::Cache).to receive(:set).and_return(false)
+      expect(persistence.save_proposal({ id: 'offline' })).to be(false)
+      expect(Legion::Cache).to have_received(:set).once
+      expect(persistence.save_votes({ 'offline' => [] })).to be(false)
+    end
+
     it 'round-trips a proposal hash' do
       proposal_hash = { id: 'p-001', name: 'lex-test', module_name: 'Test',
                         category: :cognition, description: 'test', status: :approved,

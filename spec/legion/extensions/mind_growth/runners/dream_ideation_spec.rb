@@ -6,7 +6,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
   before do
-    proposer.instance_variable_set(:@proposal_store, nil)
+    proposer.instance_variable_get(:@proposal_store).set(nil)
     stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', [:attention])
   end
 

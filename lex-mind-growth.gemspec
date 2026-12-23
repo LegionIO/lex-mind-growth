@@ -25,6 +25,7 @@ Gem::Specification.new do |spec|
     Dir.glob('{lib,spec}/**/*') + %w[lex-mind-growth.gemspec Gemfile LICENSE]
   end
   spec.require_paths = ['lib']
+  spec.add_dependency 'concurrent-ruby',  '>= 1.2'
   spec.add_dependency 'legion-cache',     '>= 1.4.1'
   spec.add_dependency 'legion-crypt',     '>= 1.4.9'
   spec.add_dependency 'legion-data',      '>= 1.4.17'

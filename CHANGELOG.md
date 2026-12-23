@@ -8,9 +8,13 @@
 ### Fixed
 - Recognize capabilities implemented inside active Global Workspace and Predictive Coding runners. Skip unmeasured categories, unavailable inventories and unverified operations when suggesting work. Support named rows and gem names in retrospective coverage.
 - Use Swarm's charter ID, lookup, membership and completion results. Check actual proposals for static conflicts, report unverified fields, and refuse to rerun closed charters. Report a failed or unconfirmed operation honestly.
+- Count each reviewer once per proposal, including after loading older saved ballots. Reject a conflicting second vote and prevent replayed approvals from triggering a new quorum event.
+- Keep proposal lookups and subsequent local changes available while a cache write drains. Order cache updates on the calling thread and prevent a slow startup read from replacing a live catalog.
+- Require reported invocations and a distinct leader before recording a competition winner. An unavailable Swarm workspace or refused write no longer counts as a recorded vote.
 
 ### Changed
 - Use the native `llm_chat` and `llm_connected?` helpers from `legion-llm` 0.16.61 or later. Keep routing under the host's control. Analysis and local verification still work without a running model.
+- Read Swarm consensus thresholds, trial iterations and the competition history limit from Mind Growth settings. Keep the previous public defaults available to existing callers.
 
 ## [0.3.6] - 2026-12-22
 ### Added

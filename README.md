@@ -186,6 +186,14 @@ individual settings. The example shows the defaults.
         "min_dimension_score": 0.6,
         "auto_approve_threshold": 0.9
       },
+      "consensus": {
+        "threshold": 0.67,
+        "escalation_threshold": 0.5
+      },
+      "competition": {
+        "trial_iterations": 10,
+        "history_limit": 20
+      },
       "dream_ideation": {
         "max_proposals": 2,
         "novelty_bonus": 0.15,
@@ -301,6 +309,12 @@ and vote cache writes. Each proposal and its index use the same value, even
 if settings change during a write. Existing keys keep their expiry until rewritten.
 Set `proposal_persistence.rehydrate_proposals` to `false` to start new proposal
 stores empty. Existing stores and saved governance votes stay intact.
+
+Within each process, readers see the updated catalog before a cache write
+finishes. Overlapping updates use the active caller to write the newest
+records in order. The cache remains best effort. `ProposalStore#store`
+returns true only after confirmation. A pending write can complete after
+that call returns false. The store starts no worker threads.
 
 `proposals.recommendation_limit` applies to both gap analysis and priority
 recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
@@ -512,11 +526,26 @@ path contract. The autonomous opt-in is not required for those calls.
 
 ## Optional Swarm review
 
+One agent ID contributes one vote per proposal. Replaying the same ballot
+is idempotent. A conflicting vote returns `:already_voted`. A new quorum
+event requires the decision to change. A missing Swarm workspace cannot
+record a vote. Swarm consensus remains advisory and separate from
+governance approval.
+
 The host can supply `lex-swarm` for collaborative reviews. Create a charter
 with `create_build_swarm`, join with `join_build_swarm`, then call
 `execute_swarm_build` and `complete_build_swarm` with the returned `charter_id`.
 Closed charters cannot run again. Parallel builds still require the unattended
 build opt-in and all governance checks.
+
+Use `consensus.threshold` above 0.5 and at most 1.0. Set
+`consensus.escalation_threshold` between zero and that majority threshold,
+excluding the upper bound. Each competition defaults to the configured
+`competition.trial_iterations` and `competition.history_limit`. Both
+are positive integers. A trial records supplied metrics and the requested
+iteration count. Only positive `invocation_count` values establish an
+observation. An incomplete or tied comparison cannot select a winner.
+Replacements are recorded in this process only.
 
 An `integration_sweep` compares adjacent proposals from the workspace. Static
 checks report name collisions, invalid categories and duplicate or malformed

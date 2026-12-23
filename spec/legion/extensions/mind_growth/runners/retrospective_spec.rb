@@ -3,7 +3,7 @@
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Retrospective do
   subject(:retrospective) { described_class }
 
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   describe '.session_report' do
     context 'with an empty proposal store' do

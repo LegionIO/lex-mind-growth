@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/cognitive_models'
@@ -20,6 +21,8 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::ModelResponse
 
           extend self
+
+          @proposal_store = Concurrent::AtomicReference.new
 
           def analyze_gaps(existing_extensions: nil, **)
             profile = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.profile(existing_extensions: existing_extensions)
@@ -117,7 +120,13 @@ module Legion
           private
 
           def proposal_store
-            @proposal_store ||= Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
+            current = @proposal_store.get
+            return current if current
+
+            # A slow initial rehydration must never replace a live store.
+            created = Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
+            @proposal_store.compare_and_set(nil, created)
+            @proposal_store.get
           end
 
           def derive_module_name(gem_name)

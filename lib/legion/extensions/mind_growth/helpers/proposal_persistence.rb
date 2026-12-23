@@ -36,9 +36,9 @@ module Legion
             validate_counts!(section: :proposal_persistence, values: retention, keys: [:ttl_seconds])
             ttl = retention[:ttl_seconds]
             key = proposal_key(proposal_hash[:id])
-            cache_set(key, json_dump(proposal_hash), ttl: ttl)
-            update_index(proposal_hash[:id], :add, ttl: ttl)
-            true
+            return false unless cache_set(key, json_dump(proposal_hash), ttl: ttl)
+
+            !!update_index(proposal_hash[:id], :add, ttl: ttl)
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :save_proposal, proposal_id: proposal_hash[:id])
             false
@@ -104,8 +104,7 @@ module Legion
             retention = settings[:proposal_persistence]
             validate_counts!(section: :proposal_persistence, values: retention, keys: [:ttl_seconds])
             ttl = retention[:ttl_seconds]
-            cache_set(VOTES_KEY, json_dump(votes_hash), ttl: ttl)
-            true
+            !!cache_set(VOTES_KEY, json_dump(votes_hash), ttl: ttl)
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :save_votes)
             false

@@ -19,8 +19,8 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   end
 
   before do
-    proposer.instance_variable_set(:@proposal_store, nil)
-    governance.instance_variable_set(:@votes_store, nil)
+    proposer.instance_variable_get(:@proposal_store).set(nil)
+    governance.instance_variable_get(:@votes_store).set(nil)
   end
 
   describe 'autonomous cycle risk gate' do

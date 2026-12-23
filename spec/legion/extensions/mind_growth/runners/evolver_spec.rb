@@ -4,7 +4,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
   subject(:evolver) { described_class }
 
   before do
-    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil)
+    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil)
     evolver.instance_variable_set(:@status_store, nil)
     evolver.instance_variable_set(:@replacement_map, nil)
   end

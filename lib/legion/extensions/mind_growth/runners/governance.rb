@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'concurrent'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/runners/proposer'
 
@@ -16,7 +17,8 @@ module Legion
           extend self
 
           VOTE_VALUES = %i[approve reject].freeze
-          @votes_mutex = Mutex.new
+          @votes_store = Concurrent::AtomicReference.new
+          @vote_writes = Concurrent::SerializedExecution.new
 
           def submit_proposal(proposal_id:, **)
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
@@ -31,37 +33,55 @@ module Legion
           end
 
           def vote_on_proposal(proposal_id:, vote:, agent_id: 'default', rationale: nil, **)
-            vote_sym = vote.to_sym
-            unless VOTE_VALUES.include?(vote_sym)
+            vote_sym = VOTE_VALUES.find { |option| option.to_s == vote.to_s }
+            unless vote_sym
               log.warn "operation=vote_on_proposal proposal_id=#{proposal_id} reason=invalid_vote"
               return { success: false, error: :invalid_vote }
             end
 
-            validate_governance!(governance: settings[:governance])
-            snapshot = @votes_mutex.synchronize do
-              votes_store[proposal_id] ||= []
-              votes_store[proposal_id] << { vote: vote_sym, agent_id: agent_id.to_s, rationale: rationale,
-                                            cast_at: Time.now.utc }
-              votes_store.transform_values(&:dup)
-            end
+            voter = agent_id.to_s.strip
+            return { success: false, error: :invalid_agent_id } if voter.empty?
 
-            saved = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.save_votes(snapshot)
+            governance = settings[:governance]
+            validate_governance!(governance: governance)
+            votes_store
+            changed = tally = nil
+            entry = { vote: vote_sym, agent_id: voter.freeze, rationale: rationale, cast_at: Time.now.utc }.freeze
+            @votes_store.update do |store|
+              previous = store.fetch(proposal_id, [])
+              duplicate = previous.find { |ballot| ballot[:agent_id] == voter }
+              if duplicate
+                return { success: false, error: :already_voted, agent_id: voter } unless duplicate[:vote] == vote_sym
 
-            tally = tally_votes(proposal_id: proposal_id)
-            log.debug do
-              "operation=vote_on_proposal proposal_id=#{proposal_id} vote=#{vote_sym} verdict=#{tally[:verdict]} total=#{tally[:total]} cache_saved=#{saved}"
-            end
-            if tally[:verdict] != :pending
-              log.info "[governance] quorum reached for #{proposal_id}: #{tally[:verdict]}"
-              if defined?(Legion::Events)
-                Legion::Events.emit('governance.quorum_reached',
-                                    proposal_id: proposal_id, verdict: tally[:verdict])
+                return { success: true, proposal_id: proposal_id, vote: vote_sym, agent_id: voter, duplicate: true }
               end
-              return { success: true, proposal_id: proposal_id, vote: vote_sym,
-                       agent_id: agent_id.to_s, verdict: tally[:verdict], quorum_reached: true }
+              votes = previous + [entry]
+              tally = count_ballots(ballots: votes, quorum: governance[:quorum])
+              prior = count_ballots(ballots: previous, quorum: governance[:quorum])
+              changed = prior[:verdict] != tally[:verdict]
+              store.merge(proposal_id => votes.freeze).freeze
             end
 
-            { success: true, proposal_id: proposal_id, vote: vote_sym, agent_id: agent_id.to_s }
+            @vote_writes.post(Concurrent.global_immediate_executor) do
+              # Snapshot at write time. A late first writer cannot overwrite a
+              # newer quorum with an earlier, incomplete set of ballots.
+              saved = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.save_votes(votes_store)
+              log.debug { "operation=persist_votes proposal_id=#{proposal_id} cache_saved=#{saved}" }
+            end
+
+            log.debug do
+              "operation=vote_on_proposal proposal_id=#{proposal_id} vote=#{vote_sym} verdict=#{tally[:verdict]} total=#{tally[:total]}"
+            end
+            report = { success: true, proposal_id: proposal_id, vote: vote_sym, agent_id: voter }
+            return report if tally[:verdict] == :pending
+
+            # The optional host event bus owns delivery to the governance listener.
+            if changed && defined?(Legion::Events)
+              log.info "[governance] quorum reached for #{proposal_id}: #{tally[:verdict]}"
+              Legion::Events.emit('governance.quorum_reached', proposal_id: proposal_id, verdict: tally[:verdict])
+            end
+
+            report.merge(verdict: tally[:verdict], quorum_reached: true)
           end
 
           def governance_resolved(proposal_id:, base_path: nil, **)
@@ -106,26 +126,14 @@ module Legion
           def tally_votes(proposal_id:, **)
             governance = settings[:governance]
             validate_governance!(governance: governance)
-            ballots = @votes_mutex.synchronize { (votes_store[proposal_id] || []).dup }
-
-            approve_count = ballots.count { |b| b[:vote] == :approve }
-            reject_count  = ballots.count { |b| b[:vote] == :reject }
-            total         = ballots.size
-
-            verdict = if total < governance[:quorum]
-                        :pending
-                      elsif approve_count > reject_count
-                        :approved
-                      else
-                        :rejected
-                      end
+            ballots = votes_store.fetch(proposal_id, [])
+            tally = count_ballots(ballots: ballots, quorum: governance[:quorum])
 
             log.debug do
-              "operation=tally_votes proposal_id=#{proposal_id} approved=#{approve_count} rejected=#{reject_count} " \
-                "quorum=#{governance[:quorum]} verdict=#{verdict}"
+              "operation=tally_votes proposal_id=#{proposal_id} approved=#{tally[:approve_count]} rejected=#{tally[:reject_count]} " \
+                "quorum=#{governance[:quorum]} verdict=#{tally[:verdict]}"
             end
-            { success: true, proposal_id: proposal_id, approve_count: approve_count,
-              reject_count: reject_count, total: total, verdict: verdict }
+            tally.merge(success: true, proposal_id: proposal_id)
           end
 
           def approve_proposal(proposal_id:, **)
@@ -149,7 +157,7 @@ module Legion
           end
 
           def governance_stats(**)
-            all_votes = @votes_mutex.synchronize { votes_store.dup }
+            all_votes = votes_store
 
             total_votes = all_votes.values.sum(&:size)
             proposals_with_votes = all_votes.size
@@ -181,14 +189,29 @@ module Legion
 
           private
 
+          def count_ballots(ballots:, quorum:)
+            approve_count = ballots.count { |entry| entry[:vote] == :approve }
+            reject_count = ballots.size - approve_count
+            verdict = if ballots.size < quorum
+                        :pending
+                      elsif approve_count > reject_count
+                        :approved
+                      else
+                        :rejected
+                      end
+            { approve_count: approve_count, reject_count: reject_count, total: ballots.size, verdict: verdict }
+          end
+
           def votes_store
-            @votes_store ||= begin
-              persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new
-              cached      = persistence.load_votes
-              cached.transform_keys(&:to_s).transform_values do |ballots|
-                ballots.map { |ballot| ballot.merge(vote: ballot[:vote].to_sym) }
-              end
+            current = @votes_store.get
+            return current if current
+
+            cached = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new.load_votes
+            restored = cached.transform_keys(&:to_s).transform_values do |ballots|
+              distinct_ballots(ballots: ballots, identity: :agent_id).freeze
             end
+            @votes_store.compare_and_set(nil, restored.freeze)
+            @votes_store.get
           end
         end
       end

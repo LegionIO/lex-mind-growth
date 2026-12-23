@@ -22,6 +22,8 @@ module Legion
           benchmark_iterations: 5,
           build:                { max_fix_attempts: BUILD_FAILURE_CEILING, timeout_ms: BUILD_DURATION_CEILING_MS },
           governance:           { quorum: QUORUM_FLOOR, min_dimension_score: APPROVAL_FLOOR, auto_approve_threshold: AUTO_APPROVAL_FLOOR },
+          consensus:            { threshold: 0.67, escalation_threshold: 0.5 },
+          competition:          { trial_iterations: 10, history_limit: 20 },
           dream_ideation:       { max_proposals: 2, novelty_bonus: 0.15, min_agenda_weight: 0.1, max_agenda_weight: 1.0 },
           forecast_calibration: { miss_limit: 2, recovery_hits: 2, max_grades: 256 },
           practice:             { history_limit: 256, window_seconds: 2_592_000, attempt_limit: 12, citation_limit: 4, min_failures: 2 },

@@ -16,8 +16,8 @@ RSpec.describe 'Governance callback triggers build' do
   end
 
   before do
-    proposer.instance_variable_set(:@proposal_store, nil)
-    governance.instance_variable_set(:@votes_store, {})
+    proposer.instance_variable_get(:@proposal_store).set(nil)
+    governance.instance_variable_get(:@votes_store).set({})
   end
 
   describe '.governance_resolved' do
@@ -28,7 +28,7 @@ RSpec.describe 'Governance callback triggers build' do
       proposer.evaluate_proposal(proposal_id: proposal_id,
                                  scores:      { novelty: 0.7, fit: 0.7, cognitive_value: 0.7,
                                            implementability: 0.7, composability: 0.7 })
-      governance.instance_variable_set(:@votes_store, {})
+      governance.instance_variable_get(:@votes_store).set({})
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'agent-1')
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'agent-2')
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'agent-3')
@@ -44,14 +44,14 @@ RSpec.describe 'Governance callback triggers build' do
       proposer.evaluate_proposal(proposal_id: proposal_id,
                                  scores:      { novelty: 0.7, fit: 0.7, cognitive_value: 0.7,
                                            implementability: 0.7, composability: 0.7 })
-      governance.instance_variable_set(:@votes_store, {})
+      governance.instance_variable_get(:@votes_store).set({})
       3.times { |i| governance.vote_on_proposal(proposal_id: proposal_id, vote: :reject, agent_id: "a#{i}") }
       resolved = governance.governance_resolved(proposal_id: proposal_id)
       expect(resolved[:action]).to eq(:rejected)
     end
 
     it 'returns pending when quorum not reached' do
-      governance.instance_variable_set(:@votes_store, {})
+      governance.instance_variable_get(:@votes_store).set({})
       governance.vote_on_proposal(proposal_id: 'fake-id', vote: :approve, agent_id: 'agent-1')
       resolved = governance.governance_resolved(proposal_id: 'fake-id')
       expect(resolved[:action]).to eq(:pending)

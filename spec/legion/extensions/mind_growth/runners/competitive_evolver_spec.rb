@@ -5,7 +5,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
 
   # Reset internal state between tests
   after do
-    described_class.instance_variable_set(:@competitions, {})
+    described_class.instance_variable_get(:@competitions).clear
   end
 
   # ─── helpers ──────────────────────────────────────────────────────────────
@@ -55,6 +55,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       result = evolver.create_competition(gap: 'attention', proposal_ids: ['p1'])
       expect(result[:success]).to be false
       expect(result[:reason]).to eq(:insufficient_competitors)
+    end
+
+    it 'requires distinct competitors' do
+      result = evolver.create_competition(gap: 'attention', proposal_ids: %w[p1 p1])
+      expect(result).to include(success: false, reason: :insufficient_competitors)
     end
 
     it 'returns failure for empty proposal_ids' do
@@ -125,6 +130,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       ext = build_extension(name: 'ext-a')
       result = evolver.run_trial(competition_id: competition_id, extension: ext, iterations: 50)
       expect(result[:trial][:iterations]).to eq(50)
+    end
+
+    it 'does not consider an invented iteration count to be evidence of an invocation' do
+      result = evolver.run_trial(competition_id: competition_id, extension: { name: 'unobserved' }, iterations: 10)
+      expect(result).to include(success: false, reason: :unmeasured)
+      expect(evolver.competition_status(competition_id: competition_id)).to include(trial_count: 0)
+    end
+
+    it 'retains the old iteration and history arguments and applies defaults from settings' do
+      policy = { trial_iterations: 24, history_limit: 1 }
+      Legion::Settings.with_overlay(extensions: { mind_growth: { competition: policy } }) do
+        create_and_return_id
+        result = evolver.run_trial(competition_id: competition_id, extension: build_extension(name: 'sample'))
+        expect(result[:trial]).to include(iterations: 24, source: :reported_metrics, invocations: 100)
+        expect(evolver.competition_history[:count]).to eq(1)
+        expect(evolver.competition_history(limit: 2)[:count]).to eq(2)
+      end
     end
   end
 
@@ -248,6 +270,48 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       result = evolver.declare_winner(competition_id: cid)
       expect(result[:success]).to be false
       expect(result[:reason]).to eq(:no_trials)
+    end
+
+    it 'does not replace an extension on a missing observation or tie' do
+      expect(Legion::Extensions::MindGrowth::Runners::Evolver).not_to receive(:replace_extension)
+      cid = create_and_return_id
+      evolver.run_trial(competition_id: cid, extension: build_extension(name: 'left'))
+      expect(evolver.declare_winner(competition_id: cid)).to include(success: false, reason: :incomplete_trials)
+      evolver.run_trial(competition_id: cid, extension: build_extension(name: 'right'))
+      expect(evolver.declare_winner(competition_id: cid)).to include(success: false, reason: :tied)
+      expect(evolver.competition_status(competition_id: cid)).to include(status: :active, winner: nil)
+    end
+
+    it 'allows retry after a failed replacement without claiming a winner' do
+      allow(Legion::Extensions::MindGrowth::Runners::Evolver).to receive(:replace_extension)
+        .and_return({ success: false }, { success: true })
+      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: false, reason: :replacement_failed)
+      expect(evolver.competition_status(competition_id: competition_id)).to include(status: :active, winner: nil)
+      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: true, winner: 'champion')
+    end
+
+    it 'does not replace a loser twice while another decision is being recorded' do
+      started = Queue.new
+      release = Queue.new
+      id = competition_id
+      expect(Legion::Extensions::MindGrowth::Runners::Evolver).to receive(:replace_extension).once do
+        started << true
+        raise 'replacement not released' unless release.pop(timeout: 5)
+
+        { success: true }
+      end
+
+      first = Thread.new { evolver.declare_winner(competition_id: id) }
+      begin
+        expect(started.pop(timeout: 2)).to be(true)
+        expect(evolver.declare_winner(competition_id: id)).to include(success: false, reason: :decision_in_progress)
+        late = evolver.run_trial(competition_id: id, extension: build_extension(name: 'challenger'))
+        expect(late).to include(success: false, reason: :trial_not_admitted)
+      ensure
+        release << true
+        result = first.value
+      end
+      expect(result).to include(success: true, winner: 'champion')
     end
   end
 

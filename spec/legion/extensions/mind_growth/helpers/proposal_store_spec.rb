@@ -226,6 +226,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
   end
 
   describe 'thread safety' do
+    it 'publishes reads and a second write while the first cache write is paused, then restores both records' do
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = persistence_class.new
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      allow(persistence).to receive(:cache_connected?).and_return(true)
+      cache = {}
+      started = Queue.new
+      release = Queue.new
+      first = proposal
+      second = approved_proposal
+      allow(persistence).to receive(:cache_get) { |key| cache[key] }
+      allow(persistence).to receive(:cache_set) do |key, value, **|
+        if key.end_with?(first.id)
+          started << true
+          raise 'cache write not released' unless release.pop(timeout: 5)
+        end
+        cache[key] = value
+      end
+
+      catalog = described_class.new(rehydrate: false)
+      writer = Thread.new { catalog.store(first) }
+      begin
+        expect(started.pop(timeout: 2)).to be(true)
+        reader = Thread.new do
+          catalog.store(second)
+          [catalog.get(first.id), catalog.approved, catalog.stats[:total]]
+        end
+        expect(reader.join(2)).to be(reader)
+        expect(reader.value).to eq([first, [second], 2])
+      ensure
+        release << true
+        writer.value
+        reader&.value
+      end
+      expect(described_class.new.all.map(&:id)).to contain_exactly(first.id, second.id)
+    end
+
     it 'handles concurrent stores without error' do
       threads = Array.new(10) do |i|
         Thread.new do

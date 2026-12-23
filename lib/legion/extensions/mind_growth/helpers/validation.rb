@@ -53,6 +53,20 @@ module Legion
             raise ArgumentError, 'governance.auto_approve_threshold must meet both approval floors and cannot exceed one'
           end
 
+          # A delivery retry must not contribute another reviewer, including
+          # when rehydrating ballots persisted by an earlier extension version.
+          def distinct_ballots(ballots:, identity:)
+            allowed = %w[approve reject]
+            ballots.each_with_object({}) do |ballot, accepted|
+              next unless ballot.is_a?(Hash) && allowed.include?(ballot[:vote].to_s)
+
+              voter = ballot[identity].to_s.strip
+              next if voter.empty?
+
+              accepted[voter] ||= ballot.merge(identity => voter, vote: ballot[:vote].to_sym)
+            end.values
+          end
+
           def validate_evolution!(evolution:)
             validate_counts!(section: :evolution, values: evolution,
                              keys: %i[candidate_count summary_count min_invocations high_latency_ms invocation_scale latency_scale_ms])

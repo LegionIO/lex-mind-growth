@@ -24,9 +24,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   before do
-    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil)
+    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil)
     stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', [:attention])
-    governance.instance_variable_set(:@votes_store, {})
+    governance.instance_variable_get(:@votes_store).set({})
     stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
     allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension) do |base_path:, **|
       File.write(File.join(base_path, 'generated.rb'), '# generated scaffold')

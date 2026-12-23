@@ -3,7 +3,7 @@
 RSpec.describe Legion::Extensions::MindGrowth::Client do
   subject(:client) { described_class.new }
 
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   describe '#initialize' do
     it 'instantiates without arguments' do

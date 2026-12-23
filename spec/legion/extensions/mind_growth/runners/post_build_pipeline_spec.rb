@@ -6,7 +6,7 @@ RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
   let(:orchestrator) { Legion::Extensions::MindGrowth::Runners::Orchestrator }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
-  before { proposer.instance_variable_set(:@proposal_store, nil) }
+  before { proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   include_context 'a demonstrated sensory phase'
 
@@ -119,7 +119,7 @@ RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
 
     it 'does not replace a proposal removed from the store during measurement' do
       allocator.probe = lambda do |phase:, run:|
-        proposer.instance_variable_set(:@proposal_store, Legion::Extensions::MindGrowth::Helpers::ProposalStore.new(rehydrate: false)) if run
+        proposer.instance_variable_get(:@proposal_store).set(Legion::Extensions::MindGrowth::Helpers::ProposalStore.new(rehydrate: false)) if run
         host_operation.call(phase: phase, run: run)
       end
       expect(orchestrator.post_build_pipeline(proposal_id: proposal.id)).to include(success: false, activated: false, reason: :stale_proposal)

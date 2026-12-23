@@ -4,7 +4,34 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
   subject(:proposer) { described_class }
 
   # Reset the memoized proposal store between examples
-  before { proposer.instance_variable_set(:@proposal_store, nil) }
+  before { proposer.instance_variable_get(:@proposal_store).set(nil) }
+
+  it 'does not lose a proposal if an older initial cache read finishes last' do
+    persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+    reader = instance_double(persistence, save_proposal: true)
+    allow(persistence).to receive(:new).and_return(reader)
+    ready = Queue.new
+    release = Queue.new
+    first_read = Concurrent::AtomicBoolean.new(true)
+    allow(reader).to receive(:load_all_proposals) do
+      if first_read.make_false
+        ready << true
+        raise 'cache read was not released' unless release.pop(timeout: 5)
+      end
+      {}
+    end
+    first = Thread.new { proposer.propose_concept(name: 'lex-first', enrich: false) }
+    begin
+      expect(ready.pop(timeout: 2)).to be(true)
+      second = Thread.new { proposer.propose_concept(name: 'lex-second', enrich: false) }
+      expect(second.join(2)).to be(second)
+    ensure
+      release << true
+      first.value
+      second&.value
+    end
+    expect(proposer.list_proposals[:proposals].map { |record| record[:name] }).to contain_exactly('lex-first', 'lex-second')
+  end
 
   describe '.analyze_gaps' do
     it 'returns success: true' do
@@ -145,7 +172,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
           expect(proposer.propose_concept(name: 'lex-plain')[:proposal][:helpers]).to be_empty
           expect(Legion::LLM).not_to have_received(:chat)
           expect(proposer.log).not_to have_received(:unknown)
-          proposer.instance_variable_set(:@proposal_store, nil)
+          proposer.instance_variable_get(:@proposal_store).set(nil)
           expect(proposer.propose_concept(name: 'lex-enriched', enrich: true)[:proposal][:helpers]).not_to be_empty
           expect(Legion::LLM).to have_received(:chat).once
           expect(proposer.log).to have_received(:unknown).once
