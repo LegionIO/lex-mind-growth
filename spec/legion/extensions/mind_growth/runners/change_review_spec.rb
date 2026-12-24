@@ -25,7 +25,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_change
     Legion::Settings.with_overlay(data: { tenant_id: 'tenant' }) do
       expect(growth.review_changes(tenant_id: 'other', findings: [red])).to include(success: true, measured: false, checks: [issue], recoveries: [])
     end
-    expect(reader).to have_received(:technical_findings).with(tenant_id: 'tenant', since: kind_of(Time), limit: 5)
+    expect(reader).to have_received(:technical_findings).with(tenant_id: 'tenant', since: kind_of(Time), limit: 256)
     item = growth.dream_agenda_items[:items].first
     expect(item[:content]).to include(model: :repository_change, question: a_string_including('example/project#8'))
     expect(item.dig(:content, :description)).to include('No failing check')
@@ -43,7 +43,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_change
     expect(item.dig(:content, :evidence)).not_to have_key(:task_id)
   end
 
-  it 'retracts an issue only for a newer matching closure without granting recovery credit' do
+  it 'ranks measured failures first and supplies the bounded pool before a dream removes reviewed questions' do
+    questions = Array.new(8) do |i|
+      issue.merge(source_id: "issue-#{i}", evidence_id: "issue-#{i}:revision", task_id: i + 20, number: i + 20)
+    end
+    allow(reader).to receive(:technical_findings).and_return(success: true, findings: [*questions.first(6), red, *questions.drop(6)])
+    expect(growth.review_changes[:checks]).to eq([red, *questions.first(4)])
+    expect(growth.dream_agenda_items[:items].size).to eq(9)
+    expect { growth.review_changes(limit: 0) }.to raise_error(ArgumentError, /change review limit/)
+    Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { history_limit: 7 } } }) do
+      expect(growth.review_changes(limit: 50)[:checks].size).to eq(7)
+      expect(growth.dream_agenda_items[:items].size).to eq(7)
+    end
+  end
+
+  it 'keeps an issue open when a bare closure claim lacks independent verification' do
     merged = red.merge(closes: [8], score: 1.0, checks: { passed: 2, failed: 0 })
     allow(reader).to receive(:technical_findings).and_return(
       { success: true, findings: [merged.merge(repository: 'other/project'), issue] },
@@ -51,7 +65,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_change
       { success: true, findings: [issue.merge(occurred_at: '2025-03-04T01:01:01Z'), merged] }
     )
     expect(growth.review_changes[:checks]).to eq([issue])
-    expect(growth.review_changes).to include(checks: [], recoveries: [])
+    expect(growth.review_changes).to include(checks: [issue], recoveries: [], references: [])
     expect(growth.review_changes[:checks].size).to eq(1)
   end
 

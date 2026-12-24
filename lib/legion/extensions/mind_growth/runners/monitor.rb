@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'time'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
@@ -8,6 +7,7 @@ require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
 require 'legion/extensions/mind_growth/helpers/technical_review'
 require 'legion/extensions/mind_growth/helpers/workflow_review'
+require 'legion/extensions/mind_growth/helpers/repository_review'
 
 module Legion
   module Extensions
@@ -97,14 +97,15 @@ module Legion
             definition :review_changes,
                        desc: 'Read independent checks for tracked repository changes on this installation.',
                        remote_invocable: false, mcp_exposed: false,
-                       inputs: {},
+                       inputs: { limit: { type: :integer, required: false } },
                        outputs: {
                          success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
-                         checks: { type: :array }, recoveries: { type: :array }
+                         checks: { type: :array }, recoveries: { type: :array }, references: { type: :array },
+                         eligibility: { type: :array }, reference_status: { type: :symbol }, historical_checks: { type: :array }
                        }
           end
 
-          def review_changes(**)
+          def review_changes(limit: nil, **)
             growth = settings
             policy = growth[:workflow_review]
             return unmeasured(reason: :disabled, operation: :review_changes) unless growth[:enabled] == true && policy[:enabled] == true
@@ -119,15 +120,13 @@ module Legion
             return unmeasured(reason: :eval_unavailable, operation: :review_changes) unless client.respond_to?(:technical_findings)
 
             limits = growth[:technical_review]
-            validate_counts!(section: :technical_review, values: limits, keys: %i[max_checks window_seconds])
-            report = client.technical_findings(tenant_id: tenant, limit: limits[:max_checks], since: Time.now.utc - limits[:window_seconds])
+            validate_counts!(section: :technical_review, values: limits, keys: %i[max_checks history_limit window_seconds min_failures citation_limit])
+            reader = Legion::Extensions::MindGrowth::Helpers::RepositoryReview.new(policy: limits, limit: limit)
+            since = Time.now.utc - limits[:window_seconds]
+            report = client.technical_findings(tenant_id: tenant, limit: limits[:history_limit], since: since)
             return unmeasured(reason: report[:reason], operation: :review_changes) unless report[:success] == true
 
-            rows = report.fetch(:findings).first(limits[:max_checks]).uniq { |finding| finding.fetch(:source_id) }
-            checks = rows.select { |row| actionable_change?(row: row, rows: rows) }
-            measured = rows.any? { |row| row[:verified] == true }
-            log.debug { "operation=review_changes received=#{rows.size} actionable=#{checks.size} measured=#{measured}" }
-            { success: true, measured: measured, checks: checks, recoveries: [], reason: rows.empty? ? :insufficient_evidence : :observed }
+            reader.summarize(findings: report.fetch(:findings), tenant_id: tenant, since: since)
           end
 
           def health_check(extension:, **)
@@ -225,20 +224,11 @@ module Legion
 
           private
 
-          def actionable_change?(row:, rows:)
-            return row[:verified] == true && row[:score] == 0.0 && row.dig(:checks, :failed).to_i.positive? if row[:kind] == 'merged_pull_request'
-            return false unless row[:kind] == 'open_issue' && row[:verified] == false && row[:score].nil?
-
-            # A later merge may close an issue, but that is not a verified recovery.
-            rows.none? do |change|
-              change[:kind] == 'merged_pull_request' && change[:repository] == row[:repository] &&
-                Array(change[:closes]).include?(row[:number]) && Time.iso8601(change[:occurred_at]) > Time.iso8601(row[:occurred_at])
-            end
-          end
-
           def unmeasured(reason:, operation: :review_outcomes)
             log.debug { "operation=#{operation} measured=false reason=#{reason}" }
             result = { success: false, measured: false, reason: reason, checks: [], recoveries: [] }
+            return result.merge(references: [], eligibility: [], reference_status: reason, historical_checks: []) if operation == :review_changes
+
             operation == :review_outcomes ? result.merge(invocation_count: 0, failure_count: 0) : result
           end
 

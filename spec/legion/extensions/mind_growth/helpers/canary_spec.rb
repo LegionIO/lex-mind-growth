@@ -10,7 +10,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
   let(:source) { "expect(2 + 2).to eq(5)\n" }
   let(:revised) { "expect(2 + 2).to eq(4)\n" }
   let(:edits) { [{ path: path, before: 'eq(5)', after: 'eq(4)' }] }
-  let(:response) { Struct.new(:message).new({ content: Legion::JSON.dump({ edits: edits }) }) }
+  let(:response) { { valid: true, data: { edits: edits }, metadata: { stop: { reason: :end_turn } } } }
   let(:manifest) { [{ path: path, sha256: Digest::SHA256.hexdigest(source) }] }
   let(:scope) do
     { repository: 'example/project', source: 'operator', base_revision: 'b' * 40,
@@ -33,7 +33,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     allow(Legion::Extensions::Codegen::Client).to receive(:new).and_return(editor)
     allow(editor).to receive(:apply_proposal).with(sources: { path => source }, edits: edits).and_return(success: true, sources: { path => revised })
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:chat).and_return(response)
+    allow(Legion::LLM).to receive(:structured).and_return(response)
   end
 
   it 'uses the normal route, writes one inert proposal, and leaves the original untouched' do
@@ -46,11 +46,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     expect(File.read(@source)).to eq(source)
     expect(report.inspect).not_to include('eq(4)')
     expect(described_class.new.run).to include(candidate_id: candidate[:candidate_id], generated: false)
+    expect(client.run_growth_cycle).to include(status: 'task.skipped', canary: include(generated: false))
     expect(client.growth_status[:canary]).to include(generated: false, verified: false)
-    expect(Legion::LLM).to have_received(:chat).once do |**options|
-      expect(options).to include(model: nil, provider: nil, tools: [], debate: false, max_tokens: 8192)
-      expect(options[:message]).not_to include('independent reference')
-      expect(options[:message]).to include(scope[:objective])
+    expect(Legion::LLM).to have_received(:structured).once do |**options|
+      expect(options).to include(tools: [], thinking: { enabled: false }, tool_choice: { mode: :none }, debate: false,
+                                 include_metadata: true, max_tokens: 8192)
+      expect(options.keys & %i[model provider]).to be_empty
+      expect(options.dig(:schema, :schema, :properties, :edits, :maxItems)).to eq(16)
+      expect(options.dig(:schema, :schema, :properties, :edits, :items, :properties, :path, :enum)).to eq([path])
+      expect(options.fetch(:messages).last.fetch(:content)).not_to include('independent reference')
+      expect(options.fetch(:messages).last.fetch(:content)).to include(scope[:objective])
     end
   end
 
@@ -59,21 +64,30 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     stub_const('Legion::Extensions::Eval::Client', Class.new)
     allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(evaluator)
     expect(client.compare_candidate(reference: {})).to include(success: false, reason: :not_started)
-    expect(Legion::LLM).not_to have_received(:chat)
+    expect(Legion::LLM).not_to have_received(:structured)
     client.run_growth_cycle
     reference = { path => "expect(4).to eq(4)\n" }
     expect(evaluator).to receive(:compare_fixtures).with(before: { path => source }, candidate: { path => revised }, reference: reference)
                                                    .and_return(success: true, verified: true)
     measured = client.compare_candidate(reference: reference)
     expect(measured).to include(assessment: { success: true, verified: true }, activated: false, verified: false)
-    expect(Legion::LLM).to have_received(:chat).once
+    expect(Legion::LLM).to have_received(:structured).once
   end
 
   it 'keeps unattended inventory, swarm and quorum builds out of an approved canary' do
     expect(Legion::Extensions::MindGrowth::Runners::Builder).not_to receive(:build_extension)
     result = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(proposal_ids: ['elsewhere'], force: true)
     expect(result).to include(success: false, error: :canary_only, builds: [])
-    expect(Legion::LLM).not_to have_received(:chat)
+    expect(Legion::LLM).not_to have_received(:structured)
+  end
+
+  it 'leaves the admission available when the host is draining' do
+    Legion::Settings.with_overlay(client: { shutting_down: true }) do
+      expect(client.run_growth_cycle).to include(status: 'task.skipped', error: :shutting_down)
+    end
+    expect(Dir.glob('attempt-*.json', base: @root)).to be_empty
+    expect(Legion::LLM).not_to have_received(:structured)
+    expect(client.run_growth_cycle).to include(success: true)
   end
 
   it 'abstains after a revoked approval, a changed source or an older Codegen install' do
@@ -85,7 +99,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     File.write(@source, source)
     allow(Legion::Extensions::Codegen::Client).to receive(:new).and_return(Object.new)
     expect(client.run_growth_cycle).to include(error: :codegen_unavailable)
-    expect(Legion::LLM).not_to have_received(:chat)
+    expect(Legion::LLM).not_to have_received(:structured)
   end
 
   it 'rejects duplicate input files, traversal, unapproved revisions, and symlinks before inference' do
@@ -97,11 +111,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     File.symlink(@source, File.join(@root, 'source', 'link.rb'))
     scope[:files] = [allowed.merge(path: 'link.rb')]
     expect(client.run_growth_cycle).to include(error: :invalid_snapshot)
-    expect(Legion::LLM).not_to have_received(:chat)
+    expect(Legion::LLM).not_to have_received(:structured)
   end
 
   it 'withholds the proposal if its source changes during the request' do
-    allow(Legion::LLM).to receive(:chat) do
+    allow(Legion::LLM).to receive(:structured) do
       File.write(@source, "operator changed this file\n")
       response
     end
@@ -113,7 +127,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     allow(editor).to receive(:apply_proposal).and_return(success: false, reason: :outside_scope)
     expect(client.run_growth_cycle).to include(error: :outside_scope)
     expect(client.run_growth_cycle).to include(error: :already_attempted)
-    expect(Legion::LLM).to have_received(:chat).once
+    expect(Legion::LLM).to have_received(:structured).once
     expect(Dir.glob('candidate-*.json', base: @root)).to be_empty
   end
 
@@ -121,7 +135,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: source.bytesize } } }) do
       expect(client.run_growth_cycle).to include(error: :input_too_large)
     end
-    expect(Legion::LLM).not_to have_received(:chat)
+    expect(Legion::LLM).not_to have_received(:structured)
     Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { output_bytes: 12 } } }) do
       expect(client.run_growth_cycle).to include(error: :output_too_large)
     end
@@ -135,7 +149,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     allow(monitor).to receive(:review_workflow).and_return({ checks: [row.merge(relationship_id: 9)] }, { checks: [row] }, { checks: [] })
     expect(client.run_growth_cycle(relationship_id: 9)).to include(error: :no_matching_evidence)
     expect(client.run_growth_cycle).to include(error: :stale_scope)
-    expect(Legion::LLM).to have_received(:chat).once
+    expect(Legion::LLM).to have_received(:structured).once
     expect(Dir.glob('candidate-*.json', base: @root)).to be_empty
   end
 
@@ -147,9 +161,175 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     )
     expect(client.run_growth_cycle).to include(error: :no_matching_evidence)
     expect(client.run_growth_cycle).to include(success: true)
-    expect(Legion::LLM).to have_received(:chat).once do |**options|
-      expect(options[:message]).to include('exact')
-      expect(options[:message]).not_to include('untrusted label')
+    expect(Legion::LLM).to have_received(:structured).once do |**options|
+      expect(options.fetch(:messages).last.fetch(:content)).to include('exact')
+      expect(options.fetch(:messages).last.fetch(:content)).not_to include('untrusted label')
+    end
+  end
+
+  it 'only sends the failed revision and checks for an independently linked historical case' do
+    scope.merge!(source: 'github', evidence_id: 'pr-withheld-sha')
+    key = scope[:evidence_id]
+    link = { repository: scope[:repository], eligible_reference: true, change_evidence_id: key }
+    episode = { failed_revisions: [scope[:base_revision]], check_name: 'unit', recovered_revision: 'withheld-repair' }
+    sample = { repository: scope[:repository], evidence_id: key, head_sha: 'withheld-head', episodes: [episode] }
+    report = { references: [link], historical_checks: [sample], checks: [] }
+    allow(Legion::Extensions::MindGrowth::Runners::Monitor).to receive(:review_changes).and_return(
+      report.merge(references: []), report.merge(historical_checks: []), report
+    )
+    2.times { expect(client.run_growth_cycle).to include(error: :no_matching_evidence) }
+    expect(client.run_growth_cycle).to include(success: true)
+    expect(Legion::LLM).to have_received(:structured).once do |**options|
+      expect(options.fetch(:messages).last.fetch(:content)).to include('unit', scope[:base_revision])
+      expect(options.fetch(:messages).last.fetch(:content)).not_to include('withheld')
+    end
+  end
+
+  context 'with a single authorized revision' do
+    let(:reference) { { path => "sealed independent control\n" } }
+    let(:evaluator) { double('independent static comparison') }
+    let(:second) { "expect(2 + 2).to eq(2 * 2)\n" }
+    let(:repair_edits) { [{ path: path, before: 'eq(5)', after: 'eq(2 * 2)' }] }
+    let(:repair) { response.merge(data: { edits: repair_edits }) }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 1 } } }) { example.run }
+    end
+
+    before do
+      stub_const('Legion::Extensions::Eval::Client', Class.new)
+      allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(evaluator)
+      allow(editor).to receive(:apply_proposal).with(sources: { path => source }, edits: repair_edits)
+                                               .and_return(success: true, sources: { path => second })
+      allow(Legion::LLM).to receive(:structured).and_return(response, repair)
+    end
+
+    def measured(text:, failed:)
+      checks = %i[scope syntax examples_preserved inert_actors isolated_settings].to_h { |name| [name, !failed.include?(name)] }
+      { status: failed.empty? ? :passed : :failed, passed: failed.empty?, checks: checks, source_digests: { path => Digest::SHA256.hexdigest(text) } }
+    end
+
+    def compare(text:, failed:, **attributes)
+      measurement = measured(text: text, failed: failed)
+      report = {
+        before: measured(text: source, failed: [:inert_actors]), candidate: measurement,
+        reference: measured(text: reference.fetch(path), failed: []),
+        verified: true, executed: false, method: 'static_fixture_checks',
+        status: measurement[:status], success: measurement[:passed]
+      }
+      allow(evaluator).to receive(:compare_fixtures).and_return(report.merge(attributes))
+      client.compare_candidate(reference: reference)
+    end
+
+    it 'persists the same two candidate IDs and the measured improvement without exposing the reference' do
+      first = client.run_growth_cycle.fetch(:canary)
+      original = File.read(File.join(@root, first[:artifact]))
+      rejection = compare(text: revised, failed: %i[inert_actors isolated_settings])
+      expect(rejection).to include(success: false, assessment_status: :failed)
+      expect(client.growth_status[:canary]).to include(revision_status: :ready)
+      expect(Legion::LLM).to have_received(:structured).once
+
+      next_proposal = described_class.new.run
+      expect(next_proposal).to include(original_candidate_id: first[:candidate_id], generated: true, verified: false, activated: false)
+      expect(next_proposal[:candidate_id]).not_to eq(first[:candidate_id])
+      expect(File.read(File.join(@root, first[:artifact]))).to eq(original)
+      expect(Legion::LLM).to have_received(:structured).twice do |**opts|
+        expect(opts.fetch(:messages).last.fetch(:content)).not_to include('sealed independent control', Digest::SHA256.hexdigest(reference.fetch(path)))
+        input = Legion::JSON.load(opts.fetch(:messages).last.fetch(:content))
+        next unless input[:previous]
+
+        expect(input[:previous]).to eq(edits: edits, failed_checks: %w[inert_actors isolated_settings])
+      end
+
+      success = compare(text: second, failed: [])
+      expect(success).to include(success: true, effect: :resolved, resolved_checks: %i[inert_actors isolated_settings], verified: false)
+      expect(described_class.new.run).to include(effect: :resolved, candidate_id: next_proposal[:candidate_id], generated: false)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
+        expect(described_class.new.run).to include(effect: :resolved, candidate_id: next_proposal[:candidate_id], generated: false)
+      end
+      expect(client.review_changes).not_to have_key(:canary_question)
+      expect(Legion::LLM).to have_received(:structured).twice
+    end
+
+    it 'withholds revisions after unassessed controls, unexpected execution, or a mismatched candidate digest' do
+      client.run_growth_cycle
+      expect(compare(text: revised, failed: [:syntax], verified: false)).to include(assessment_status: :unassessed)
+      expect(compare(text: revised, failed: [:syntax], executed: true)).to include(assessment_status: :unassessed)
+      expect(compare(text: 'different source', failed: [:syntax])).to include(assessment_status: :unassessed)
+      expect(described_class.new.run).to include(assessment_status: :unassessed, assessment_reason: :invalid_measurement, generated: false)
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+
+    it 'keeps a failed revision visible without a third generation' do
+      client.run_growth_cycle
+      compare(text: revised, failed: %i[inert_actors isolated_settings])
+      client.run_growth_cycle
+      grade = compare(text: second, failed: %i[isolated_settings examples_preserved])
+      expect(grade).to include(effect: :mixed, resolved_checks: [:inert_actors], regressed_checks: [:examples_preserved],
+                               unresolved_checks: [:isolated_settings])
+      expect(described_class.new.run).to include(effect: :mixed, generated: false, assessment_status: :failed)
+      question = client.review_changes.fetch(:canary_question)
+      expect(question).to include(candidate_id: grade[:candidate_id], question: a_string_including('populated defaults'))
+      expect(client.growth_status.dig(:canary, :technical_question)).to eq(question)
+      expect(Legion::Extensions::MindGrowth::Runners::Monitor.review_changes).not_to have_key(:canary_question)
+      expect(client.run_growth_cycle.inspect).not_to include(question[:question])
+      expect(client.dream_agenda_items.inspect).not_to include(grade[:candidate_id])
+      expect(Legion::LLM).to have_received(:structured).twice
+    end
+
+    it 'does not count an identical proposal as a revision' do
+      allow(Legion::LLM).to receive(:structured).and_return(response)
+      client.run_growth_cycle
+      compare(text: revised, failed: [:isolated_settings])
+      expect(client.run_growth_cycle).to include(success: false, error: :unchanged_candidate)
+      expect(client.growth_status[:canary]).to include(attempt_reason: 'unchanged_candidate', effect: :unassessed)
+      expect(described_class.new.run).to include(reason: :already_attempted)
+      expect(Legion::LLM).to have_received(:structured).twice
+    end
+
+    it 'allows one explicit recovery of an empty revision and leaves both prior admissions immutable' do
+      empty = { valid: false, raw: '', metadata: { stop: { reason: :end_turn }, tokens: { input: 100, output: 0 } } }
+      allow(Legion::LLM).to receive(:structured).and_return(response, empty, repair)
+      first = client.run_growth_cycle.fetch(:canary)
+      compare(text: revised, failed: [:isolated_settings])
+      expect(client.run_growth_cycle).to include(error: :empty_response)
+      expect(described_class.new.run).to include(reason: :already_attempted)
+      expect(Legion::LLM).to have_received(:structured).twice
+      previous = Dir.glob(File.join(@root, '*.json')).to_h { |file| [file, File.read(file)] }
+
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_recovery_attempts: 1 } } }) do
+        expect(client.growth_status[:canary]).to include(revision_status: :recovery_ready)
+        recovered = described_class.new.run
+        expect(recovered).to include(original_candidate_id: first[:candidate_id], generated: true, recovery: true,
+                                     effect: :unassessed, verified: false, activated: false)
+        expect(described_class.new.run).to include(recovery: true, candidate_id: recovered[:candidate_id], generated: false)
+        previous.each { |file, bytes| expect(File.read(file)).to eq(bytes) }
+      end
+      expect(Legion::LLM).to have_received(:structured).exactly(3).times
+    end
+
+    it 'rejects complete-looking JSON from a truncated run and cannot retry a failed recovery' do
+      cut = repair.merge(metadata: { stop: { reason: :max_tokens }, tokens: { input: 100, output: 8192 } })
+      allow(Legion::LLM).to receive(:structured).and_return(response, cut)
+      client.run_growth_cycle
+      compare(text: revised, failed: [:isolated_settings])
+      expect(client.run_growth_cycle).to include(error: :truncated)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_recovery_attempts: 1 } } }) do
+        expect(client.run_growth_cycle).to include(error: :truncated)
+        expect(client.run_growth_cycle).to include(error: :already_attempted)
+      end
+      expect(Legion::LLM).to have_received(:structured).exactly(3).times
+      expect(Dir.glob('revision-*.json', base: @root).grep(/\Arevision-[0-9a-f]{64}\.json\z/)).to be_empty
+    end
+
+    it 'does not permit an expanded budget' do
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_recovery_attempts: 2 } } }) do
+        expect { client.run_growth_cycle }.to raise_error(ArgumentError, /max_recovery_attempts/)
+      end
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 2 } } }) do
+        expect { client.run_growth_cycle }.to raise_error(ArgumentError, /max_revisions/)
+      end
+      expect(Legion::LLM).not_to have_received(:structured)
     end
   end
 end

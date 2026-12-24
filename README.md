@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.9
+**Version**: 0.3.10
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -134,7 +134,7 @@ reads confirmed results from the optional Eval 0.3.16 client. A full dream
 can ask what would reproduce an open issue, or which independent test to run
 after a measured failure on a pull request head. A merge alone awards no credit.
 The reader observes the configured tenant, time window and check limit.
-It does no network requests. Supplying an explicit inventory or requesting
+It reads stored receipts without contacting GitHub. Supplying an explicit inventory or requesting
 `technical_only: true` keeps this shared read off the conversation path.
 
 With Synapse 0.4.44, a route shared across repositories keeps each repository’s
@@ -142,6 +142,29 @@ measurements separate. A tracked failure already cited by a workflow check is
 attached to that question once. A passing change in a different repository
 cannot close it. A later passing change in the same one describes route health,
 without establishing that a previous defect was corrected.
+
+For a reference decision, use Eval 0.3.18's source-ordered history with
+Synapse 0.4.45 or later. `client.review_changes` exposes three views.
+
+* `eligibility` lists independent challenges, including pending or
+  unconfirmed results. `backfill: true` marks historical intake. It provides
+  no evidence of predicting a future merge.
+* `references` contains a change only when the exact stored Eval task,
+  relationship, repository, issue, closing commit, pull request head and
+  completed required checks agree with the independent Synapse decision.
+  An author's claim, an unrelated pass or an earlier closure followed by
+  a reopening cannot qualify.
+* `historical_checks` summarizes a complete history of repeated failures
+  across distinct commits followed by a successful run of the same required
+  check. Each change contributes one historical question even when several
+  checks failed. It never becomes a current failure or a partner grade.
+
+The local summary defaults to `technical_review.max_checks` per view.
+`client.review_changes(limit: 20)` requests more records within
+`technical_review.history_limit`. Full dreams examine the bounded pool
+before removing questions with signatures already present in the journal.
+Imagination still limits how many items enter a single dream.
+The separate source limits in Eval and Synapse also apply.
 
 ## Personal practice goals
 
@@ -673,16 +696,26 @@ Codegen 0.2.15 supplies the local edit validator.
 | `github` | `evidence_id` from `client.review_changes[:checks]` | Matching repository and Eval finding. For a measured failure, the approved revision must match the pull request head. |
 | `synapse` | `relationship_id` and ordered `task_ids` from `client.review_workflow[:checks]` | The selected episode must still be open. A repository-specific report must match the approved repository. |
 
+For historical practice, a GitHub scope may select a `historical_checks`
+receipt with a matching independent entry in `references`. Choose the exact
+failed commit in `episodes[].failed_revisions` as the approved base. The
+model receives the failing revision and check names. The successful commit,
+later measurements and closing change are withheld.
+
 The timer enters Legion’s normal runner without starting another task chain.
 For immediate local use, `client.run_growth_cycle` returns the same
 `result[:canary]`. Passing a different path, objective or claimed measurement
 to the runner cannot expand the approval. The generation request contains the
-objective, matching technical context and approved source. Normal model
-routing applies, with tools disabled.
+objective, matching technical context and approved source. Canary generation
+requires Legion LLM 0.16.90 or later for terminal metadata. It sends a
+structured edit schema through normal routing with thinking and tools disabled.
+Each attempt logs `gaia_llm_call` and `gaia_llm_result` with one call ID, the
+route, elapsed time, stop reason and token counts. Truncated replies cannot
+save edits, even if a partial reply parses as JSON.
 
 `canary_limits` defaults to six files, sixteen edits, 131,072 input bytes,
 65,536 output bytes and 8,192 output tokens. Before inference a local
-`attempt-<case>.json` records admission. The same case gets one attempt
+`attempt-<case>.json` records admission. The same case gets one initial attempt
 across restarts. If the attempt fails, inspect the error before authorizing
 another case. A valid proposal is stored in `candidate-<case>.json` as
 literal replacement edits. The source files stay unchanged.
@@ -696,12 +729,48 @@ p proposal.slice(:status, :reason, :candidate_id, :artifact, :files)
 `status: :proposed` means the scoped edits applied in memory and passed syntax
 validation. The host never installs, loads, tests, registers or activates this
 generated text. After generation, a separate local caller can use
-`client.compare_candidate(reference: reviewed_files)`. Eval 0.3.16 accepts
+`client.compare_candidate(reference: reviewed_files)`. Eval 0.3.17 or later accepts
 a map of relative paths to reviewed source text for its timer and YAML
 fixture comparison. Its `assessment[:verified]` checks whether the original
 and known fix separate. Inspect `assessment[:candidate][:checks]` and
 `assessment[:candidate][:passed]` for the candidate’s static result.
 No static result grants a behavioral pass or closes a workflow failure.
+
+### Request one measured revision
+
+Set `extensions.mind_growth.canary_limits.max_revisions` to `1` before the
+operator comparison to permit one correction. Its default of `0` leaves
+the proposal untouched. Keep the original case, objective and files fixed.
+The comparison binds all three exact source maps to independent controls.
+An invalid control, unsupported comparison or incomplete report remains
+unassessed. The host stores a separate result for each candidate.
+
+After a measured failure the next cycle can use the earlier edits and the
+names of failed checks to request one revised proposal against the same
+snapshot. It receives no reference text or reference digest. Original
+and revised candidate IDs remain distinct and both files remain inert.
+Repeat the independent comparison to see `resolved_checks`,
+`unresolved_checks`, `regressed_checks` and `effect`. A failed attempt or
+an unchanged proposal cannot trigger a third generation.
+
+An unresolved revised proposal produces one stable local question at
+`client.review_changes[:canary_question]`. A passing assessment removes the
+question. It stays out of the personal journal, ordinary goals and delivery
+grades. No result automatically enables or installs code.
+
+### Recover a revision with no candidate
+
+If a revision failed with `empty_response` or `truncated`, leave the case,
+source snapshot, comparison and both earlier attempt records intact.
+Set `extensions.mind_growth.canary_limits.max_recovery_attempts` to `1`
+alongside `max_revisions: 1`. Both budgets default to zero. The next cycle
+checks that the stored admission and failure match the same original
+candidate, case and failed criteria. A recovery requires an absent revision
+file. It has its own exclusive admission and permits at most one successful
+revision for the case. A failed recovery remains visible after restart.
+
+Run the independent comparison again for a newly saved revision. A successful
+generation alone provides no evidence that a failed check improved.
 
 ## Optional Swarm review
 

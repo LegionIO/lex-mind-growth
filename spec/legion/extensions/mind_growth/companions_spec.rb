@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.15', 'lex-eval' => '0.3.16', 'lex-synapse' => '0.4.44',
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.15', 'lex-eval' => '0.3.18', 'lex-synapse' => '0.4.45',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -35,7 +35,12 @@ RSpec.describe 'Mind Growth with companion extensions' do
       raise 'model must be inactive' if Legion::LLM.started?
       raise 'unexpected build opt-in' unless check.settings[:autonomous_build] == false
       raise 'unexpected scope' unless check.settings[:canary].nil?
+      raise 'unexpected revision budget' unless check.settings[:canary_limits][:max_revisions] == 0
       raise 'unexpected repository claim' unless approval.review_changes[:checks].empty?
+      unavailable = Legion::Extensions::Synapse::Client.new.issue_reviews(tenant_id: nil, since: Time.now.utc, limit: 1)
+      raise 'missing route produced a reference' unless !unavailable[:success] && unavailable[:reviews].empty?
+      invalid = Legion::Extensions::Eval::Client.new.compare_fixtures(before: {}, candidate: {}, reference: {})
+      raise 'missing controls graded' unless !invalid[:success] && !invalid[:executed] && !invalid[:verified] && invalid[:status] == :unassessed
       raise 'change review is remotely exposed' unless check.definition_for(:review_changes).slice(:remote_invocable, :mcp_exposed) == { remote_invocable: false, mcp_exposed: false }
       editor = Legion::Extensions::Codegen::Client.new
       sources = { 'target.rb' => "def state = :pending\n" }

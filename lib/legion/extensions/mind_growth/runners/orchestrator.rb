@@ -30,7 +30,7 @@ module Legion
                          existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
                          max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false }
                        },
-                       outputs: { success: { type: :boolean }, trace: { type: :object }, canary: { type: :object } }
+                       outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object } }
           end
 
           def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
@@ -188,11 +188,15 @@ module Legion
           end
 
           def run_canary(trace:)
-            result = Legion::Extensions::MindGrowth::Helpers::Canary.new.run
+            result = Legion::Extensions::MindGrowth::Helpers::Canary.new.run.except(:technical_question)
             trace[:steps] << result.merge(step: :canary)
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            if %i[already_attempted no_matching_evidence shutting_down].include?(result[:reason])
+              return { success: false, status: 'task.skipped', error: result[:reason], canary: result, trace: trace }
+            end
             return failure(trace, result[:reason]).merge(canary: result) unless result[:success]
+            return { success: true, status: 'task.skipped', canary: result, trace: trace } unless result[:generated]
 
             { success: true, canary: result, trace: trace }
           end

@@ -154,7 +154,9 @@ module Legion
           # decision keeps using the local technical receipts above.
           def observed_agenda(dream:)
             review = operational_agenda(dream: dream)
-            changes = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes
+            # Imagination removes previously reviewed signatures before it
+            # applies its own agenda limit. A display page would starve later checks.
+            changes = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(limit: settings[:technical_review][:history_limit])
             items = review.fetch(:items)
             changes.fetch(:checks).each do |row|
               # One failed check may also be cited in a Synapse prediction.
@@ -171,6 +173,7 @@ module Legion
                 items << change_item(row: row, dream: dream)
               end
             end
+            changes.fetch(:historical_checks).each { |row| items << history_item(row: row, dream: dream) }
             review
           end
 
@@ -208,6 +211,18 @@ module Legion
             evidence = row.slice(:repository, :number, :kind, :source_id, :evidence_id, :revision, :head_sha, :verified, :checks)
             content = { gap_name: label, model: :repository_change, description: description, question: question, evidence: evidence }
             { type: :architectural_gap, content: content, weight: row[:verified] ? dream[:max_agenda_weight] : dream[:min_agenda_weight] }
+          end
+
+          def history_item(row:, dream:)
+            label = "#{row[:repository]}##{row[:number]}"
+            checks = row[:episodes].map { |record| "#{record[:check_name].inspect} failed on #{record[:failures]} commits" }
+            content = {
+              model: :repository_history, gap_name: label, evidence: row,
+              description: "Earlier in #{label}, #{checks.join(' and ')}. A later commit passed each check.",
+              question: "Which regression test would catch the earlier failure in #{label} and pass on the first recovery?"
+            }
+            frequency = row[:episodes].map { |record| record[:failures] }.max.fdiv(row[:examined])
+            { type: :architectural_gap, content: content, weight: agenda_weight(deficit: frequency, dream: dream) }
           end
 
           def workflow_item(row:, dream:)

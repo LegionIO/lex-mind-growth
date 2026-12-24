@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/canary'
 
 module Legion
   module Extensions
@@ -70,7 +71,18 @@ module Legion
         # Monitor delegation
         def review_outcomes(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes(**)
         def review_workflow(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(**)
-        def review_changes(**)  = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(**)
+
+        # Only a local operator sees an unresolved canary. The shared runner
+        # serves technical inputs for dreams, never the operator's comparison.
+        def review_changes(**)
+          result = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(**)
+          canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
+          return result unless canary.settings[:canary] && canary.settings[:canary_limits][:max_revisions] == 1
+
+          question = canary.run(generate: false)[:technical_question]
+          question ? result.merge(canary_question: question) : result
+        end
+
         def health_check(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.health_check(**)
         def usage_stats(**)     = Legion::Extensions::MindGrowth::Runners::Monitor.usage_stats(**)
         def impact_score(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.impact_score(**)

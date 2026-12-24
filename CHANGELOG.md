@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.10] - 2026-12-24
+### Added
+- Check Eval’s required head results and issue timeline against the independently challenged Synapse relationship. An unverified closure, unresolved checks or a later reopening cannot supply a reference. Historical intake retains its backfill marker.
+- Review complete records of repeated failures followed by a later passing check as one historical question per change. Limit the operator summary separately from the bounded pool used for dream selection.
+- Allow one optional, independently prompted correction with `canary_limits.max_revisions` set to one. Store the two inert proposals and their static assessments separately. Report which checks changed and keep unresolved questions local to the operator.
+
+### Fixed
+- Request the edit schema through the native structured helper with reasoning and tools disabled. Distinguish truncation, empty output and malformed edits before storing a proposal. Correlate request and result logs with terminal usage and stop reason.
+- Permit one opt-in recovery when a measured revision ended empty or truncated before any candidate was saved. Keep all original receipts and enforce one successful revision at most.
+- Skip previously admitted cases on repeat ticks and keep incomplete evaluations, unsupported controls and unsuccessful generation attempts visible across restarts. The default revision budget is zero.
+
 ## [0.3.9] - 2026-12-24
 ### Added
 - Read confirmed repository findings from optional Eval 0.3.16. Open issues prompt investigation without becoming observed failures. Keep those checks separate from partner evidence and the local conversation path.
