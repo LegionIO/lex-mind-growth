@@ -44,6 +44,7 @@ module Legion
           end
 
           def revision_practice(generate:)
+            return if measured_interface?
             return unless @location && @decision[:strategy] == 'literal' && !@read_only
 
             practice = if File.exist?(@marker)

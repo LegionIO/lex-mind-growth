@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.17
+**Version** 0.3.18
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -932,6 +932,32 @@ revision may use it if the complete request fits. Otherwise it keeps the
 ordinary failed labels. Changing the approved evidence invalidates the
 earlier decision. The evidence grants no attempt, execution or activation.
 Earlier cases without this opt-in continue to use the original format.
+
+### Compare the behavior of a supported call
+
+With optional Eval 0.3.23 or later, a local operator can select a separate
+comparison for an existing, supported method that produces the wrong
+result. Before the first attempt, approve the exact caller and declaration
+file, a single statement location, the behavior to preserve and the ID of
+the independent measurements.
+
+```ruby
+scope[:comparison] = 'measured_public_interface'
+scope[:feedback_id] = evidence.id
+scope[:source] = 'operator'
+limits[:max_revisions] = 1
+limits[:max_recovery_attempts] = 0
+```
+
+Use the same local reviewer, approved observations and independent
+reference for both grades. Eval requires a distinguishable target and
+current public declarations. Operator review establishes whether the
+observations cover the intended behavior. An unmeasured call or an
+ambiguous target earns no pass. Only a bound numerical discrepancy
+on the original proposal can support the one literal revision.
+An oversized observation stops that revision before admission.
+This comparison never selects a strategy from previous cases, opens
+a recovery attempt, runs a candidate or grants activation.
 
 ### Request one measured revision
 

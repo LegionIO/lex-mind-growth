@@ -381,6 +381,94 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     expect(client.growth_status.dig(:canary, :assessment_status)).to eq(:passed)
   end
 
+  context 'with an operator-approved measured interface' do
+    let(:contract) { super().merge(method: 'measured_public_interface') }
+    let(:line) { 'printer.write(text)' }
+    let(:evidence_id) { '2' * 64 }
+    let(:scope) { super().merge(feedback_id: evidence_id) }
+    let(:measurements) { stub_const('Legion::Extensions::Eval::Helpers::InterfaceEvidence', Struct.new(:id)).new(evidence_id) }
+    let(:reader) { Legion::Extensions::MindGrowth::Client.new(fixture_measurements: measurements, public_interface: private_api) }
+    let(:attempted) { 'printer.show(text)' }
+    let(:detail) do
+      { source: 'trusted_host_control', measured: true, criterion: 'public_interface', control: 'records',
+        attempted_operation: 'show', expected_count: 2, observed_count: 1 }
+    end
+    let(:failure) do
+      candidate = measure({ path => source.sub(line, attempted) }, passed: false, public_interface: false)
+      compare.merge(candidate: candidate, success: false, status: :failed, measurement_id: evidence_id,
+                    counterexample: { evidence_id: evidence_id, observation: detail })
+    end
+
+    before do
+      measurements.class.define_singleton_method(:valid?) { |observation:, failures:| observation.is_a?(Hash) && failures.any? }
+      allow(Legion::LLM).to receive(:structured).and_return(reply(literal.merge(after: attempted)), reply(literal))
+      allow(evaluator).to receive(:compare_fixtures).and_return(failure, compare.merge(measurement_id: evidence_id))
+    end
+
+    it 'pins both measurements and restores the same one-use observation after restart' do
+      first = client.run_growth_cycle.fetch(:canary)
+      expect(local.compare_candidate(reference: reference)).to include(reason: :invalid_measurement)
+      expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed, failed_checks: [:public_interface])
+      direct = saved("assessment-#{first[:candidate_id]}")
+      expect(direct.dig(:feedback, :observation)).to eq(detail)
+      revised = client.run_growth_cycle.fetch(:canary)
+      expect(revised).to include(original_candidate_id: first[:candidate_id], feedback_digest: checksum(direct), assessment_status: :pending)
+      expect(revised[:decision]).to include(strategy: 'literal', feedback_id: evidence_id)
+      expect(local.compare_candidate(reference: reference)).to include(reason: :invalid_measurement)
+      expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :passed, effect: :resolved)
+      expect(saved("assessment-#{first[:candidate_id]}")).to eq(direct)
+      expect(saved("assessment-#{revised[:candidate_id]}")[:control_id]).to eq(direct[:control_id])
+      expect(client.growth_status[:canary]).to include(candidate_id: revised[:candidate_id], effect: :resolved, generated: false)
+      client.run_growth_cycle
+      expect(Legion::LLM).to have_received(:structured).twice
+    end
+
+    it 'withholds credit when the evaluator omits the approval on an otherwise passing report' do
+      allow(Legion::LLM).to receive(:structured).and_return(reply(literal))
+      allow(evaluator).to receive(:compare_fixtures).and_return(compare)
+      client.run_growth_cycle
+      expect(reader.compare_candidate(reference: reference)).to include(success: false, assessment_status: :unassessed)
+      expect(client.growth_status[:canary]).to include(assessment_status: :unassessed)
+      client.run_growth_cycle
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+
+    it 'cannot change the saved direct verdict or substitute a different measurement' do
+      first = client.run_growth_cycle.fetch(:canary)
+      expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+      name = "assessment-#{first[:candidate_id]}"
+      grade = saved(name)
+      store(name, grade.merge(assessment_status: 'passed', failed_checks: []))
+      expect(client.growth_status[:canary]).to include(assessment_status: :unassessed)
+      store(name, grade.except(:measurement_binding))
+      expect(client.growth_status[:canary]).to include(assessment_status: :unassessed)
+      store(name, grade)
+      scope[:feedback_id] = '4' * 64
+      expect(client.growth_status[:canary]).to include(reason: :stale_decision)
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+
+    it 'allows no correction without an independently measured difference' do
+      allow(evaluator).to receive(:compare_fixtures).and_return(failure.except(:counterexample))
+      client.run_growth_cycle
+      expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+      expect(client.growth_status[:canary]).to include(revision_status: :held, reason: :missing_feedback)
+      client.run_growth_cycle
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+
+    it 'rejects absent permission, the wrong evidence source and additional recovery before admission' do
+      scope.delete(:feedback_id)
+      expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+      scope.merge!(feedback_id: evidence_id, source: 'github')
+      expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+      scope[:source] = 'operator'
+      settings[:canary_limits][:max_recovery_attempts] = 1
+      expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+      expect(Legion::LLM).not_to have_received(:structured)
+    end
+  end
+
   context 'with a rejected original and one approved revision' do
     let(:settings) { super().merge(canary_limits: { max_revisions: 1 }) }
     let(:first) { 'printer.show(text)' }

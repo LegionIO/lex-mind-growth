@@ -9,16 +9,49 @@ module Legion
         module RevisionFeedback
           private
 
+          def measured_interface?
+            @scope[:comparison] == 'measured_public_interface'
+          end
+
+          def valid_measurement_scope?
+            return true unless measured_interface?
+
+            @scope[:source] == 'operator' && @scope[:location] && valid_checksum?(value: @scope[:feedback_id]) &&
+              @limits[:max_recovery_attempts].zero?
+          end
+
+          def measurement_options
+            return { comparison: @scope[:comparison], fixture_measurements: @measurements, measurement_id: @decision[:feedback_id] } if measured_interface?
+            return { fixture_measurements: @measurements } if @measurements && ((@target && !@diagnostic) || feedback_review?)
+
+            {}
+          end
+
+          # Pin both verdicts to the approved probe, including a direct pass
+          # where no counterexample is expected.
+          def measurement_binding(record:)
+            digest(value: [@decision[:feedback_id], record.except(:measurement_binding, :feedback)])
+          end
+
+          def current_measurement?(record:)
+            !measured_interface? || (record[:measurement_binding] == measurement_binding(record: record) &&
+              record[:baseline_failed_checks] == ['public_interface'])
+          end
+
           def approve_feedback
-            return true unless @scope.key?(:feedback_id)
-            return false unless @scope[:source] == 'operator' && @scope[:comparison] == 'static_public_interface'
+            return !measured_interface? unless @scope.key?(:feedback_id)
+            return false unless @scope[:source] == 'operator' && (measured_interface? || @scope[:comparison] == 'static_public_interface')
             return false unless valid_checksum?(value: @scope[:feedback_id])
 
             @decision[:feedback_id] = @scope[:feedback_id]
           end
 
           def feedback_review?
-            return false unless @location && @decision[:feedback_id] && @public_interface && !@parent && @limits[:max_revisions] == 1
+            !@parent && @limits[:max_revisions] == 1 && approved_measurement?
+          end
+
+          def approved_measurement?
+            return false unless @location && @decision[:feedback_id] && @public_interface
 
             # Public interface observations are optional on older Eval clients.
             defined?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) &&
@@ -31,6 +64,7 @@ module Legion
             approved = @decision.fetch(:feedback_id)
             return unless report[:counterexample] in { evidence_id: ^approved, observation: Hash => detail, **nil }
             return unless eligible_detail?(detail: detail, failures: row[:failed_checks])
+            return if measured_interface? && detail[:measured] != true
 
             # Include the full parent verdict, control and evidence in the binding.
             envelope = { observation: detail, binding: digest(value: [approved, row, detail]) }
@@ -41,6 +75,7 @@ module Legion
             return true unless @direct_record&.key?(:feedback)
             return false unless @decision[:feedback_id] && @direct_record[:feedback] in { observation: Hash => detail, binding: String => id, **nil }
             return false unless eligible_detail?(detail: detail, failures: @direct_record[:failed_checks])
+            return false if measured_interface? && detail[:measured] != true
             return false unless id == digest(value: [@decision[:feedback_id], @direct_record.except(:feedback), detail])
 
             @feedback = detail
@@ -59,6 +94,8 @@ module Legion
                 @feedback_digest = @direct_grade
                 return input
               end
+              # The ordinary input limit must stop this revision before admission.
+              return input if measured_interface?
             end
             json_dump(context)
           end
@@ -73,7 +110,7 @@ module Legion
           end
 
           def feedback_link?(saved:, admission:)
-            return true unless saved.key?(:feedback_digest) || admission.key?(:feedback_digest)
+            return !@parent || !measured_interface? unless saved.key?(:feedback_digest) || admission.key?(:feedback_digest)
             return false unless @parent && @feedback && @direct_grade
             return false unless saved[:feedback_digest] == @direct_grade && admission[:feedback_digest] == @direct_grade
 

@@ -88,6 +88,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RevisionFeedback do
     expect(reader.send(:feedback_review?)).to be_falsey
   end
 
+  it 'holds an oversized measured correction at the existing input limit without removing the evidence' do
+    scope[:comparison] = 'measured_public_interface'
+    reader.send(:attach_feedback, row: grade, report: report)
+    expect(restore(grade)).to eq(detail)
+    reader.instance_variable_set(:@parent, grade)
+    limits[:input_bytes] = Legion::JSON.dump(request).bytesize
+    input = reader.send(:feedback_input, context: request)
+    expect(input.bytesize).to be > limits[:input_bytes]
+    expect(Legion::JSON.load(input)[:counterexample]).to eq(detail)
+    expect(reader.instance_variable_get(:@feedback_digest)).to be_nil
+    expect(reader.send(:feedback_link?, saved: {}, admission: {})).to be(false)
+  end
+
   it 'does not project an observation declined by the Eval contract' do
     expect(observation_class).to receive(:valid?).with(observation: detail, failures: [:public_interface]).and_return(false)
     reader.send(:attach_feedback, row: grade, report: report)

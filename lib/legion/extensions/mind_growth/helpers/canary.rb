@@ -222,6 +222,12 @@ module Legion
                   end
             return if !api && (@public_interface || @contract[:method] == 'static_public_interface')
 
+            if measured_interface?
+              return unless api && approved_measurement?
+
+              api << @decision[:feedback_id]
+            end
+
             files = reference.sort.to_h.transform_values { |text| Digest::SHA256.hexdigest(text) }
             digest(value: [@contract[:method], files, api])
           end
@@ -245,6 +251,7 @@ module Legion
 
             record = read_record(path: File.join(@root, "assessment-#{id}.json"))
             return false unless record.is_a?(Hash) && !record[:original_candidate_id] && record[:control_id] == control
+            return false unless current_measurement?(record: record)
 
             review = Legion::Extensions::MindGrowth::Helpers::CandidateReview.restore(
               record: record, case_id: @case_id, candidate_id: id, contract: @contract, comparison: @scope[:comparison]
@@ -259,13 +266,17 @@ module Legion
               return unavailable.merge(reason: :invalid_measurement)
             end
 
-            options = {}
-            options[:fixture_measurements] = @measurements if @measurements && ((@target && !@diagnostic) || feedback_review?)
+            options = measurement_options
             options[:public_interface] = @public_interface if @public_interface
             evaluator = Legion::Extensions::Eval::Client.new(**options)
             return unavailable unless evaluator.respond_to?(:compare_fixtures)
 
-            evaluator.compare_fixtures(before: @sources, candidate: @candidate, reference: reference)
+            report = evaluator.compare_fixtures(before: @sources, candidate: @candidate, reference: reference)
+            if measured_interface? && (!report.is_a?(Hash) || (report[:verified] && report[:measurement_id] != @decision[:feedback_id]))
+              return unavailable.merge(reason: :invalid_measurement)
+            end
+
+            report
           end
 
           def assessed(state:)
@@ -288,6 +299,7 @@ module Legion
             record = read_record(path: path)
             return record unless @scope[:comparison] && record.is_a?(Hash)
             return unless record[:original_candidate_id] == original
+            return unless current_measurement?(record: record)
             return if original && !parent_control?(id: original, control: record[:control_id])
 
             unless original
@@ -323,6 +335,7 @@ module Legion
               assessment, method: @contract[:method], criteria: @contract[:requirements].keys, executed: false
             )
             row[:control_id] = @control if @control
+            row[:measurement_binding] = measurement_binding(record: row) if measured_interface?
             attach_feedback(row: row, report: report) if feedback_review?
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(row)) }
             log.info "operation=compare_candidate candidate_id=#{candidate} status=#{assessment[:assessment_status]} " \
@@ -341,6 +354,7 @@ module Legion
             # Turning off further revisions must not resurrect the old result.
             return state if @limits[:max_revisions].zero? && !File.exist?(candidate)
             return hold(reason: :stale_feedback) unless restore_feedback
+            return state.merge(revision_status: :held, reason: :missing_feedback) if measured_interface? && !@feedback
 
             marker = File.join(@root, "revision-attempt-#{@case_id}.json")
             return state.merge(revision_status: :ready) unless generate || File.exist?(candidate) || File.exist?(marker)
@@ -423,6 +437,7 @@ module Legion
 
             @scope = json_load(json_dump(growth[:canary]))
             return hold(reason: :invalid_scope) unless approved_scope?
+            return hold(reason: :invalid_feedback) unless valid_measurement_scope?
 
             @contract = Legion::Extensions::MindGrowth::Helpers::CandidateReview.contract(method: @scope[:comparison])
             return hold(reason: :unsupported_comparison) unless @contract

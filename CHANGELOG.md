@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.18] - 2026-12-24
+### Added
+- Bind a local measured public-call comparison to the original observations and independent controls. Permit one explicitly authorized correction only after an observed discrepancy. Preserve earlier static cases and refuse missing, stale or ambiguous measurements.
+
 ## [0.3.17] - 2026-12-24
 ### Added
 - Let a local operator attach one independently measured discrepancy to an already authorized public-call revision. Preserve the original controls, input budget and admission limits on restart.
