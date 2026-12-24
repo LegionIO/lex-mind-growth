@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.16
+**Version** 0.3.17
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -911,6 +911,27 @@ For GitHub input, matching outstanding failures on distinct change heads
 can supply `recurring_checks` from the same repository and relationship.
 The advisory keeps check names in data and never grants permission to edit.
 Its original citations survive later polls without renewing an admission.
+
+### Give a failed public call one measured observation
+
+For a new operator case using Eval 0.3.22, a reviewer may pin an
+`InterfaceEvidence` object before the first scheduled attempt. Its digest
+must come from the independent local probe. Never include the reviewed
+answer or the probe implementation in the generation manifest.
+
+```ruby
+scope[:feedback_id] = evidence.id
+# Only after the direct proposal is pending, use the local reviewer.
+reviewer = Legion::Extensions::MindGrowth::Client.new(public_interface: api, fixture_measurements: evidence)
+result = reviewer.compare_candidate(reference: reviewed_files)
+```
+
+The original case ID, method and reference stay fixed. A verified direct
+failure can retain one discrepancy in its local assessment. A permitted
+revision may use it if the complete request fits. Otherwise it keeps the
+ordinary failed labels. Changing the approved evidence invalidates the
+earlier decision. The evidence grants no attempt, execution or activation.
+Earlier cases without this opt-in continue to use the original format.
 
 ### Request one measured revision
 

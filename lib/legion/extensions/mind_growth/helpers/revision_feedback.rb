@@ -1,0 +1,87 @@
+# frozen_string_literal: true
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # The optional operator measurement explains an existing failed grade.
+        # It never creates a comparison, grants a revision or changes practice.
+        module RevisionFeedback
+          private
+
+          def approve_feedback
+            return true unless @scope.key?(:feedback_id)
+            return false unless @scope[:source] == 'operator' && @scope[:comparison] == 'static_public_interface'
+            return false unless valid_checksum?(value: @scope[:feedback_id])
+
+            @decision[:feedback_id] = @scope[:feedback_id]
+          end
+
+          def feedback_review?
+            return false unless @location && @decision[:feedback_id] && @public_interface && !@parent && @limits[:max_revisions] == 1
+
+            # Public interface observations are optional on older Eval clients.
+            defined?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) &&
+              @measurements.instance_of?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) && @measurements.id == @decision[:feedback_id]
+          end
+
+          def attach_feedback(row:, report:)
+            return unless @measurements && row[:assessment_status] == :failed && report[:verified] && report[:executed] == false
+
+            approved = @decision.fetch(:feedback_id)
+            return unless report[:counterexample] in { evidence_id: ^approved, observation: Hash => detail, **nil }
+            return unless eligible_detail?(detail: detail, failures: row[:failed_checks])
+
+            # Include the full parent verdict, control and evidence in the binding.
+            envelope = { observation: detail, binding: digest(value: [approved, row, detail]) }
+            row[:feedback] = envelope if json_dump(row.merge(feedback: envelope)).bytesize <= @limits[:output_bytes]
+          end
+
+          def restore_feedback
+            return true unless @direct_record&.key?(:feedback)
+            return false unless @decision[:feedback_id] && @direct_record[:feedback] in { observation: Hash => detail, binding: String => id, **nil }
+            return false unless eligible_detail?(detail: detail, failures: @direct_record[:failed_checks])
+            return false unless id == digest(value: [@decision[:feedback_id], @direct_record.except(:feedback), detail])
+
+            @feedback = detail
+          end
+
+          def eligible_detail?(detail:, failures:)
+            # Earlier optional Eval releases have no interface observation contract.
+            defined?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) &&
+              Legion::Extensions::Eval::Helpers::InterfaceEvidence.valid?(observation: detail, failures: failures)
+          end
+
+          def feedback_input(context:)
+            if @parent && @feedback
+              input = json_dump(context.merge(counterexample: @feedback))
+              if input.bytesize <= @limits[:input_bytes]
+                @feedback_digest = @direct_grade
+                return input
+              end
+            end
+            json_dump(context)
+          end
+
+          def current_feedback?
+            return true unless @parent && @feedback
+
+            grade = read_record(path: File.join(@root, "assessment-#{@parent[:candidate_id]}.json"))
+            return false unless grade.is_a?(Hash) && digest(value: grade) == @direct_grade
+
+            !@feedback_admission || digest(value: read_record(path: @marker)) == @feedback_admission
+          end
+
+          def feedback_link?(saved:, admission:)
+            return true unless saved.key?(:feedback_digest) || admission.key?(:feedback_digest)
+            return false unless @parent && @feedback && @direct_grade
+            return false unless saved[:feedback_digest] == @direct_grade && admission[:feedback_digest] == @direct_grade
+
+            @feedback_digest = @direct_grade
+            @feedback_admission = digest(value: admission)
+          end
+        end
+      end
+    end
+  end
+end

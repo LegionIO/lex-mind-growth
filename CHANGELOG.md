@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.17] - 2026-12-24
+### Added
+- Let a local operator attach one independently measured discrepancy to an already authorized public-call revision. Preserve the original controls, input budget and admission limits on restart.
+
 ## [0.3.16] - 2026-12-24
 ### Fixed
 - Distinguish recurring required checks in technical questions with a bounded reference to the workflow and check. Keep external labels out of the question and preserve existing review receipts.

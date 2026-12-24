@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/helpers/canary_history'
+require 'legion/extensions/mind_growth/helpers/revision_feedback'
 
 module Legion
   module Extensions
@@ -10,6 +11,7 @@ module Legion
         # can inform the next edit. A held attempt has no grade.
         module CanaryPractice
           include Legion::Extensions::MindGrowth::Helpers::CanaryHistory
+          include Legion::Extensions::MindGrowth::Helpers::RevisionFeedback
 
           private
 
@@ -33,6 +35,8 @@ module Legion
             @target_statement = target.fetch(:statement)
             @decision[:location] = @location
             @decision[:strategy] = 'literal'
+            return hold(reason: :invalid_feedback) unless approve_feedback
+
             # Older initial proposals can already have a recorded strategy.
             # A new problem always starts with the direct literal control.
             apply_practice(practice: admitted_practice) if File.exist?(@marker)
@@ -69,7 +73,7 @@ module Legion
             context[:previous_outcomes] = practice.slice(:attempts, :failures, :target, :focus, :cases) if practice
             context[:last_ungraded_attempt] = practice[:last_hold][:reason] if practice && practice[:last_hold]
             context[:failed_checks] = @parent[:failed_checks] if @parent
-            json_dump(context)
+            feedback_input(context: context)
           end
 
           def location_instructions
@@ -111,6 +115,7 @@ module Legion
           end
 
           def current_decision?
+            return false unless current_feedback?
             return true unless @location && @decision[:practice]
 
             current_practice?(practice: @decision[:practice])
@@ -127,6 +132,7 @@ module Legion
 
             admission = read_record(path: @marker)
             return false unless admission.is_a?(Hash) && admission[:case_id] == @case_id && admission.fetch(:decision, {}) == @admitted_decision
+            return false unless feedback_link?(saved: saved, admission: admission)
             return true unless @location && @statements
 
             saved[:region] == @selected_region && restore_statement?(saved: saved)

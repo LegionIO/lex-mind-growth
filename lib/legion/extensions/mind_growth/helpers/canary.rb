@@ -45,6 +45,7 @@ module Legion
             @location = @target_statement = @decision = @control = @direct_grade = nil
             @read_only = false
             @practice_inputs = @practice_at = nil
+            @direct_record = @feedback = @feedback_digest = @feedback_admission = nil
             @restored = {}
             result = prepare
             return result unless result[:success]
@@ -198,7 +199,7 @@ module Legion
             assessment = Legion::Extensions::MindGrowth::Helpers::CandidateReview.measure(
               report: report, before: @sources, candidate: @candidate, reference: reference, contract: @contract
             )
-            record_assessment(state: state, assessment: assessment) if @limits[:max_revisions] == 1 || @scope[:comparison]
+            record_assessment(state: state, assessment: assessment, report: report) if @limits[:max_revisions] == 1 || @scope[:comparison]
             response = annotated(state: state, assessment: assessment)
             identity = record_observation(report: report, assessment: assessment)
             response = response.merge(counterexample_id: identity, diagnostic_status: :ready) if identity
@@ -259,7 +260,7 @@ module Legion
             end
 
             options = {}
-            options[:fixture_measurements] = @measurements if @target && !@diagnostic && @measurements
+            options[:fixture_measurements] = @measurements if @measurements && ((@target && !@diagnostic) || feedback_review?)
             options[:public_interface] = @public_interface if @public_interface
             evaluator = Legion::Extensions::Eval::Client.new(**options)
             return unavailable unless evaluator.respond_to?(:compare_fixtures)
@@ -289,7 +290,10 @@ module Legion
             return unless record[:original_candidate_id] == original
             return if original && !parent_control?(id: original, control: record[:control_id])
 
-            @direct_grade = digest(value: record) unless original
+            unless original
+              @direct_record = record
+              @direct_grade = digest(value: record)
+            end
             record
           end
 
@@ -309,7 +313,7 @@ module Legion
             result.merge(difference)
           end
 
-          def record_assessment(state:, assessment:)
+          def record_assessment(state:, assessment:, report:)
             candidate = state.fetch(:candidate_id)
             kind = assessment[:assessment_status] == :unassessed ? 'unassessed' : 'assessment'
             path = File.join(@root, "#{kind}-#{candidate}.json")
@@ -319,6 +323,7 @@ module Legion
               assessment, method: @contract[:method], criteria: @contract[:requirements].keys, executed: false
             )
             row[:control_id] = @control if @control
+            attach_feedback(row: row, report: report) if feedback_review?
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(row)) }
             log.info "operation=compare_candidate candidate_id=#{candidate} status=#{assessment[:assessment_status]} " \
                      "failed_checks=#{assessment[:failed_checks].join(',')}"
@@ -335,6 +340,7 @@ module Legion
             candidate = File.join(@root, "revision-#{@case_id}.json")
             # Turning off further revisions must not resurrect the old result.
             return state if @limits[:max_revisions].zero? && !File.exist?(candidate)
+            return hold(reason: :stale_feedback) unless restore_feedback
 
             marker = File.join(@root, "revision-attempt-#{@case_id}.json")
             return state.merge(revision_status: :ready) unless generate || File.exist?(candidate) || File.exist?(marker)
@@ -561,7 +567,9 @@ module Legion
             record.merge!(@diagnostic) if @diagnostic
             record[:decision] = @decision unless @decision.empty?
             record[:practice_inputs] = @practice_inputs if @practice_inputs
+            record[:feedback_digest] = @feedback_digest if @feedback_digest
             File.open(@marker, 'wx', 0o600) { |file| file.write(json_dump(record)) }
+            @feedback_admission = digest(value: record) if @feedback_digest
             @restored[@marker] = digest(value: record) if @regions
             true
           rescue Errno::EEXIST => e
@@ -648,6 +656,7 @@ module Legion
             summary[:region] = @selected_region if @selected_region
             decision = generated ? @decision : @admitted_decision
             summary[:decision] = decision unless decision.empty?
+            summary[:feedback_digest] = @feedback_digest if @feedback_digest
             summary[:statement] = @statement.except(:code) if @statement
             if generated
               payload = summary.merge(edits: edits, evidence: @evidence, repository: @scope[:repository], base_revision: @scope[:base_revision])
