@@ -5,13 +5,7 @@ require 'legion/settings'
 module Legion
   module Extensions
     module MindGrowth
-      # Operators can shorten builds or require stronger approval, never weaken these safeguards.
-      BUILD_FAILURE_CEILING = 3
-      BUILD_DURATION_CEILING_MS = 600_000
-      APPROVAL_FLOOR = 0.6
-      AUTO_APPROVAL_FLOOR = 0.9
-      QUORUM_FLOOR = 3
-
+      # The original build and governance defaults also bound operator overrides.
       def self.default_settings(**)
         {
           enabled:              true,
@@ -23,8 +17,8 @@ module Legion
           growth_cycle_seconds: 3600,
           tick_budget_ms:       5000,
           benchmark_iterations: 5,
-          build:                { max_fix_attempts: BUILD_FAILURE_CEILING, timeout_ms: BUILD_DURATION_CEILING_MS },
-          governance:           { quorum: QUORUM_FLOOR, min_dimension_score: APPROVAL_FLOOR, auto_approve_threshold: AUTO_APPROVAL_FLOOR },
+          build:                { max_fix_attempts: 3, timeout_ms: 600_000 },
+          governance:           { quorum: 3, min_dimension_score: 0.6, auto_approve_threshold: 0.9 },
           consensus:            { threshold: 0.67, escalation_threshold: 0.5 },
           competition:          { trial_iterations: 10, history_limit: 20 },
           dream_ideation:       { max_proposals: 2, novelty_bonus: 0.15, min_agenda_weight: 0.1, max_agenda_weight: 1.0 },

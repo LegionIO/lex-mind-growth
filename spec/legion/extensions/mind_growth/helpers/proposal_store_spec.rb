@@ -117,6 +117,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
   end
 
   describe '#build_queue' do
+    it 'keeps unscored and fallback approvals available without ranking them above measured work' do
+      proposal.review!(decision: :approved)
+      fallback = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
+        name: 'lex-other', module_name: 'Other', category: :memory, description: 'Other'
+      )
+      fallback.evaluate!(scores: approved_proposal.scores.transform_values { 0.85 }, score_source: :fallback)
+      store.store(proposal)
+      store.store(fallback)
+      store.store(approved_proposal)
+      expect(store.build_queue).to eq([approved_proposal, proposal, fallback])
+    end
+
     it 'returns approved proposals sorted by average score descending' do
       p1 = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
         name: 'lex-low', module_name: 'Low', category: :memory, description: 'low'

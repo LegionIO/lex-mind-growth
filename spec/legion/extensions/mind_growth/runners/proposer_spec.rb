@@ -474,6 +474,35 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
     end
 
+    it 'distinguishes identical fallback and supplied scores through cache restore and reevaluation' do
+      allow(proposer).to receive(:llm_connected?).and_return(false)
+      fallback = proposer.evaluate_proposal(proposal_id: proposal_id)
+      expect(fallback).to include(approved: true, auto_approved: false)
+      expect(fallback[:proposal]).to include(score_source: :fallback)
+
+      persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      saved = Legion::JSON.load(Legion::JSON.dump(fallback[:proposal]))
+      cache = instance_double(persistence, load_all_proposals: { proposal_id => saved }, save_proposal: true)
+      allow(persistence).to receive(:new).and_return(cache)
+      proposer.instance_variable_get(:@proposal_store).set(nil)
+      restored = proposer.get_proposal_object(proposal_id)
+      expect(restored).not_to be_passing_evaluation
+      expect(restored).not_to be_auto_approvable
+      expect(restored.score_source).to eq(:fallback)
+
+      result = proposer.evaluate_proposal(proposal_id: proposal_id, scores: saved[:scores])
+      expect(result[:proposal]).to include(score_source: :supplied, scores: saved[:scores])
+      expect(restored).to be_passing_evaluation
+    end
+
+    it 'keeps the fallback below the original automatic floor even when a stricter threshold applies' do
+      policy = { governance: { auto_approve_threshold: 0.95 }, proposals: { fallback_score: 0.92 } }
+      Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+        expect { proposer.evaluate_proposal(proposal_id: proposal_id) }.to raise_error(ArgumentError, /fallback_score/)
+      end
+      expect(proposer.get_proposal_object(proposal_id).scores).to be_empty
+    end
+
     it 'rejects an automatic approval fallback or invalid distribution before recording a proposal' do
       targets = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.to_h { |category| [category, 0] }
       [{ fallback_score: 0.9 }, { fallback_score: -1 }, { enrich: 'false' }, { target_distribution: targets },
@@ -546,6 +575,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       it 'uses LLM scores when no explicit scores provided' do
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:success]).to be true
+        expect(result[:proposal][:score_source]).to eq(:model)
         expect(result[:proposal][:scores][:novelty]).to eq(0.85)
         expect(result[:proposal][:scores][:fit]).to eq(0.75)
       end
@@ -597,6 +627,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
         partial = Legion::JSON.dump({ novelty: 0.8, fit: 0.7 })
         allow(mock_response).to receive(:message).and_return({ content: partial })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
+        expect(result[:proposal][:score_source]).to eq(:fallback)
         expect(result[:proposal][:scores][:novelty]).to eq(0.7)
       end
 

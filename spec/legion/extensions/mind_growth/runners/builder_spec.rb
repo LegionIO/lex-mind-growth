@@ -36,6 +36,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
   end
 
   describe '.build_extension' do
+    [true, false].each do |available|
+      it "keeps a rejected proposal out of scaffolding with local verification available=#{available}" do
+        client = Legion::Extensions::MindGrowth::Client.new
+        client.reject_proposal(proposal_id: proposal_id)
+        allow(Legion::Extensions::MindGrowth::Helpers::BuildWorkspace).to receive(:verifier_available?).and_return(available)
+        expect(builder).not_to receive(:scaffold_stage)
+        result = client.build_extension(proposal_id: proposal_id, force: true)
+        expect(result).to include(success: false, error: :not_approved, proposal: include(status: :rejected))
+        expect(client.build_status(proposal_id: proposal_id)).to include(status: :rejected)
+      end
+    end
+
+    it 'stops the remaining stages when an operator rejects a running build' do
+      client = Legion::Extensions::MindGrowth::Client.new
+      allow(builder).to receive(:scaffold_stage) do
+        client.reject_proposal(proposal_id: proposal_id)
+        { success: true, stage: :scaffold }
+      end
+      expect(builder).not_to receive(:implement_stage)
+      expect(builder).not_to receive(:register_stage)
+      result = client.build_extension(proposal_id: proposal_id)
+      expect(result).to include(success: false, error: :not_approved, proposal: include(status: :rejected))
+      expect(client.build_status(proposal_id: proposal_id)).to include(status: :rejected)
+    end
+
     it 'returns not_found for unknown proposal_id' do
       result = builder.build_extension(proposal_id: 'nonexistent')
       expect(result[:success]).to be false
@@ -63,6 +88,29 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       list = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals
       p = list[:proposals].find { |pr| pr[:id] == proposal_id }
       expect(p[:status]).to eq(:build_failed)
+    end
+
+    it 'retains unavailable stage reasons without grading a category on missing dependencies' do
+      client = Legion::Extensions::MindGrowth::Client.new
+      expected = { stage: :scaffold, reason: :codegen_unavailable }
+      allow(builder).to receive(:codegen_available?).and_return(false)
+      allow(builder).to receive(:implementation_targets).and_return([])
+      3.times do |index|
+        id = client.propose_concept(name: "lex-held-#{index}", category: :memory, enrich: false).dig(:proposal, :id)
+        client.approve_proposal(proposal_id: id)
+        result = client.build_extension(proposal_id: id)
+        expect(result[:proposal]).to include(status: :build_failed, unavailable_stage: expected)
+        cached = Legion::JSON.load(Legion::JSON.dump(result[:proposal]))
+        reloaded = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.from_h(cached)
+        expect(reloaded.unavailable_stage).to eq(expected)
+        reloaded.review!(decision: :approved)
+        expect(reloaded.unavailable_stage).to be_nil
+      end
+      expect(client.session_report[:summary]).to include(recent_failed: [], recent_unavailable: all(include(unavailable_stage: expected)))
+      expect(client.learning_extraction[:learnings]).to include(
+        builds_attempted: 0, unavailable_builds: 3, category_stats: {}, failure_patterns: [], recommendations: []
+      )
+      expect(client.build_metrics).to include(failed: 0, unavailable_builds: 3)
     end
 
     it 'accepts optional base_path parameter' do
@@ -251,6 +299,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
           .and_return({ success: true, parsed: { examples: 10, failures: 2, pending: 0, passed: 8 } })
         result = builder.build_extension(proposal_id: proposal_id, base_path: '/tmp')
         expect(result[:pipeline][:errors].first).to include(stage: :test, error: a_string_including('rspec'))
+        expect(result[:proposal]).to include(status: :build_failed, unavailable_stage: nil)
+        client = Legion::Extensions::MindGrowth::Client.new
+        expect(client.learning_extraction[:learnings]).to include(
+          builds_attempted: 1, unavailable_builds: 0, build_failure_rate: 1.0, failure_patterns: [include(failure_count: 1)]
+        )
+        expect(client.build_metrics).to include(failed: 1, unavailable_builds: 0)
       end
 
       it 'requires at least one executed passing example and no failures' do

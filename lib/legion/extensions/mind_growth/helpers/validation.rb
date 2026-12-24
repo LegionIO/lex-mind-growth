@@ -52,7 +52,10 @@ module Legion
               raise ArgumentError, 'proposals.redundancy_threshold must be a positive fraction no greater than 1'
             end
             raise ArgumentError, 'proposals.enrich must be boolean' unless [true, false].include?(proposals[:enrich])
-            unless unit?(value: proposals[:fallback_score]) && proposals[:fallback_score] < Legion::Extensions::MindGrowth::AUTO_APPROVAL_FLOOR
+
+            # A stricter live threshold must never allow fallback scores into the automatic range on a later boot.
+            automatic_floor = Legion::Extensions::MindGrowth.default_settings[:governance][:auto_approve_threshold]
+            unless unit?(value: proposals[:fallback_score]) && proposals[:fallback_score] < automatic_floor
               raise ArgumentError, 'proposals.fallback_score must be nonnegative and below the automatic approval floor'
             end
 
@@ -66,13 +69,12 @@ module Legion
 
           def validate_governance!(governance:)
             validate_counts!(section: :governance, values: governance, keys: [:quorum])
-            if governance[:quorum] < Legion::Extensions::MindGrowth::QUORUM_FLOOR
-              raise ArgumentError, 'governance.quorum must meet the minimum voting requirement'
-            end
-            unless unit?(value: governance[:min_dimension_score], minimum: Legion::Extensions::MindGrowth::APPROVAL_FLOOR)
+            floors = Legion::Extensions::MindGrowth.default_settings[:governance]
+            raise ArgumentError, 'governance.quorum must meet the minimum voting requirement' if governance[:quorum] < floors[:quorum]
+            unless unit?(value: governance[:min_dimension_score], minimum: floors[:min_dimension_score])
               raise ArgumentError, 'governance.min_dimension_score must meet the approval floor and cannot exceed one'
             end
-            return if unit?(value: governance[:auto_approve_threshold], minimum: Legion::Extensions::MindGrowth::AUTO_APPROVAL_FLOOR) &&
+            return if unit?(value: governance[:auto_approve_threshold], minimum: floors[:auto_approve_threshold]) &&
                       governance[:auto_approve_threshold] >= governance[:min_dimension_score]
 
             raise ArgumentError, 'governance.auto_approve_threshold must meet both approval floors and cannot exceed one'

@@ -27,13 +27,18 @@ module Legion
             @issues = rows.select { |row| row[:kind] == 'open_issue' }.to_h { |row| [row.values_at(:repository, :number), row] }
             @changes = rows.select { |row| row[:kind] == 'merged_pull_request' }.to_h { |row| [row[:evidence_id], row] }
             source = challenges(tenant_id: tenant_id, since: since)
-            decisions = source.fetch(:reviews).first(@history_limit).uniq { |row| row.values_at(:repository, :issue_number) }
+            # A newer decision can withdraw a reference to a particular issue.
+            # Unlinked forecasts have distinct challenge IDs.
+            decisions = source.fetch(:reviews).first(@history_limit).uniq do |row|
+              field = row[:issue_number] ? :issue_number : :challenge_id
+              [row[:repository], field, row[field]]
+            end
             eligibility = decisions.map { |row| assess(review: row) }
             references = eligibility.select { |row| row[:eligible_reference] }
             closed = references.map { |row| row.values_at(:repository, :issue_number) }
             candidates = rows.select { |row| actionable?(row: row, closed: closed) }
             failures, questions = candidates.partition { |row| row[:verified] }
-            checks = (failures + questions).first(@limit)
+            checks = annotate_failures(rows: (failures + questions).first(@limit))
             measured = rows.any? { |row| row[:verified] == true }
 
             log.debug do
@@ -81,9 +86,10 @@ module Legion
           end
 
           def assess(review:)
-            summary = review.slice(:repository, :issue_number, :change_number, :basis, :status, :challenge_id, :issue_evidence_id,
-                                   :backfill, :issued_at, :merged_at,
-                                   :change_evidence_id).merge(eligible_reference: false)
+            summary = review.slice(:repository, :issue_number, :change_number, :basis, :status, :issue_evidence_id, :change_evidence_id,
+                                   :relationship_id, :synapse_id, :source_parent_id, :source_task_id, :source_signal_id, :parent_id, :task_id,
+                                   :signal_id, :proposal_id, :challenge_id, :prediction, :challenge_outcome, :backfill, :issued_at, :merged_at)
+                            .merge(eligible_reference: false)
             return summary unless review[:status] == 'verified_closure' && review[:eligible_reference] == true
 
             change = @changes[review[:change_evidence_id]]
@@ -94,6 +100,7 @@ module Legion
 
           def verified_change?(change:, review:)
             return false unless change && change[:number] == review[:change_number]
+            return false unless change[:parent_id] == review[:parent_id]
             return false unless passed?(change: change)
 
             fields = %i[repository task_id relationship_id revision head_sha checks]
@@ -105,6 +112,54 @@ module Legion
             return false unless change[:checks] in { passed: Integer => passed, failed: 0, pending: 0, skipped: 0 }
 
             passed.positive?
+          end
+
+          # Eval returns source order, including backfill. Only the newest
+          # change can carry a recommendation. A later pass ends the streak.
+          def annotate_failures(rows:)
+            required = [2, @min_failures].max
+            return rows if rows.empty? || required > @history_limit
+
+            groups = @changes.values.group_by { |change| change.values_at(:repository, :relationship_id) }
+            rows.map do |row|
+              changes = groups[row.values_at(:repository, :relationship_id)]
+              next row unless changes && changes.size >= required && changes.first[:evidence_id] == row[:evidence_id]
+
+              advice = recurring_checks(changes: changes.first(required))
+              advice ? row.merge(recurring_checks: advice) : row
+            end
+          end
+
+          def recurring_checks(changes:)
+            return unless %i[number case_id evidence_id head_sha parent_id task_id].all? { |key| changes.uniq { |row| row[key] }.size == changes.size }
+
+            shared = changes.map { |change| failed_head_checks(change: change) }.reduce(:&)
+            return if shared.empty?
+
+            cited = changes.first(@citation_limit)
+            { checks: shared.first(@citation_limit), case_ids: cited.map { |row| row[:case_id] },
+              evidence_ids: cited.map { |row| row[:evidence_id] }, task_ids: cited.map { |row| row[:task_id] },
+              head_shas: cited.map { |row| row[:head_sha] } }
+          end
+
+          # A complete list of checks that failed on this exact head is
+          # different from earlier failures that recovered within the change.
+          def failed_head_checks(change:)
+            return [] unless change in { verified: true, status: 'task.failed', success: false, score: 0.0, head_sha: String => head,
+                                         case_id: String, evidence_id: String, relationship_id: Integer, parent_id: Integer, task_id: Integer,
+                                         checks: { pending: 0, failed: Integer => count },
+                                         check_history: { truncated: false, incomplete: false, episodes: Array => episodes } }
+            return [] unless change[:case_id] == change[:source_id]
+
+            checks = episodes.filter_map do |episode|
+              next unless episode in { workflow_id: String, check_name: String, recovery: nil, failures: Array => failures }
+              next unless failures.last in { sha: ^head, conclusion: 'FAILURE' | 'TIMED_OUT' }
+
+              episode.slice(:workflow_id, :check_name).merge(conclusion: failures.last[:conclusion])
+            end
+            return [] unless checks.size == count && checks.uniq { |check| check[:check_name] }.size == count
+
+            checks
           end
 
           # One change is a single comparison even when several jobs failed

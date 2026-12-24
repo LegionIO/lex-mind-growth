@@ -7,8 +7,9 @@ module Legion
   module Extensions
     module MindGrowth
       class Client
-        def initialize(fixture_measurements: nil, **)
+        def initialize(fixture_measurements: nil, public_interface: nil, **)
           @fixture_measurements = fixture_measurements
+          @public_interface = public_interface
         end
 
         # Proposer delegation
@@ -53,7 +54,9 @@ module Legion
         def growth_status(**)    = Legion::Extensions::MindGrowth::Runners::Orchestrator.growth_status(**)
 
         def compare_candidate(reference:, **)
-          Legion::Extensions::MindGrowth::Helpers::Canary.new(fixture_measurements: @fixture_measurements).compare(reference: reference)
+          comparison = Legion::Extensions::MindGrowth::Helpers::Canary.new(fixture_measurements: @fixture_measurements,
+                                                                           public_interface:     @public_interface)
+          comparison.compare(reference: reference)
         end
 
         # Retrospective delegation

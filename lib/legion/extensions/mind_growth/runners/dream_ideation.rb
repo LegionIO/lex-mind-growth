@@ -164,17 +164,36 @@ module Legion
               route = items.find do |item|
                 source = item.dig(:content, :evidence)
                 item.dig(:content, :model) == :workflow_execution && source[:repository] == row[:repository] &&
-                  source[:task_ids].include?(row[:task_id])
+                  source[:relationship_id] == row[:relationship_id] && source[:task_ids].include?(row[:task_id])
               end
               if route
-                citations = route.dig(:content, :evidence)
-                (citations[:changes] ||= []) << row.slice(:number, :evidence_id, :head_sha)
+                attach_change(content: route.fetch(:content), row: row)
               else
                 items << change_item(row: row, dream: dream)
               end
             end
             changes.fetch(:historical_checks).each { |row| items << history_item(row: row, dream: dream) }
             review
+          end
+
+          def attach_change(content:, row:)
+            evidence = content.fetch(:evidence)
+            (evidence[:changes] ||= []) << row.slice(:number, :evidence_id, :head_sha)
+            advice = row[:recurring_checks]
+            return unless advice && (advice[:task_ids] - evidence[:task_ids]).empty?
+
+            evidence[:recurring_checks] = advice
+            content[:question] = recurring_question(advice: advice)
+          end
+
+          # Check names are external data. Use only the measured conclusion
+          # to choose the next question and keep the names with the receipts.
+          def recurring_question(advice:)
+            if advice[:checks].all? { |check| check[:conclusion] == 'TIMED_OUT' }
+              return 'Which step exceeded its time limit on each pull request head, and can the same check finish in time on the next change?'
+            end
+
+            'What minimal test can reproduce the same required check failure on each pull request head, and does it pass on the next independent change?'
           end
 
           def operational_agenda(dream:)
@@ -207,18 +226,22 @@ module Legion
             else
               description = "Required checks for #{label} recorded #{row[:checks][:failed]} failures on pull request head #{row[:head_sha]}."
               question = "What would reproduce the failed checks for #{label}, and does a later independent run pass them?"
+              question = recurring_question(advice: row[:recurring_checks]) if row[:recurring_checks]
             end
             evidence = row.slice(:repository, :number, :kind, :source_id, :evidence_id, :revision, :head_sha, :verified, :checks)
+            # A replay with a new Tasker ID represents the same source observation.
+            evidence[:recurring_checks] = row[:recurring_checks].except(:task_ids) if row[:recurring_checks]
             content = { gap_name: label, model: :repository_change, description: description, question: question, evidence: evidence }
             { type: :architectural_gap, content: content, weight: row[:verified] ? dream[:max_agenda_weight] : dream[:min_agenda_weight] }
           end
 
           def history_item(row:, dream:)
             label = "#{row[:repository]}##{row[:number]}"
-            checks = row[:episodes].map { |record| "#{record[:check_name].inspect} failed on #{record[:failures]} commits" }
+            count = row[:episodes].size
+            checks = count == 1 ? 'one required check' : "#{count} required checks"
             content = {
               model: :repository_history, gap_name: label, evidence: row,
-              description: "Earlier in #{label}, #{checks.join(' and ')}. A later commit passed each check.",
+              description: "Earlier in #{label}, #{checks} failed. Each passed on a later commit.",
               question: "Which regression test would catch the earlier failure in #{label} and pass on the first recovery?"
             }
             frequency = row[:episodes].map { |record| record[:failures] }.max.fdiv(row[:examined])

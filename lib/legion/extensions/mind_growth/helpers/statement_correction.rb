@@ -62,7 +62,7 @@ module Legion
 
           def statement_instructions
             criterion = @previous_checks.find { |name| name.to_s == @observation[:criterion] }
-            requirement = Legion::Extensions::MindGrowth::Helpers::CandidateReview::REQUIREMENTS.fetch(criterion)
+            requirement = @contract[:requirements].fetch(criterion)
             <<~TEXT
               The earlier objective is background. Repair only the measured discrepancy in the selected Ruby block.
               #{requirement}
@@ -84,7 +84,7 @@ module Legion
             return hold(reason: :invalid_selection) unless edits in [{ statement_id: String, operation: String, code: String, **nil }]
 
             change = expand_statement(**edits.first)
-            return hold(reason: change[:reason]) unless change[:success]
+            return hold(reason: change[:reason]).merge(change.slice(:diagnosis)) unless change[:success]
 
             review(edits: [change.fetch(:edit)], generated: true)
           end
@@ -92,8 +92,12 @@ module Legion
           def expand_statement(statement_id:, operation:, code:)
             row = @statements.find { |item| item[:id] == statement_id }
             return { success: false, reason: :invalid_selection } unless row && %w[insert_after replace].include?(operation)
+            return { success: false, reason: :invalid_selection } if @location && operation != 'replace'
 
             result = @editor.edit_statement(sources: @editable, region: @block, statement_id: statement_id, operation: operation, code: code)
+            if !result[:success] && result[:reason] == :invalid_edit && operation == 'replace' && code == row[:text]
+              return result.merge(diagnosis: :unchanged_statement)
+            end
             return result unless result[:success]
             return { success: false, reason: :outside_scope } unless result.fetch(:edit).slice(:path, :before) == @block.slice(:path, :before)
 

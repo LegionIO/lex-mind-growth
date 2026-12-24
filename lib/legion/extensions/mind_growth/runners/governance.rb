@@ -92,6 +92,7 @@ module Legion
             when :approved
               proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
               return { action: :not_found, tally: tally } unless proposal
+              return { action: :build_held, reason: :manually_rejected, tally: tally } if proposal.manual_decision == :rejected
 
               if %i[proposed evaluating rejected].include?(proposal.status)
                 proposal.transition!(:approved)
@@ -140,20 +141,14 @@ module Legion
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            proposal.transition!(:approved)
-            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-            log.info "operation=approve_proposal proposal_id=#{proposal_id} status=approved"
-            { success: true, proposal_id: proposal_id, status: :approved }
+            record_decision(proposal: proposal, decision: :approved, operation: :approve_proposal)
           end
 
           def reject_proposal(proposal_id:, reason: nil, **)
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
-            proposal.transition!(:rejected)
-            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-            log.info "operation=reject_proposal proposal_id=#{proposal_id} status=rejected"
-            { success: true, proposal_id: proposal_id, status: :rejected, reason: reason }
+            record_decision(proposal: proposal, decision: :rejected, operation: :reject_proposal).merge(reason: reason)
           end
 
           def governance_stats(**)
@@ -188,6 +183,16 @@ module Legion
           end
 
           private
+
+          def record_decision(proposal:, decision:, operation:)
+            passing = proposal.passing_evaluation?
+            proposal.review!(decision: decision)
+            saved = Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
+            confirmed = saved == true && proposal.status == decision && proposal.manual_decision == decision
+            log.info "operation=#{operation} proposal_id=#{proposal.id} status=#{decision} cache_saved=#{confirmed}"
+            { success: true, proposal_id: proposal.id, status: decision, manual_decision: decision, cache_saved: confirmed,
+              score_source: proposal.score_source, passing_evaluation: passing }
+          end
 
           def count_ballots(ballots:, quorum:)
             approve_count = ballots.count { |entry| entry[:vote] == :approve }

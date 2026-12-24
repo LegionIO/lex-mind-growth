@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.14] - 2026-12-24
+### Added
+- Let an operator select one Ruby statement and supply public declarations from the approved snapshot as read-only context. Eval can check a public call against an independently supplied method and reference. The proposal stays inert.
+- Use verified, repeated failures on earlier literal edits to request a statement replacement on a different revision. Keep case and attempt counts distinct, pin citations on admission and label an exact repetition without assigning it a grade.
+- Identify recurring failed checks on independent change heads for the same repository and relationship. Keep unlinked challenges distinct and preserve the supporting task, signal and proposal IDs in local review.
+- Record whether proposal scores came from a caller, the model or a fallback. Report manual decisions and cache acknowledgements separately from evaluation results.
+
+### Fixed
+- Bind every explicit comparison of a revision to the original method and exact reference bytes. A missing or changed control cannot establish recovery or inform future practice. Earlier static fixture exports remain readable without a new admission.
+- Preserve manual rejection during rescoring, approval callbacks and builds even without Exec. Keep fallback and unattributed evaluations out of score rankings and handle unscored approvals.
+- Base category recommendations and build rates on distinct completed attempts. Keep the stage and reason when a dependency is unavailable. Report those outcomes, rejections and pruning separately from measured failures.
+- Retain the original governance floors and build ceilings in extension defaults.
+
 ## [0.3.13] - 2026-12-24
 ### Added
 - Let an operator narrow a rejected block replacement to one statement. Require the exact reply, a matching admission and reproducible syntax failure. Codegen preserves the selected block, verifies the proposed change as data and validates the same edit on restart. One measured case gets at most one statement decision.

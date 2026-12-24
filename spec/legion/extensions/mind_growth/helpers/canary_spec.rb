@@ -167,6 +167,39 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     end
   end
 
+  [true, false].each do |recurring|
+    it "restores the admitted GitHub evidence when recurrence changes from #{recurring}" do
+      scope.merge!(source: 'github', evidence_id: 'verified')
+      row = { kind: 'merged_pull_request', repository: scope[:repository], head_sha: scope[:base_revision], evidence_id: 'verified' }
+      advisory = { checks: [{ workflow_id: 'ci', check_name: 'untrusted check name', conclusion: 'FAILURE' }],
+                   case_ids: %w[a b], evidence_ids: %w[verified earlier], task_ids: [3, 1], head_shas: [scope[:base_revision], 'c' * 40] }
+      prior = recurring ? row.merge(recurring_checks: advisory) : row
+      current = recurring ? row : row.merge(recurring_checks: advisory)
+      monitor = Legion::Extensions::MindGrowth::Runners::Monitor
+      allow(monitor).to receive(:review_changes).and_return(checks: [prior])
+      first = client.run_growth_cycle.fetch(:canary)
+      allow(monitor).to receive(:review_changes).and_return(checks: [current])
+      restored = client.run_growth_cycle.fetch(:canary)
+      expect(restored).to include(generated: false, candidate_id: first[:candidate_id])
+      expect(restored.dig(:decision, :recurring_checks)).to eq(prior[:recurring_checks])
+      expect(Legion::LLM).to have_received(:structured).once do |system:, messages:, **|
+        expect(system).not_to include('untrusted check name')
+        data = Legion::JSON.load(messages.last[:content])
+        expect(data.dig(:evidence, :recurring_checks)).to eq(prior[:recurring_checks])
+      end
+
+      file = File.join(@root, first.fetch(:artifact))
+      saved = Legion::JSON.load(File.read(file))
+      if recurring
+        saved.delete(:decision)
+      else
+        saved[:decision] = { recurring_checks: advisory }
+      end
+      File.write(file, Legion::JSON.dump(saved))
+      expect(client.run_growth_cycle).to include(error: :stale_decision)
+    end
+  end
+
   it 'only sends the failed revision and checks for an independently linked historical case' do
     scope.merge!(source: 'github', evidence_id: 'pr-withheld-sha')
     key = scope[:evidence_id]
@@ -219,6 +252,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
       }
       allow(evaluator).to receive(:compare_fixtures).and_return(report.merge(attributes))
       client.compare_candidate(reference: reference)
+    end
+
+    it 'reads a legacy proposal and assessment without requiring or creating an admission' do
+      id = Digest::SHA256.hexdigest(Legion::JSON.dump(scope.values_at(:repository, :base_revision, :objective, :files) + [{ source: 'operator' }]))
+      candidate = Digest::SHA256.hexdigest(Legion::JSON.dump([id, { path => revised }]))
+      record = { case_id: id, candidate_id: candidate, edits: edits, status: 'proposed', activated: false, verified: false }
+      assessment = { case_id: id, candidate_id: candidate, method: 'static_fixture_checks', assessment_status: 'failed',
+                     executed: false, failed_checks: %w[isolated_settings] }
+      file = File.join(@root, "candidate-#{id}.json")
+      File.write(file, Legion::JSON.dump(record))
+      File.write(File.join(@root, "assessment-#{candidate}.json"), Legion::JSON.dump(assessment))
+      expected = { candidate_id: candidate, generated: false, assessment_status: :failed, revision_status: :ready }
+      expect(client.growth_status[:canary]).to include(expected)
+      expect(client.run_growth_cycle[:canary]).to include(expected)
+      expect(Dir.glob('*attempt*.json', base: @root)).to be_empty
+      File.write(file, Legion::JSON.dump(record.merge(decision: {})))
+      expect(client.growth_status.dig(:canary, :reason)).to eq(:stale_decision)
+      expect(Legion::LLM).not_to have_received(:structured)
     end
 
     it 'persists the same two candidate IDs and the measured improvement without exposing the reference' do

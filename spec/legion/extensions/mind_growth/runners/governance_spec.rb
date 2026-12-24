@@ -330,6 +330,25 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
   # ─── approve_proposal ─────────────────────────────────────────────────────
 
   describe '.approve_proposal' do
+    it 'reports a local approval without claiming a measured evaluation or a cache acknowledgement' do
+      proposal = create_proposal
+      allow(proposer).to receive(:persist_proposal).and_return(false)
+      result = governance.approve_proposal(proposal_id: proposal.id)
+      expect(result).to include(success: true, status: :approved, manual_decision: :approved,
+                                cache_saved: false, score_source: nil, passing_evaluation: false)
+      expect(proposal).not_to be_auto_approvable
+    end
+
+    it 'reports a confirmed cache write independently of a fallback evaluation' do
+      proposal = create_proposal
+      allow(proposer).to receive(:llm_connected?).and_return(false)
+      proposer.evaluate_proposal(proposal_id: proposal.id)
+      allow(proposer).to receive(:persist_proposal).with(proposal).and_return(true)
+      expect(governance.approve_proposal(proposal_id: proposal.id)).to include(
+        status: :approved, cache_saved: true, score_source: :fallback, passing_evaluation: false
+      )
+    end
+
     it 'returns success: true' do
       proposal = create_proposal
       result = governance.approve_proposal(proposal_id: proposal.id)
@@ -369,6 +388,32 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Governance do
   # ─── reject_proposal ──────────────────────────────────────────────────────
 
   describe '.reject_proposal' do
+    it 'keeps a manual rejection through cache restore, later scores and quorum until explicit reversal' do
+      proposal = create_proposal
+      high = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, 0.95] }
+      proposer.evaluate_proposal(proposal_id: proposal.id, scores: high)
+      result = governance.reject_proposal(proposal_id: proposal.id, reason: 'needs review')
+      expect(result).to include(success: true, status: :rejected, manual_decision: :rejected, score_source: :supplied,
+                                cache_saved: false, passing_evaluation: true, reason: 'needs review')
+      expect(proposal).not_to be_auto_approvable
+      cached = Legion::JSON.load(Legion::JSON.dump(proposal.to_h))
+      expect(cached.values).not_to include('needs review')
+      restored = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.from_h(cached)
+      expect(restored.manual_decision).to eq(:rejected)
+      restored.evaluate!(high)
+      expect(restored.status).to eq(:rejected)
+
+      allow(proposer).to receive(:llm_connected?).and_return(false)
+      expect(proposer.evaluate_proposal(proposal_id: proposal.id)).to include(approved: false, auto_approved: false)
+      expect(proposer.evaluate_proposal(proposal_id: proposal.id, scores: high)).to include(approved: false, auto_approved: false)
+      allow(governance).to receive(:tally_votes).and_return(success: true, verdict: :approved)
+      expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:build_autonomous_proposals)
+      expect(governance.governance_resolved(proposal_id: proposal.id)).to include(action: :build_held, reason: :manually_rejected)
+      expect(proposal.status).to eq(:rejected)
+      expect(governance.approve_proposal(proposal_id: proposal.id)).to include(status: :approved, manual_decision: :approved)
+      expect(proposal).to be_auto_approvable
+    end
+
     it 'returns success: true' do
       proposal = create_proposal
       result = governance.reject_proposal(proposal_id: proposal.id)

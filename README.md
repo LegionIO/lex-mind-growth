@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.11
+**Version** 0.3.14
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -468,8 +468,18 @@ lower bounds, `1 >= excellent > good > fair > degraded > 0`. Scores below
 `degraded` are critical. The monitor flags both degraded and critical health.
 
 `retrospective.session_limit` and `analysis_limit` control the number of recent
-proposals in each report. Category recommendations require `min_samples`
-observations and a rate below `low_success_rate` or above `high_success_rate`.
+proposals in each report. `client.learning_extraction[:learnings]` distinguishes
+`total_analyzed` from `builds_attempted`. Only distinct proposals in `passing`,
+`wired`, `active` or `build_failed` contribute to build rates. A missing
+build component retains the public `build_failed` status and stores the
+stage and reason under `unavailable_stage`. The dashboard and retrospective
+count those outcomes separately in `unavailable_builds` and exclude them
+from build rates and category guidance. Older failures without stage
+metadata retain their prior classification. A zero rate with zero attempts
+means no measured builds. `session_report` lists unavailable stages,
+rejections and pruning separately from failed builds. Category recommendations
+require `min_samples` completed attempts and a rate below `low_success_rate`
+or above `high_success_rate`.
 Use `0 <= low_success_rate < high_success_rate <= 1`. A category with at least
 `recurring_failures` build failures also gets an investigation recommendation.
 All other rate and score thresholds must be finite fractions above zero and
@@ -582,6 +592,23 @@ score thresholds. `min_dimension_score` must be at least 0.6. The automatic thre
 `auto_approve_threshold` must be at least 0.9 and at least the minimum dimension score.
 Neither can exceed one. All five dimensions must meet the applicable threshold.
 `RiskAssessor` evaluates every unattended candidate before a build.
+
+Each evaluation records `score_source` as `supplied`, `model` or `fallback`.
+The proposal keeps its own origin, such as `dream`, separately. A fallback
+can leave a proposal approved for review. It never counts as a passing evaluation
+or qualifies for automatic approval, including after cache restore.
+Only a new evaluation can replace that source. Older scores without a source
+remain `legacy_unknown`. They retain their approval status and the original
+automatic threshold, which every historical fallback fell below.
+
+`client.approve_proposal` and `client.reject_proposal` record a separate
+`manual_decision`. Their replies include `score_source`, `passing_evaluation`
+and `cache_saved`. A true cache result confirms the write to the expiring
+cache. A false result means only the in-process decision is confirmed.
+The rejection reason is returned to the caller and stays out of the cache.
+Rescoring and a delayed vote cannot release a manual rejection. Explicit
+approval can reverse it. The build queue keeps approved proposals without a
+passing evaluation after those with measured scores.
 
 | Risk | Unattended behavior |
 |------|---------------------|
@@ -735,6 +762,76 @@ fixture comparison. Its `assessment[:verified]` checks whether the original
 and known fix separate. Inspect `assessment[:candidate][:checks]` and
 `assessment[:candidate][:passed]` for the candidate’s static result.
 No static result grants a behavioral pass or closes a workflow failure.
+
+### Compare an approved call and learn from earlier edits
+
+Use `canary.comparison` to select a contract provided by Eval 0.3.19 or later.
+`static_public_interface` checks a public method call. Without an
+explicit comparison the original fixture contract still applies.
+A location narrows the approved scope to one complete Ruby statement. Use a
+Codegen client with `statement_at` support, available in 0.2.16.
+
+```ruby
+paths = ['lib/report.rb', 'context/printer.rb']
+scope[:files] = paths.map do |path|
+  { path: path, sha256: Digest::SHA256.file(File.join(base, 'source', path)).hexdigest }
+end
+scope[:objective] = 'Correct the unsupported call without changing its arguments.'
+scope[:comparison] = 'static_public_interface'
+scope[:location] = { path: 'lib/report.rb', line: 24 }
+```
+
+Include only approved material. Every additional file in the manifest goes
+to the model as read-only `caller_context`. Here `context/printer.rb` contains
+the public declarations from the approved revision. Keep those bytes identical
+in the independent reference map and leave the trusted solution out of the
+manifest. Omit the extra file if no such context is available.
+
+Codegen locates the statement in the approved source. Both the default
+literal edit and a statement replacement must reproduce a change to only
+that line in the original block. The prompt contains the current statement,
+location, public criteria and objective. The reviewed solution, trusted
+method and previous source text are excluded.
+
+For local operator work in the same repository and workspace, Mind Growth
+uses the existing `practice` policy. It verifies the earlier admissions,
+source bytes, candidate digests and independently failed assessments.
+Repeated failures of the same check on literal edits cause the next eligible
+problem to request one replacement by statement ID. Separate attempts on
+one case still count as one case. A later held edit supplies context only.
+A passing or unsupported case supplies no failure count. Generation and
+restart keep the prior candidate IDs and evidence under `decision[:practice]`.
+
+```ruby
+review = client.growth_status[:canary]
+p review[:decision]&.slice(:strategy, :location, :practice)
+```
+
+After generation, supply the trusted Ruby method through a separate
+operator-owned client. Use an already loaded class and the reviewed
+reference map that belongs to the same source snapshot.
+
+```ruby
+api = scope[:location].merge(receiver: :printer, method: Printer.public_instance_method(:publish))
+operator = Legion::Extensions::MindGrowth::Client.new(public_interface: api)
+result = operator.compare_candidate(reference: reviewed_files)
+p result.slice(:assessment_status, :failed_checks, :reason)
+```
+
+Eval verifies that the original call is unsupported, the known control
+passes, and the proposed call preserves the receiver, arguments and
+surrounding code. Neither the method nor any proposed code runs. The first
+valid comparison for an explicit contract binds its reference and method
+through any revision. A changed reference or method yields
+`conflicting_comparison`. Missing or inconsistent controls cannot establish
+recovery on restart or contribute to future practice. Recording the result
+does not raise the revision budget. A legacy proposal exported with just
+its assessment remains readable without creating a new admission.
+
+For GitHub input, matching outstanding failures on distinct change heads
+can supply `recurring_checks` from the same repository and relationship.
+The advisory keeps check names in data and never grants permission to edit.
+Its original citations survive later polls without renewing an admission.
 
 ### Request one measured revision
 

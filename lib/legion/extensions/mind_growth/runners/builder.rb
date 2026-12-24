@@ -22,6 +22,8 @@ module Legion
             end
 
             pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
+            return rejected_build(proposal: proposal, pipeline: pipeline) if proposal.status == :rejected
+
             if Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
               workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
               target = workspace.prepare(proposal: proposal, base_path: base_path)
@@ -43,17 +45,9 @@ module Legion
             pipeline.run_stage!(stage: :validate) { validate_stage(proposal, base_path) }
             pipeline.run_stage!(stage: :register) { register_stage(proposal) }
 
-            proposal.transition!(pipeline.complete? ? :passing : :build_failed)
-            persist_proposal(proposal)
-            if pipeline.complete?
-              log.info "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=passing duration_ms=#{pipeline.duration_ms}"
-            else
-              failure = pipeline.errors.last
-              reason = failure[:reason] || (failure[:error] == 'build timeout exceeded' ? :timeout : :attempts_exhausted)
-              log.warn "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=failed stage=#{failure[:stage]} " \
-                       "reason=#{reason} errors=#{pipeline.errors.size} duration_ms=#{pipeline.duration_ms}"
-            end
-            { success: pipeline.complete?, pipeline: pipeline.to_h, proposal: proposal.to_h }
+            return rejected_build(proposal: proposal, pipeline: pipeline) if proposal.status == :rejected
+
+            finish_build(proposal: proposal, pipeline: pipeline)
           end
 
           def build_status(proposal_id:, **)
@@ -65,6 +59,28 @@ module Legion
           end
 
           private
+
+          def finish_build(proposal:, pipeline:)
+            proposal_id = proposal.id
+            failure = pipeline.errors.last
+            unavailable = failure.slice(:stage, :reason) if failure && failure[:unavailable]
+            proposal.transition!(pipeline.complete? ? :passing : :build_failed, unavailable_stage: unavailable)
+            persist_proposal(proposal)
+            if pipeline.complete?
+              log.info "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=passing duration_ms=#{pipeline.duration_ms}"
+            else
+              reason = failure[:reason] || (failure[:error] == 'build timeout exceeded' ? :timeout : :attempts_exhausted)
+              log.warn "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} status=failed stage=#{failure[:stage]} " \
+                       "reason=#{reason} errors=#{pipeline.errors.size} duration_ms=#{pipeline.duration_ms}"
+            end
+            { success: pipeline.complete?, pipeline: pipeline.to_h, proposal: proposal.to_h }
+          end
+
+          def rejected_build(proposal:, pipeline:)
+            pipeline.advance!({ success: false, reason: :not_approved, error: :not_approved, retryable: false })
+            log.warn "operation=build_extension proposal_id=#{proposal.id} status=held reason=not_approved"
+            { success: false, error: :not_approved, pipeline: pipeline.to_h, proposal: proposal.to_h }
+          end
 
           def find_proposal(proposal_id)
             Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
@@ -84,7 +100,7 @@ module Legion
           end
 
           def unavailable_stage(stage:, reason:, message:, proposal:, path: nil, **)
-            { success: false, stage: stage, reason: reason, error: message, message: message, retryable: false,
+            { success: false, stage: stage, reason: reason, error: message, message: message, retryable: false, unavailable: true,
               proposal_id: proposal.id, path: path }
           end
 

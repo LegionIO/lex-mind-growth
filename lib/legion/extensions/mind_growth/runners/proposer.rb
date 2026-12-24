@@ -75,16 +75,18 @@ module Legion
             proposal = proposal_store.get(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
+            score_source = scores ? :supplied : :model
             eval_scores = scores || score_with_llm(proposal)
             unless eval_scores
               proposals = settings[:proposals]
               validate_proposals!(proposals: proposals)
+              score_source = :fallback
               eval_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, proposals[:fallback_score]] }
               log.debug { "operation=evaluate_proposal proposal_id=#{proposal_id} reason=no_model_scores fallback_score=#{proposals[:fallback_score]}" }
             end
-            proposal.evaluate!(eval_scores)
+            proposal.evaluate!(scores: eval_scores, score_source: score_source)
             proposal_store.update(proposal)
-            log.info "operation=evaluate_proposal proposal_id=#{proposal_id} extension=#{proposal.name} status=#{proposal.status}"
+            log.info "operation=evaluate_proposal proposal_id=#{proposal_id} extension=#{proposal.name} status=#{proposal.status} score_source=#{score_source}"
             { success: true, proposal: proposal.to_h, approved: proposal.status == :approved,
               auto_approved: proposal.auto_approvable? }
           end

@@ -10,6 +10,8 @@ module Legion
         # digests or expected answer is part of a correction prompt.
         module CandidateReview
           UNASSESSED = %i[invalid_baseline invalid_reference missing_candidate eval_unavailable invalid_measurement].freeze
+          # Historical receipts and earlier optional Eval versions predate
+          # comparison_contract. Keep that one profile readable on its own.
           REQUIREMENTS = {
             scope:              'Limit every edit to the approved relative file paths.',
             syntax:             'Keep each edited file valid Ruby.',
@@ -17,56 +19,99 @@ module Legion
             inert_actors:       'Testing fingerprint behavior must start no timer or background callback.',
             isolated_settings:  'Unrelated settings reads must still work. The missing-directory case must stay empty even on a host with populated defaults.'
           }.freeze
+          LEGACY = { method: 'static_fixture_checks', requirements: REQUIREMENTS }.freeze
 
           module_function
 
-          def measure(report:, before:, candidate:, reference:, **)
+          def contract(method: nil, **)
+            return LEGACY if method.nil?
+            return unless method.is_a?(String) && method.match?(/\A[a-z][a-z0-9_]*\z/)
+            return unless defined?(Legion::Extensions::Eval::Client)
+
+            evaluator = Legion::Extensions::Eval::Client.new
+            return unless evaluator.respond_to?(:comparison_contract)
+
+            profile = evaluator.comparison_contract(method: method)
+            return unless profile in { method: ^method, requirements: Hash, **nil }
+
+            required = profile[:requirements]
+            return unless %i[scope syntax].all? { |key| required.key?(key) } && (required.keys - %i[scope syntax]).any?
+            return unless required.all? do |key, text|
+              key.is_a?(Symbol) && key.to_s.match?(/\A[a-z][a-z0-9_]*\z/) && text.is_a?(String) && !text.strip.empty?
+            end
+
+            profile
+          end
+
+          def measure(report:, before:, candidate:, reference:, contract: LEGACY, **)
             reason = report.is_a?(Hash) && UNASSESSED.include?(report[:reason]) ? report[:reason] : :invalid_measurement
             unknown = { assessment_status: :unassessed, assessment_reason: reason, failed_checks: [] }
-            return unknown unless report in { method: 'static_fixture_checks', verified: true, executed: false }
-            return unknown unless attested?(result: report[:before], files: before, passed: false)
-            return unknown unless attested?(result: report[:reference], files: reference, passed: true)
+            return unknown unless report in { verified: true, executed: false }
+            return unknown unless report[:method] == contract[:method]
+
+            names = contract.fetch(:requirements).keys
+            return unknown unless attested?(result: report[:before], files: before, passed: false, names: names)
+            return unknown unless attested?(result: report[:reference], files: reference, passed: true, names: names)
             return unknown unless %i[passed failed].include?(report[:status])
 
             passed = report[:status] == :passed
-            return unknown unless report[:success] == passed && attested?(result: report[:candidate], files: candidate, passed: passed)
+            return unknown unless report[:success] == passed && attested?(result: report[:candidate], files: candidate, passed: passed, names: names)
 
             checks = report.dig(:candidate, :checks)
-            { assessment_status: report[:status], assessment_reason: :static_fixture_checks,
-              failed_checks: REQUIREMENTS.keys.reject { |name| checks.fetch(name) } }
+            { assessment_status: report[:status], assessment_reason: contract[:method].to_sym,
+              failed_checks: names.reject { |name| checks.fetch(name) } }
           end
 
-          def attested?(result:, files:, passed:)
+          def attested?(result:, files:, passed:, names:)
             return false unless files.is_a?(Hash) && files.any? && files.values.all?(String)
             return false unless result.is_a?(Hash) && result[:passed] == passed && result[:status] == (passed ? :passed : :failed)
 
             checks = result[:checks]
-            return false unless checks.is_a?(Hash) && checks.size == REQUIREMENTS.size && (REQUIREMENTS.keys - checks.keys).empty?
+            return false unless checks.is_a?(Hash) && checks.size == names.size && (names - checks.keys).empty?
             return false unless checks.values.all? { |value| [true, false].include?(value) } && checks.values.all? == passed
 
             result[:source_digests] == files.transform_values { |value| Digest::SHA256.hexdigest(value) }
           end
           private_class_method :attested?
 
-          def restore(record:, case_id:, candidate_id:, **)
+          def restore(record:, case_id:, candidate_id:, contract: LEGACY, comparison: nil, **)
             invalid = { assessment_status: :unassessed, assessment_reason: :invalid_measurement, failed_checks: [] }
-            return invalid unless record.is_a?(Hash) && record[:case_id] == case_id && record[:candidate_id] == candidate_id
-            return invalid unless record[:method] == 'static_fixture_checks' && record[:executed] == false
+            return invalid unless recorded?(record: record, case_id: case_id, candidate_id: candidate_id, contract: contract)
 
             if record[:assessment_status] == 'unassessed'
               reason = UNASSESSED.find { |key| key.to_s == record[:assessment_reason] }
               return reason ? invalid.merge(assessment_reason: reason) : invalid
             end
 
+            # Only the original implicit fixture profile predates control IDs.
+            return invalid unless verified_control?(record: record, contract: contract, comparison: comparison)
+
             names = record[:failed_checks]
             return invalid unless names.is_a?(Array)
 
-            failed = REQUIREMENTS.keys.select { |name| names.include?(name.to_s) }
+            failed = contract[:requirements].keys.select { |name| names.include?(name.to_s) }
             return invalid unless failed.map(&:to_s) == names
             return invalid unless record[:assessment_status] == (failed.empty? ? 'passed' : 'failed')
 
-            { assessment_status: record[:assessment_status].to_sym, assessment_reason: :static_fixture_checks, failed_checks: failed }
+            { assessment_status: record[:assessment_status].to_sym, assessment_reason: contract[:method].to_sym, failed_checks: failed }
           end
+
+          def verified_control?(record:, contract:, comparison:)
+            return true if !comparison && contract[:method] == LEGACY[:method]
+
+            record[:control_id].is_a?(String) && record[:control_id].match?(/\A[a-f0-9]{64}\z/) &&
+              record[:assessment_reason] == contract[:method]
+          end
+          private_class_method :verified_control?
+
+          def recorded?(record:, case_id:, candidate_id:, contract:)
+            return false unless record.is_a?(Hash) && record[:case_id] == case_id && record[:candidate_id] == candidate_id
+            return false unless record[:method] == contract[:method] && record[:executed] == false
+            return true if contract == LEGACY && !record.key?(:criteria)
+
+            record[:criteria] == contract[:requirements].keys.map(&:to_s)
+          end
+          private_class_method :recorded?
 
           def difference(previous:, current:, **)
             return { effect: :unassessed } unless %i[passed failed].include?(current[:assessment_status])

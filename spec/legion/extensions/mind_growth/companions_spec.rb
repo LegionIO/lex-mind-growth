@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.18', 'lex-synapse' => '0.4.45',
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.19', 'lex-synapse' => '0.4.45',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -67,6 +67,27 @@ RSpec.describe 'Mind Growth with companion extensions' do
       decision = editor.edit_statement(sources: calls, region: block, statement_id: statement[:id], operation: 'insert_after', code: 'observe')
       change = editor.apply_proposal(sources: calls, edits: [decision.fetch(:edit)])
       raise 'block not preserved' unless change.dig(:sources, 'target.rb') == "def one\n  read\nend\ndef two\n  read\n  observe\nend\n"
+
+      api = Class.new do
+        def publish(text)
+          raise "unexpected execution #{text}"
+        end
+      end
+      before = { 'target.rb' => "def emit(printer, item)\n  printer.unknown(item)\nend\n" }
+      location = { path: 'target.rb', line: 2 }
+      target = editor.statement_at(sources: before, **location)
+      raise 'wrong location' unless target.dig(:statement, :text) == 'printer.unknown(item)'
+      changed = editor.edit_statement(sources: before, region: target[:region], statement_id: target[:statement][:id],
+                                      operation: 'replace', code: 'printer.publish(item)')
+      proposed = editor.apply_proposal(sources: before, edits: [changed.fetch(:edit)]).fetch(:sources)
+      reference = { 'target.rb' => "def emit(printer, item)\n  printer.publish item\nend\n" }
+      interface = location.merge(receiver: :printer, method: api.public_instance_method(:publish))
+      evaluator = Legion::Extensions::Eval::Client.new(public_interface: interface)
+      report = evaluator.compare_fixtures(before: before, candidate: proposed, reference: reference)
+      review = Legion::Extensions::MindGrowth::Helpers::CandidateReview
+      contract = review.contract(method: 'static_public_interface')
+      assessment = review.measure(report: report, before: before, candidate: proposed, reference: reference, contract: contract)
+      raise 'unsupported control' unless assessment[:assessment_status] == :passed && !report[:executed]
 
       validate = Legion::Extensions::Codegen::Runners::Validate
       raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]

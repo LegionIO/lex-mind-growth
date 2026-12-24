@@ -86,7 +86,9 @@ module Legion
           end
 
           def build_queue
-            by_status(:approved).sort_by { |p| -(p.scores.values.sum / p.scores.size.to_f) }
+            ranked, unranked = approved.partition(&:passing_evaluation?)
+            dimensions = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS
+            ranked.sort_by { |proposal| -proposal.scores.values_at(*dimensions).sum } + unranked
           end
 
           def recent(limit: nil, **)
@@ -100,7 +102,8 @@ module Legion
 
           def stats
             entries = all
-            { total: entries.size, by_status: entries.map(&:status).tally }
+            { total: entries.size, by_status: entries.map(&:status).tally,
+              unavailable_builds: entries.count { |entry| entry.status == :build_failed && entry.unavailable_stage } }
           end
 
           def clear

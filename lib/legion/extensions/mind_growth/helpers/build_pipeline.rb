@@ -23,12 +23,9 @@ module Legion
             # The retry loop and failure counter must use the same budget for this build.
             build = settings[:build]
             validate_counts!(section: :build, values: build, keys: %i[max_fix_attempts timeout_ms])
-            if build[:max_fix_attempts] > Legion::Extensions::MindGrowth::BUILD_FAILURE_CEILING
-              raise ArgumentError, 'build.max_fix_attempts exceeds the build failure ceiling'
-            end
-            if build[:timeout_ms] > Legion::Extensions::MindGrowth::BUILD_DURATION_CEILING_MS
-              raise ArgumentError, 'build.timeout_ms exceeds the build duration ceiling'
-            end
+            ceilings = Legion::Extensions::MindGrowth.default_settings[:build]
+            raise ArgumentError, 'build.max_fix_attempts exceeds the build failure ceiling' if build[:max_fix_attempts] > ceilings[:max_fix_attempts]
+            raise ArgumentError, 'build.timeout_ms exceeds the build duration ceiling' if build[:timeout_ms] > ceilings[:timeout_ms]
 
             @max_fix_attempts = build[:max_fix_attempts]
             @timeout_ms       = build[:timeout_ms]
@@ -45,8 +42,12 @@ module Legion
 
             @max_fix_attempts.times do |attempt|
               return expire! if timed_out?
+              break if proposal.status == :rejected
 
-              advance!(yield)
+              result = yield
+              break if proposal.status == :rejected
+
+              advance!(result)
               log.debug do
                 "operation=run_stage proposal_id=#{proposal.id} stage=#{stage} attempt=#{attempt + 1} next=#{@stage} " \
                   "elapsed_ms=#{duration_ms} timeout_ms=#{@timeout_ms}"
@@ -65,7 +66,7 @@ module Legion
               @stage        = STAGES[next_idx] || :complete
               @completed_at = Time.now.utc if @stage == :complete
             else
-              @errors << { stage: @stage, error: result[:error], at: Time.now.utc }.merge(result.slice(:reason, :step))
+              @errors << { stage: @stage, error: result[:error], at: Time.now.utc }.merge(result.slice(:reason, :step, :unavailable))
               @stage = :failed if result[:retryable] == false || @errors.size >= @max_fix_attempts
             end
           end

@@ -44,7 +44,8 @@ module Legion
             approved = by_status[:approved].to_i
             rejected = by_status[:rejected].to_i
             built    = (by_status[:passing].to_i + by_status[:wired].to_i + by_status[:active].to_i)
-            failed   = by_status[:build_failed].to_i
+            unavailable = stats[:unavailable_builds].to_i
+            failed = by_status[:build_failed].to_i - unavailable
 
             attempted    = built + failed
             success_rate = attempted.positive? ? (built.to_f / attempted).round(3) : 0.0
@@ -53,14 +54,15 @@ module Legion
             approval_rate = evaluated.positive? ? (approved.to_f / evaluated).round(3) : 0.0
             log.debug { "operation=build_metrics proposals=#{total} approved=#{approved} rejected=#{rejected} built=#{built} failed=#{failed}" }
 
-            { success:         true,
-              total_proposals: total,
-              approved:        approved,
-              rejected:        rejected,
-              built:           built,
-              failed:          failed,
-              success_rate:    success_rate,
-              approval_rate:   approval_rate }
+            { success:            true,
+              total_proposals:    total,
+              approved:           approved,
+              rejected:           rejected,
+              built:              built,
+              failed:             failed,
+              unavailable_builds: unavailable,
+              success_rate:       success_rate,
+              approval_rate:      approval_rate }
           end
 
           def top_extensions(extensions:, limit: 10, **)
