@@ -85,6 +85,14 @@ module Legion
             nil
           end
 
+          # The approved names stay fixed for later verification. Only the
+          # correction excludes the specific edit that failed in this case.
+          def offered_members
+            return @member_edits.keys unless @parent
+
+            @member_edits.reject { |_, edit| @parent.fetch(:edits).include?(edit) }.keys
+          end
+
           def apply_practice(practice:)
             return unless practice
 

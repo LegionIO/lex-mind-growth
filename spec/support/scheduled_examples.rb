@@ -83,6 +83,21 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     expect(Legion::LLM).to have_received(:structured).twice
   end
 
+  it 'removes only the measured failure from the correction and enforces the original attempt limit' do
+    allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }))
+    original = client.run_growth_cycle.fetch(:canary)
+    expect(client.run_growth_cycle[:canary]).to include(assessment_status: :failed, revision_status: :ready)
+    expect(Legion::Extensions::MindGrowth::Client.new.run_growth_cycle).to include(error: :unchanged_candidate)
+    expect(client.run_growth_cycle).to include(status: 'task.skipped')
+    offered = []
+    expect(Legion::LLM).to have_received(:structured).twice do |schema:, **|
+      offered << schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)
+    end
+    expect(offered).to eq([options.keys, options.keys - ['show']])
+    expect(saved("candidate-#{original[:case_id]}").fetch(:edits)).to eq([options.fetch('show')])
+    expect(evaluator).to have_received(:compare_fixtures).once
+  end
+
   it 'excludes concurrent admissions and comparisons across clients' do
     entered = Queue.new
     release = Queue.new

@@ -53,7 +53,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ScheduledAssessment do
                                             assessment_status: 'pending', generated: true)
       expect(correction[:requests].size).to eq(1)
       last = correction[:requests].first
-      expect(last[:choices]).to eq(first[:choices])
+      expect(last[:choices]).to eq(first[:choices] - ['letters'])
       expect(last[:prompt]).to include(first[:prompt])
       expect(last[:prompt]).to include(retain: { regular: 3, wrapped: 3 }, repair: { combined: { expected: 1, observed: 2 } })
       expect(last[:prompt].to_s).not_to include('reference_sha256', 'held_out', 'readings', 'counter.segments(')

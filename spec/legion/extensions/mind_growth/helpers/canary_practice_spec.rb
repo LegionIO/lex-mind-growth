@@ -524,7 +524,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
             inputs = []
             expect(Legion::LLM).to have_received(:structured).exactly(3).times do |messages:, schema:, **|
               inputs << Legion::JSON.load(messages.last[:content])
-              expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(options.keys)
+              expected = inputs.size == 2 ? options.keys - ['show'] : options.keys
+              expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(expected)
             end
             expect(inputs.last[:approach]).to include('Preserve')
             expect(inputs.last.keys - inputs.first.keys).to eq([:approach])
@@ -629,7 +630,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
           inputs = []
           expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, **|
             inputs << Legion::JSON.load(messages.last[:content])
-            expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(options.keys)
+            expected = inputs.size == 2 ? options.keys - ['show'] : options.keys
+            expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(expected)
           end
           expect(inputs.first.keys).not_to include(:repair, :retain, :counterexample, :revision_requirement)
           expect(inputs.last[:revision_requirement]).to include('All passing requirements still apply')
@@ -684,6 +686,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
         end
       end
 
+      context 'with no other declared replacement' do
+        let(:choices) { { owner: 'Printer', names: %w[show write] } }
+        let(:options) { super().slice('show') }
+
+        it 'keeps the failed grade and spends no correction when the only choice failed' do
+          first = client.run_growth_cycle.fetch(:canary)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+          failed = saved("assessment-#{first[:candidate_id]}")
+          expected = { assessment_status: :failed, revision_status: :held, reason: :no_alternative }
+          expect(reader.growth_status[:canary]).to include(expected)
+          expect(client.run_growth_cycle).to include(status: 'task.skipped', canary: include(expected))
+          expect(saved("assessment-#{first[:candidate_id]}")).to eq(failed)
+          expect(Dir.glob('revision-attempt-*.json', base: @root)).to be_empty
+          expect(Legion::LLM).to have_received(:structured).once
+        end
+      end
+
       it 'offers only declared alternatives, persists the exact edit and reuses its measured failure once' do
         first = client.run_growth_cycle.fetch(:canary)
         expect(first[:decision]).to include(strategy: 'member', location: location, choices_sha256: checksum(choices))
@@ -700,8 +719,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
         inputs = []
         expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, system:, **|
           entry = schema.dig(:schema, :properties, :edits, :items)
+          offered = inputs.empty? ? %w[display show] : %w[display]
           expect(entry).to eq(type: 'object', required: ['member'], additionalProperties: false,
-                              properties: { member: { type: 'string', enum: %w[display show] } })
+                              properties: { member: { type: 'string', enum: offered } })
           expect(system).not_to include('display', 'show', 'write', 'Printer')
           inputs << Legion::JSON.load(messages.last[:content])
         end

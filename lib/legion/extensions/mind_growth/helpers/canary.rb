@@ -134,7 +134,7 @@ module Legion
                       enum: @location ? [@location[:path]] : @editable.keys }, before: { type: 'string', minLength: 1 }, after: { type: 'string' }
             }
             if @member_edits
-              properties = { member: { type: 'string', enum: @member_edits.keys } }
+              properties = { member: { type: 'string', enum: offered_members } }
             elsif @statements
               properties = statement_properties
               properties[:operation][:enum] = ['replace'] if @location
@@ -397,6 +397,13 @@ module Legion
             json_load(data) if data
           end
 
+          def unspent_revision(state:, candidate:, marker:, generate:, **)
+            return if File.exist?(candidate) || File.exist?(marker)
+            return state.merge(revision_status: :held, reason: :no_alternative) if @member_edits&.one?
+
+            state.merge(revision_status: :ready) unless generate
+          end
+
           def revision(state:, generate:)
             candidate = File.join(@root, "revision-#{@case_id}.json")
             # Turning off further revisions must not resurrect the old result.
@@ -405,7 +412,8 @@ module Legion
             return state.merge(revision_status: :held, reason: :missing_feedback) if measured_interface? && !@feedback
 
             marker = File.join(@root, "revision-attempt-#{@case_id}.json")
-            return state.merge(revision_status: :ready) unless generate || File.exist?(candidate) || File.exist?(marker)
+            pending = unspent_revision(state:, candidate:, marker:, generate:)
+            return pending if pending
 
             @parent = state.slice(:candidate_id, :failed_checks, :baseline_failed_checks).merge(edits: @edits)
             @artifact = candidate

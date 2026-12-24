@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.23
+**Version** 0.3.24
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1059,6 +1059,11 @@ A completed assessment job can record a failed proposal. Inspect
 for the permitted next action. Only the job that wrote a grade reports
 `assessment_recorded: true`. No assessment executes generated text, opens
 a build or authorizes deployment.
+
+A method correction can choose only a remaining approved operation. When
+the sole replacement already failed, status reports `revision_status: held`
+and `reason: no_alternative`. No model call or revision admission follows.
+The original assessment and approved list remain available for review.
 
 ### Keep passing measurements during a correction
 

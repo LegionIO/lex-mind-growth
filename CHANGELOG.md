@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.24] - 2026-12-24
+### Fixed
+- Exclude the rejected operation when proposing a measured correction. If no alternative remains, preserve the failure and leave the correction budget unused. A different case still gets its full approved list.
+
 ## [0.3.23] - 2026-12-24
 ### Fixed
 - Preserve normal visibility for scheduled assessments. A completed grading job can report a failed proposal. Growth continues to exclude its own cycle from improvement evidence.
