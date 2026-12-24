@@ -2,6 +2,7 @@
 
 require 'legion/extensions/mind_growth/helpers/canary_history'
 require 'legion/extensions/mind_growth/helpers/revision_feedback'
+require 'legion/extensions/mind_growth/helpers/member_practice'
 
 module Legion
   module Extensions
@@ -12,6 +13,7 @@ module Legion
         module CanaryPractice
           include Legion::Extensions::MindGrowth::Helpers::CanaryHistory
           include Legion::Extensions::MindGrowth::Helpers::RevisionFeedback
+          include Legion::Extensions::MindGrowth::Helpers::MemberPractice
 
           private
 
@@ -78,6 +80,8 @@ module Legion
             @target_statement = target.fetch(:statement)
             @member_edits = target.fetch(:choices)
             @decision.merge!(location: location, strategy: 'member', choices_sha256: @scope[:member_projection])
+            suggestion = member_practice
+            @decision[:practice] = suggestion if suggestion
             nil
           end
 
@@ -97,6 +101,10 @@ module Legion
             caller = @sources.except(@location[:path])
             context[:caller_context] = caller if caller.any?
             practice = @decision[:practice]
+            if @member_edits && practice
+              context[:approach] = 'Check which requirements the current operation already satisfies. Preserve those while addressing each mismatch.'
+              practice = nil
+            end
             context[:previous_outcomes] = practice.slice(:attempts, :failures, :target, :focus, :cases) if practice
             context[:last_ungraded_attempt] = practice[:last_hold][:reason] if practice && practice[:last_hold]
             context[:failed_checks] = @parent[:failed_checks] if @parent
@@ -165,6 +173,7 @@ module Legion
           def current_decision?
             return false unless current_feedback?
             return true unless @location && @decision[:practice]
+            return current_member_practice?(practice: @decision[:practice]) if @member_edits
 
             current_practice?(practice: @decision[:practice])
           end

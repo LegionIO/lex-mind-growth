@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.21] - 2026-12-24
+### Added
+- On a new operator-approved measured method choice, check for independent prior repairs in the same workspace and repository. Enough verified corrections can suggest preserving successful requirements. Report the experimental reason and evidence digest without copying earlier program text, operation names or observations into the prompt.
+
 ## [0.3.20] - 2026-12-24
 ### Added
 - Keep already passing requirements in an authorized measured correction. Verify the observed counts on both proposals, retain the original aggregate grade and expose retained, resolved, regressed and unresolved measurements separately after restart.

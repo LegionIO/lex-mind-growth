@@ -42,8 +42,8 @@ module Legion
 
           # Pin both verdicts to the approved probe, including a direct pass
           # where no counterexample is expected.
-          def measurement_binding(record:)
-            digest(value: [@decision[:feedback_id], record.except(:measurement_binding, :feedback)])
+          def measurement_binding(record:, approved: @decision[:feedback_id])
+            digest(value: [approved, record.except(:measurement_binding, :feedback)])
           end
 
           def current_measurement?(record:)
@@ -132,12 +132,17 @@ module Legion
 
           def restore_feedback
             return true unless @direct_record&.key?(:feedback)
-            return false unless @decision[:feedback_id] && @direct_record[:feedback] in { observation: Hash => detail, binding: String => id, **nil }
-            return false unless eligible_detail?(detail: detail, failures: @direct_record[:failed_checks])
-            return false if measured_interface? && detail[:measured] != true
-            return false unless id == digest(value: [@decision[:feedback_id], @direct_record.except(:feedback), detail])
 
-            @feedback = detail
+            @feedback = bound_feedback(record: @direct_record, approved: @decision[:feedback_id])
+          end
+
+          def bound_feedback(record:, approved:)
+            return false unless approved && record[:feedback] in { observation: Hash => detail, binding: String => id, **nil }
+            return false unless eligible_detail?(detail: detail, failures: record[:failed_checks])
+            return false if measured_interface? && detail[:measured] != true
+            return false unless id == digest(value: [approved, record.except(:feedback), detail])
+
+            detail
           end
 
           def eligible_detail?(detail:, failures:)

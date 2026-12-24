@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.20
+**Version** 0.3.21
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1004,6 +1004,31 @@ another still fails. Related metrics do not vote on the result.
 Missing or stale evidence and oversized requests cannot authorize a
 partial correction. Existing scopes keep their previous feedback format
 and cannot be upgraded in place after admission.
+
+### Carry an approach to a different measured repair
+
+Growth can suggest preserving working requirements when an operator
+approves a new measured member choice. The eligible evidence is a linked
+failure and passing correction in the same private operator workspace
+and repository. The measured public declarations must match. The
+new caller, location, source fingerprint, revision and evidence must
+differ. Keep unrelated owners and tenants in separate workspaces.
+
+The existing practice limits apply. The default `min_failures` is two,
+so one prior recovery does not select the tactic under defaults. Each
+eligible case contributes one prior failed attempt. Duplicates, expired
+evidence and held edits provide no credit. A subsequent failure stops
+reuse of an older tactic. A choice that received the suggestion cannot
+teach it back to itself. Explicit `retain_checks: false` disables this
+practice. No case gains an additional attempt or permission to execute.
+
+When selected, the first request gains one generic `approach` instruction.
+No earlier program, answer, operation, measured value or evidence ID
+enters the request. The source scope, model, public member list, schema
+and grade are unchanged. Inspect `canary.decision.practice` in local
+status JSON for the experimental reason, case count and history digest.
+This records why a tactic was selected. Independent scoring is still
+needed to tell whether it helped.
 
 ### Request one measured revision
 

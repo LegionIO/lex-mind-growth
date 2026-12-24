@@ -474,6 +474,139 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
           allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'notify' }))
         end
 
+        def measured_repair
+          movements.merge!(retained: ['copies'], regressed: [])
+          allow(evaluator).to receive(:compare_fixtures).and_return(initial_report, member_report(true).merge(measures: complete))
+          allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'display' }))
+          first = client.run_growth_cycle.fetch(:canary)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+          correction = client.run_growth_cycle.fetch(:canary)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :passed, measurement_changes: movements)
+          [first, correction]
+        end
+
+        def approve_new_caller(name: 'notice', revision: 'c', probe: '6')
+          next_path = "#{name}.rb"
+          next_source = source.sub('def report', "def #{name}")
+          next_files = { next_path => next_source, 'api.rb' => declarations }
+          scope.delete(:retain_checks)
+          scope.merge!(objective: "Send a #{name}.", base_revision: revision * 40, feedback_id: probe * 64,
+                       location: location.merge(path: next_path), files: next_files.map { |name, text| { path: name, sha256: Digest::SHA256.hexdigest(text) } })
+          File.write(File.join(@root, 'source', next_path), next_source)
+          edits = options.transform_values { |edit| edit.merge(path: next_path) }
+          allow(editor).to receive(:member_edits).with(sources: next_files, names: choices[:names], **scope[:location])
+                                                 .and_return(success: true, statement: point, choices: edits)
+          next_files
+        end
+
+        def preview(**overrides)
+          Legion::Settings.with_overlay(extensions: { mind_growth: { practice: { min_failures: 1 }.merge(overrides) } }) do
+            probe = Legion::Extensions::MindGrowth::Helpers::Canary.new
+            expect(probe.send(:prepare)).to include(success: true)
+            expect(probe.send(:prepare_decision)).to be_nil
+            expect(probe.send(:current?)).to be(true)
+            probe.instance_variable_get(:@decision)[:practice]
+          end
+        end
+
+        it 'selects only a general approach on a new call and restores the cited result after restart' do
+          first, revision = measured_repair
+          approve_new_caller
+          expect(Legion::Extensions::MindGrowth.default_settings.dig(:practice, :min_failures)).to eq(2)
+          expect(preview(min_failures: 2)).to be_nil
+          Legion::Settings.with_overlay(extensions: { mind_growth: { practice: { min_failures: 1 } } }) do
+            proposal = client.run_growth_cycle.fetch(:canary)
+            practice = proposal.dig(:decision, :practice)
+            expect(practice).to include(experimental: true, cases: 1, reason: 'prior_verified_recovery')
+            expect(saved("attempt-#{proposal[:case_id]}")[:practice_inputs]).to eq(ids: [revision[:candidate_id]])
+            expect(Legion::Extensions::MindGrowth::Client.new.growth_status.dig(:canary, :decision, :practice)).to eq(practice)
+            inputs = []
+            expect(Legion::LLM).to have_received(:structured).exactly(3).times do |messages:, schema:, **|
+              inputs << Legion::JSON.load(messages.last[:content])
+              expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(options.keys)
+            end
+            expect(inputs.last[:approach]).to include('Preserve')
+            expect(inputs.last.keys - inputs.first.keys).to eq([:approach])
+            expect(inputs.last.to_s).not_to include(first[:case_id], practice[:history_id], evidence_id)
+            store("assessment-#{first[:candidate_id]}", {})
+            expect(client.growth_status[:canary]).to include(reason: :stale_scope)
+          end
+        end
+
+        it 'filters malformed files before taking the window and respects policy limits, scope and opt-out' do
+          measured_repair
+          approve_new_caller
+          file = File.join(@root, "assessment-#{'0' * 64}.json")
+          File.write(file, '{')
+          expect(preview(history_limit: 1, attempt_limit: 1, citation_limit: 1)).to include(cases: 1)
+          expect(File.read(file)).to eq('{')
+          %i[history_limit attempt_limit citation_limit window_seconds min_failures].each do |key|
+            expect(preview(key => 0)).to be_nil
+          end
+          scope[:retain_checks] = false
+          expect(preview).to be_nil
+          scope.delete(:retain_checks)
+          scope[:tenant_id] = 'other'
+          expect(preview).to be_nil
+          scope.delete(:tenant_id)
+          scope[:repository] = 'another/owner'
+          expect(preview).to be_nil
+        end
+
+        it 'does not credit a mixed correction that broke a previously satisfied requirement' do
+          client.run_growth_cycle
+          reader.compare_candidate(reference: reference)
+          client.run_growth_cycle
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed, measurement_changes: movements)
+          approve_new_caller
+          expect(preview).to be_nil
+        end
+
+        it 'stops using an older recovery after the suggested approach fails without a revision budget' do
+          measured_repair
+          before = approve_new_caller
+          changes = { practice: { min_failures: 1 }, canary_limits: { max_revisions: 0 } }
+          Legion::Settings.with_overlay(extensions: { mind_growth: changes }) do
+            allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }))
+            proposal = client.run_growth_cycle.fetch(:canary)
+            expect(proposal.dig(:decision, :practice)).to include(experimental: true)
+            candidate = before.transform_values { |text| text.sub(line, attempted) }
+            control = before.transform_values { |text| text.sub(line, answer) }
+            measurements.id = scope[:feedback_id]
+            local_api = private_api.merge(scope[:location])
+            grader = Legion::Extensions::MindGrowth::Client.new(fixture_measurements: measurements, public_interface: local_api)
+            report = member_report(false).merge(before: measure(before, passed: false, public_interface: false),
+                                                candidate: measure(candidate, passed: false, public_interface: false),
+                                                reference: measure(control, passed: true), measurement_id: measurements.id)
+            allow(evaluator).to receive(:compare_fixtures).and_return(report)
+            expect(grader.compare_candidate(reference: control)).to include(assessment_status: :failed)
+            expect(saved("assessment-#{proposal[:candidate_id]}")).not_to have_key(:feedback)
+          end
+          approve_new_caller(name: 'summary', revision: 'd', probe: '7')
+          expect(preview).to be_nil
+          expect(Legion::LLM).to have_received(:structured).exactly(3).times
+        end
+
+        it 'cannot reinforce its own recommendation and honors the default of two independent cases' do
+          measured_repair
+          approve_new_caller
+          observer = Legion::Extensions::MindGrowth::Helpers::Canary.new
+          practice = preview
+          proposal = { decision: { strategy: 'member', practice: practice } }
+          trial = { row: { at: Time.now.utc.to_i }, parent: nil, proposal: proposal, marker: {} }
+          expect(observer.send(:member_result, **trial, grade: { assessment_status: 'passed' })).to be_nil
+          failure = observer.send(:member_result, **trial, grade: { assessment_status: 'failed' })
+          expect(failure).to include(preserved: false)
+          expect(observer.send(:prepare)).to include(success: true)
+          earlier = [{ at: failure[:at] - 1, preserved: true, revision_id: 'a', fingerprint: 'one' },
+                     { at: failure[:at] - 2, preserved: true, revision_id: 'b', fingerprint: 'two' }]
+          allow(observer).to receive(:measured_trials).and_return(earlier, [failure, *earlier])
+          expect(observer.send(:prepare_decision)).to be_nil
+          expect(observer.instance_variable_get(:@decision).dig(:practice, :cases)).to eq(2)
+          expect(observer.send(:prepare_decision)).to be_nil
+          expect(observer.instance_variable_get(:@decision)).not_to have_key(:practice)
+        end
+
         it 'retains the original grade and reports a regression inside a still failing check on restart' do
           direct = client.run_growth_cycle.fetch(:canary)
           expect(direct[:decision][:retain_checks]).to be(true)

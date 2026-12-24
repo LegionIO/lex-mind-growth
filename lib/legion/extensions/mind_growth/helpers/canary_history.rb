@@ -46,6 +46,7 @@ module Legion
 
               row = verified_trial(id: match[1])
               next unless row && window.cover?(row[:at]) && comparable?(trial: row, focus: focus)
+              next row if @member_edits
 
               ending = row[:citation][:failed_checks] == [focus] ? experiment_time(trial: row) : row[:at]
               next row.merge(at: ending, closed: true) if ending
@@ -207,16 +208,31 @@ module Legion
             identity = grade[:case_id]
             return unless valid_checksum?(value: identity) && identity != @case_id
 
+            verified_proposal(grade: grade, identity: identity, id: id)
+          rescue Legion::JSON::ParseError => e
+            raise unless @member_edits
+
+            handle_exception(e, level: :debug, operation: :read_practice_trial)
+            nil
+          end
+
+          def verified_proposal(grade:, identity:, id:)
             revision = grade[:original_candidate_id]
             proposal = read_record(path: File.join(@root, "#{revision ? 'revision' : 'candidate'}-#{identity}.json"))
             return unless related_proposal?(proposal: proposal, identity: identity) && proposal[:candidate_id] == id
             return unless proposal[:original_candidate_id] == revision
-            return if revision && !verified_parent?(proposal: proposal, grade: grade)
+            return if @member_edits && !revision && !proposal.dig(:decision, :practice)
+
+            parent = verified_parent?(proposal: proposal, grade: grade) if revision
+            return if revision && !parent
 
             marker = trial_marker(proposal: proposal)
             return unless marker
 
-            measured_trial(proposal: proposal, grade: grade, admission: marker)
+            row = measured_trial(proposal: proposal, grade: grade, admission: marker)
+            return row unless @member_edits
+
+            member_result(row: row, parent: parent, proposal: proposal, grade: grade, marker: marker)
           end
 
           def verified_parent?(proposal:, grade:)
@@ -255,7 +271,9 @@ module Legion
             return false unless proposal in { case_id: ^identity, status: 'proposed', activated: false, verified: false, evidence: { source: 'operator' } }
             return false unless proposal[:repository] == @scope[:repository] && proposal[:base_revision] != @scope[:base_revision]
             return false unless proposal[:base_revision].is_a?(String) && proposal[:base_revision].match?(/\A[0-9a-f]{40}\z/)
-            return false if proposal[:decision] && !(proposal[:decision] in { strategy: 'literal' })
+
+            strategy = @member_edits ? 'member' : 'literal'
+            return false if proposal[:decision] && !(proposal[:decision] in { strategy: ^strategy })
 
             edits = proposal[:edits]
             edits.is_a?(Array) && edits.any? && edits.all? do |edit|
@@ -264,6 +282,8 @@ module Legion
           end
 
           def measured_trial(proposal:, grade:, admission:)
+            return if @member_edits && !member_evidence?(proposal: proposal, grade: grade)
+
             comparison = proposal.dig(:decision, :comparison)
             contract = Legion::Extensions::MindGrowth::Helpers::CandidateReview.contract(method: comparison)
             return unless contract
@@ -278,11 +298,12 @@ module Legion
             )
             { id: grade[:candidate_id], at: admission[:started_at], revision: !grade[:original_candidate_id].nil?, citation: citation,
               revision_id: proposal[:base_revision], fingerprint: baseline_fingerprint(proposal: proposal), grade_id: digest(value: grade),
-              baseline: review[:baseline_failed_checks]&.map(&:to_s) }
+              baseline: review[:baseline_failed_checks]&.map(&:to_s), counts: @member_edits && grade[:measures] }
           end
 
           def baseline_fingerprint(proposal:)
-            return unless proposal in { decision: { strategy: 'literal', location: { path: String => path, line: Integer => line } }, manifest: Array }
+            strategy = @member_edits ? 'member' : 'literal'
+            return unless proposal in { decision: { strategy: ^strategy, location: { path: String => path, line: Integer => line } }, manifest: Array }
             return unless line.positive? && proposal[:manifest].all? { |row| manifest_entry?(entry: row) }
 
             proposal[:manifest].find { |row| row[:path] == path }&.fetch(:sha256)
