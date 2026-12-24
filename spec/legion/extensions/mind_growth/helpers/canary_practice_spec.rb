@@ -438,6 +438,114 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
         allow(evaluator).to receive(:compare_fixtures).and_return(member_report(false), member_report(true))
       end
 
+      context 'when retaining the passing measurements' do
+        let(:scope) { super().merge(retain_checks: true) }
+        let(:choices) { { owner: 'Printer', names: %w[display notify show write] } }
+        let(:options) { super().merge('notify' => literal.merge(after: 'printer.notify(text)')) }
+        let(:declarations) { super().sub("class Printer\n", "class Printer\n  def notify(text); end\n") }
+        let(:preserved) do
+          { evidence_id: evidence_id, attempted_operation: 'show', retain: { copies: 1 },
+            repair: { records: { expected: 2, observed: 1 } } }
+        end
+        let(:changed) do
+          { evidence_id: evidence_id, attempted_operation: 'notify', retain: { records: 2 },
+            repair: { copies: { expected: 1, observed: 0 } } }
+        end
+        let(:complete) { { evidence_id: evidence_id, attempted_operation: 'display', retain: { copies: 1, records: 2 }, repair: {} } }
+        let(:movements) { { retained: [], resolved: ['records'], regressed: ['copies'], unresolved: [] } }
+        let(:initial_report) { member_report(false).merge(measures: preserved) }
+        let(:followup_report) do
+          revised = measure(files.merge(path => source.sub(line, 'printer.notify(text)')), passed: false, public_interface: false)
+          issue = detail.merge(attempted_operation: 'notify', control: 'copies', expected_count: 1, observed_count: 0)
+          member_report(false).merge(measures: changed, candidate: revised, counterexample: { evidence_id: evidence_id, observation: issue })
+        end
+
+        before do
+          measurements.class.define_singleton_method(:valid_measures?) do |measures:, failures:|
+            measures.is_a?(Hash) && measures[:repair].empty? == failures.empty?
+          end
+          changes = movements
+          measurements.class.define_singleton_method(:measure_changes) do |before:, after:|
+            changes if before[:evidence_id] == after[:evidence_id]
+          end
+          samples = { 'show' => preserved, 'notify' => changed, 'display' => complete }
+          measurements.define_singleton_method(:measures) { |attempted_operation:, **| samples[attempted_operation] }
+          allow(evaluator).to receive(:compare_fixtures).and_return(initial_report, followup_report)
+          allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'notify' }))
+        end
+
+        it 'retains the original grade and reports a regression inside a still failing check on restart' do
+          direct = client.run_growth_cycle.fetch(:canary)
+          expect(direct[:decision][:retain_checks]).to be(true)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+          prior = saved("assessment-#{direct[:candidate_id]}")
+          expect(prior[:measures]).to eq(preserved)
+          correction = client.run_growth_cycle.fetch(:canary)
+          expect(correction[:feedback_digest]).to eq(checksum(prior))
+          summary = { assessment_status: :failed, effect: :unchanged, regressed_checks: [], resolved_checks: [], measurement_changes: movements }
+          expect(reader.compare_candidate(reference: reference)).to include(summary)
+          expect(saved("assessment-#{correction[:candidate_id]}")[:measures]).to eq(changed)
+          expect(saved("assessment-#{direct[:candidate_id]}")).to eq(prior)
+          expect(Legion::Extensions::MindGrowth::Client.new.growth_status[:canary]).to include(summary)
+          client.run_growth_cycle
+          inputs = []
+          expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, **|
+            inputs << Legion::JSON.load(messages.last[:content])
+            expect(schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)).to eq(options.keys)
+          end
+          expect(inputs.first.keys).not_to include(:repair, :retain, :counterexample, :revision_requirement)
+          expect(inputs.last[:revision_requirement]).to include('All passing requirements still apply')
+          expect(inputs.last.except(:revision_requirement)).to eq(inputs.first.merge(failed_checks: ['public_interface'], counterexample: detail,
+                                                                                     retain: preserved[:retain], repair: preserved[:repair]))
+          expect(inputs.last.to_s).not_to include(evidence_id)
+        end
+
+        it 'does not accept a subset, wrong evidence, or another operation on a verified report' do
+          client.run_growth_cycle
+          [nil, preserved.except(:retain), preserved.merge(evidence_id: '0' * 64), changed].each do |untrusted|
+            allow(evaluator).to receive(:compare_fixtures).and_return(initial_report.merge(measures: untrusted))
+            expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :unassessed, reason: :invalid_measurement)
+          end
+          expect(Dir[File.join(@root, 'assessment-*.json')]).to be_empty
+          expect(Legion::LLM).to have_received(:structured).once
+        end
+
+        it 'rejects a changed receipt or decision before a second inference' do
+          direct = client.run_growth_cycle.fetch(:canary)
+          reader.compare_candidate(reference: reference)
+          scope.delete(:retain_checks)
+          expect(client.growth_status[:canary][:reason]).to eq(:stale_decision)
+          scope[:retain_checks] = true
+          label = "assessment-#{direct[:candidate_id]}"
+          store(label, saved(label).merge(measures: preserved.merge(retain: { copies: 99 })))
+          expect(client.growth_status[:canary][:assessment_status]).to eq(:unassessed)
+          client.run_growth_cycle
+          expect(Legion::LLM).to have_received(:structured).once
+        end
+
+        it 'keeps the first verified receipt when a repeat comparison loses its independent check' do
+          first = client.run_growth_cycle.fetch(:canary)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+          before = saved("assessment-#{first[:candidate_id]}")
+          allow(evaluator).to receive(:compare_fixtures).and_return(initial_report.merge(verified: false))
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :unassessed)
+          expect(saved("assessment-#{first[:candidate_id]}")).to eq(before)
+          expect(Dir[File.join(@root, 'unassessed-*.json')]).to be_empty
+        end
+
+        it 'preserves a direct success without issuing additional work' do
+          allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'display' }))
+          allow(evaluator).to receive(:compare_fixtures).and_return(member_report(true).merge(measures: complete))
+          first = client.run_growth_cycle.fetch(:canary)
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :passed)
+          record = saved("assessment-#{first[:candidate_id]}")
+          expect(record[:measures]).to eq(complete)
+          expect(record).not_to have_key(:feedback)
+          client.run_growth_cycle
+          expect(Legion::LLM).to have_received(:structured).once
+        end
+      end
+
       it 'offers only declared alternatives, persists the exact edit and reuses its measured failure once' do
         first = client.run_growth_cycle.fetch(:canary)
         expect(first[:decision]).to include(strategy: 'member', location: location, choices_sha256: checksum(choices))

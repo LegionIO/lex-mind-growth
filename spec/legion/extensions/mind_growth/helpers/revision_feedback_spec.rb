@@ -101,6 +101,36 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RevisionFeedback do
     expect(reader.send(:feedback_link?, saved: {}, admission: {})).to be(false)
   end
 
+  it 'requires a real opt-in and both optional measurement checks' do
+    scope[:comparison] = 'measured_public_interface'
+    scope[:location] = { path: 'caller.rb', line: 2 }
+    limits[:max_recovery_attempts] = 0
+    expect(reader.send(:valid_measurement_scope?)).to be(true)
+    scope[:retain_checks] = true
+    expect(reader.send(:valid_measurement_scope?)).to be(false)
+    observation_class.define_singleton_method(:valid_measures?) { |**| true }
+    observation_class.define_singleton_method(:measure_changes) { |**| {} }
+    expect(reader.send(:valid_measurement_scope?)).to be(true)
+    scope[:retain_checks] = 'true'
+    expect(reader.send(:valid_measurement_scope?)).to be(false)
+    scope.merge!(comparison: 'static_public_interface', retain_checks: true)
+    expect(reader.send(:valid_measurement_scope?)).to be(false)
+  end
+
+  it 'never shortens retention facts to fit the prior one-observation budget' do
+    scope.merge!(comparison: 'measured_public_interface', retain_checks: true)
+    row = grade.merge(measures: { evidence_id: evidence_id, retain: { attempts: 2 }, repair: { count: { expected: 4, observed: 19 } } })
+    reader.send(:attach_feedback, row: row, report: report)
+    expect(restore(row)).to eq(detail)
+    reader.instance_variable_set(:@parent, grade)
+    limits[:input_bytes] = Legion::JSON.dump(request.merge(counterexample: detail)).bytesize
+    full = reader.send(:feedback_input, context: request)
+    expect(full.bytesize).to be > limits[:input_bytes]
+    expect(Legion::JSON.load(full)).to include(retain: row[:measures][:retain], repair: row[:measures][:repair])
+    expect(full).not_to include(evidence_id, grade[:candidate_id], grade[:control_id])
+    expect(reader.instance_variable_get(:@feedback_digest)).to be_nil
+  end
+
   it 'does not project an observation declined by the Eval contract' do
     expect(observation_class).to receive(:valid?).with(observation: detail, failures: [:public_interface]).and_return(false)
     reader.send(:attach_feedback, row: grade, report: report)

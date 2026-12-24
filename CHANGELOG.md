@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.20] - 2026-12-24
+### Added
+- Keep already passing requirements in an authorized measured correction. Verify the observed counts on both proposals, retain the original aggregate grade and expose retained, resolved, regressed and unresolved measurements separately after restart.
+
 ## [0.3.19] - 2026-12-24
 ### Added
 - Let an operator restrict a measured repair to one declared method name. Bind the complete approved list before admission, have Codegen preserve the selected statement's receiver and arguments, and check the same observations at review. Existing literal edits and attempt limits stay unchanged.

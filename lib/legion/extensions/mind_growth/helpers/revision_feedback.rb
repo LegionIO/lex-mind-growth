@@ -15,6 +15,7 @@ module Legion
 
           def valid_measurement_scope?
             return false unless member_approval?
+            return false if @scope.key?(:retain_checks) && @scope[:retain_checks] != false && !retain_supported?
             return true unless measured_interface?
 
             @scope[:source] == 'operator' && @scope[:location] && valid_checksum?(value: @scope[:feedback_id]) &&
@@ -29,7 +30,11 @@ module Legion
           end
 
           def measurement_options
-            return { comparison: @scope[:comparison], fixture_measurements: @measurements, measurement_id: @decision[:feedback_id] } if measured_interface?
+            if measured_interface?
+              options = { comparison: @scope[:comparison], fixture_measurements: @measurements, measurement_id: @decision[:feedback_id] }
+              options[:retain_checks] = true if @scope[:retain_checks]
+              return options
+            end
             return { fixture_measurements: @measurements } if @measurements && ((@target && !@diagnostic) || feedback_review?)
 
             {}
@@ -42,8 +47,52 @@ module Legion
           end
 
           def current_measurement?(record:)
+            return false if require_measures?(record: record) && !valid_measures?(record: record)
+
             !measured_interface? || (record[:measurement_binding] == measurement_binding(record: record) &&
               record[:baseline_failed_checks] == ['public_interface'])
+          end
+
+          def retain_supported?
+            measured_interface? && @scope[:retain_checks] == true && defined?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) &&
+              Legion::Extensions::Eval::Helpers::InterfaceEvidence.respond_to?(:valid_measures?) &&
+              Legion::Extensions::Eval::Helpers::InterfaceEvidence.respond_to?(:measure_changes)
+          end
+
+          def require_measures?(record:)
+            return false unless @scope[:retain_checks] && %w[passed failed].include?(record[:assessment_status].to_s)
+
+            Array(record[:failed_checks]).map(&:to_s).all?('public_interface')
+          end
+
+          def competing_measurement?(candidate:, kind:)
+            return false unless @scope[:retain_checks]
+
+            other = kind == 'assessment' ? 'unassessed' : 'assessment'
+            File.exist?(File.join(@root, "#{other}-#{candidate}.json"))
+          end
+
+          def approved_measures?(record:, report:)
+            return false unless @measurements.respond_to?(:measures) && valid_measures?(record: record)
+
+            expected = @public_interface[:method]
+            attempted = report[:success] ? expected.name.to_s : report.dig(:counterexample, :observation, :attempted_operation)
+            record[:measures] == @measurements.measures(expected: expected, attempted_operation: attempted)
+          end
+
+          def valid_measures?(record:)
+            detail = record[:measures]
+            return false unless detail.is_a?(Hash) && detail[:evidence_id] == @decision[:feedback_id]
+            return false unless Legion::Extensions::Eval::Helpers::InterfaceEvidence.valid_measures?(measures: detail, failures: record[:failed_checks])
+            return true unless record[:original_candidate_id]
+
+            !measurement_changes(current: detail).nil?
+          end
+
+          def measurement_changes(current:)
+            return unless @direct_record && current
+
+            Legion::Extensions::Eval::Helpers::InterfaceEvidence.measure_changes(before: @direct_record[:measures], after: current)
           end
 
           def approve_feedback
@@ -51,6 +100,7 @@ module Legion
             return false unless @scope[:source] == 'operator' && (measured_interface? || @scope[:comparison] == 'static_public_interface')
             return false unless valid_checksum?(value: @scope[:feedback_id])
 
+            @decision[:retain_checks] = true if @scope[:retain_checks]
             @decision[:feedback_id] = @scope[:feedback_id]
           end
 
@@ -98,7 +148,12 @@ module Legion
 
           def feedback_input(context:)
             if @parent && @feedback
-              input = json_dump(context.merge(counterexample: @feedback))
+              data = context.merge(counterexample: @feedback)
+              if @scope[:retain_checks]
+                data.merge!(@direct_record.fetch(:measures).slice(:retain, :repair))
+                data[:revision_requirement] = 'All passing requirements still apply. Keep every retained count and correct each mismatch.'
+              end
+              input = json_dump(data)
               if input.bytesize <= @limits[:input_bytes]
                 @feedback_digest = @direct_grade
                 return input

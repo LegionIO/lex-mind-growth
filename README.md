@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.19
+**Version** 0.3.20
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -985,6 +985,25 @@ The operator still owns the approval and the provenance of the observations.
 The digest detects drift within that approval. This option never changes
 the provider, attempt count or permissions. Existing cases without the
 option retain their original edit format.
+
+### Keep passing measurements during a correction
+
+For a new `measured_public_interface` case with Eval 0.3.25 or later,
+an operator can set `scope[:retain_checks] = true` before the first
+admission. The first request and eligible method names stay unchanged.
+On the one authorized correction, the original discrepancy is accompanied
+by `retain`, the counts that already met the requirement, and `repair`,
+the remaining expected and observed counts. All passing requirements
+still apply. No alternative operation's readings enter the request.
+
+The independent reviewer binds the full measured row into each local
+receipt. On a comparable revision, `measurement_changes` lists retained,
+resolved, regressed and unresolved metrics separately from the original
+check-level `effect`. An operation that fixes one metric while breaking
+another still fails. Related metrics do not vote on the result.
+Missing or stale evidence and oversized requests cannot authorize a
+partial correction. Existing scopes keep their previous feedback format
+and cannot be upgraded in place after admission.
 
 ### Request one measured revision
 

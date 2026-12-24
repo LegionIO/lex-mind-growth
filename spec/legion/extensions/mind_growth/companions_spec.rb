@@ -119,10 +119,20 @@ RSpec.describe 'Mind Growth with companion extensions' do
         site = { path: 'target.rb', line: 3, receiver: :counter, method: MeasuredText.public_instance_method(:clusters) }
         verifier = Legion::Extensions::Eval::Client.new(public_interface: site, comparison: 'measured_public_interface',
                                                         fixture_measurements: evidence, measurement_id: evidence.id)
+        if Gem.loaded_specs.fetch('lex-eval').version >= Gem::Version.new('0.3.25')
+          retained = Legion::Extensions::Eval::Client.new(public_interface: site, comparison: 'measured_public_interface',
+                                                          fixture_measurements: evidence, measurement_id: evidence.id, retain_checks: true)
+        end
         menu[:choices].each do |name, change|
           candidate = editor.apply_proposal(sources: files, edits: [change]).fetch(:sources)
           result = verifier.compare_fixtures(before: files, candidate: candidate, reference: repaired)
           raise 'invalid measured edit' unless result[:verified] && !result[:executed] && result[:success] == (name == 'clusters')
+          next unless retained
+
+          observed = retained.compare_fixtures(before: files, candidate: candidate, reference: repaired)
+          raise 'changed static result' unless observed.except(:measures) == result
+          failed = result[:success] ? [] : [:public_interface]
+          raise 'invalid retained measures' unless source.valid_measures?(measures: observed[:measures], failures: failed)
         end
       end
 

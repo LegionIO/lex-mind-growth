@@ -207,8 +207,11 @@ module Legion
             assessment = Legion::Extensions::MindGrowth::Helpers::CandidateReview.measure(
               report: report, before: @sources, candidate: @candidate, reference: reference, contract: @contract
             )
-            record_assessment(state: state, assessment: assessment, report: report) if @limits[:max_revisions] == 1 || @scope[:comparison]
-            response = annotated(state: state, assessment: assessment)
+            if @limits[:max_revisions] == 1 || @scope[:comparison]
+              outcome = record_assessment(state: state, assessment: assessment, report: report)
+              return unassessed_comparison(reason: :invalid_measurement) if outcome == :invalid_measurement
+            end
+            response = annotated(state: state, assessment: assessment, measures: report.is_a?(Hash) && report[:measures])
             identity = record_observation(report: report, assessment: assessment)
             response = response.merge(counterexample_id: identity, diagnostic_status: :ready) if identity
             response.merge(success: assessment[:assessment_status] == :passed, assessment: report)
@@ -300,7 +303,7 @@ module Legion
                          else
                            { assessment_status: :pending, failed_checks: [] }
                          end
-            annotated(state: state, assessment: assessment)
+            annotated(state: state, assessment: assessment, measures: record.is_a?(Hash) && record[:measures])
           end
 
           def assessment_record(path:, original:)
@@ -317,12 +320,15 @@ module Legion
             record
           end
 
-          def annotated(state:, assessment:)
+          def annotated(state:, assessment:, measures: nil)
             result = state.merge(assessment)
             return result unless @parent
 
             previous = @diagnostic ? @previous_checks : @parent[:failed_checks]
             difference = Legion::Extensions::MindGrowth::Helpers::CandidateReview.difference(previous: previous, current: assessment)
+            if @scope[:retain_checks] && measures && %i[passed failed].include?(assessment[:assessment_status])
+              result[:measurement_changes] = measurement_changes(current: measures)
+            end
             result.delete(:technical_question) if assessment[:assessment_status] == :passed
             if assessment[:assessment_status] == :failed
               requirements = @contract[:requirements].values_at(*assessment[:failed_checks])
@@ -337,15 +343,26 @@ module Legion
             candidate = state.fetch(:candidate_id)
             kind = assessment[:assessment_status] == :unassessed ? 'unassessed' : 'assessment'
             path = File.join(@root, "#{kind}-#{candidate}.json")
-            return if File.exist?(path)
+            return if File.exist?(path) && !@scope[:retain_checks]
+
+            return :invalid_measurement if competing_measurement?(candidate: candidate, kind: kind)
 
             row = state.slice(:case_id, :candidate_id, :original_candidate_id).merge(
               assessment, method: @contract[:method], criteria: @contract[:requirements].keys, executed: false
             )
             row[:control_id] = @control if @control
+            if require_measures?(record: row)
+              row[:measures] = report[:measures]
+              return :invalid_measurement unless approved_measures?(record: row, report: report)
+            end
             row[:measurement_binding] = measurement_binding(record: row) if measured_interface?
             attach_feedback(row: row, report: report) if feedback_review?
-            File.open(path, 'wx', 0o600) { |file| file.write(json_dump(row)) }
+            bytes = json_dump(row)
+            if @scope[:retain_checks]
+              return :invalid_measurement if bytes.bytesize > @limits[:output_bytes]
+              return read_text(path: path, limit: @limits[:output_bytes]) == bytes ? nil : :invalid_measurement if File.exist?(path)
+            end
+            File.open(path, 'wx', 0o600) { |file| file.write(bytes) }
             log.info "operation=compare_candidate candidate_id=#{candidate} status=#{assessment[:assessment_status]} " \
                      "failed_checks=#{assessment[:failed_checks].join(',')}"
           end
