@@ -42,7 +42,7 @@ module Legion
             @target = @diagnostic = @basis = @editable = @previous_checks = nil
             @regions = @selected_region = nil
             @statements = @statement = @block = nil
-            @location = @target_statement = @decision = @control = @direct_grade = nil
+            @location = @target_statement = @decision = @control = @direct_grade = @member_edits = nil
             @read_only = false
             @practice_inputs = @practice_at = nil
             @direct_record = @feedback = @feedback_digest = @feedback_admission = nil
@@ -125,7 +125,9 @@ module Legion
               path: { type: 'string',
                       enum: @location ? [@location[:path]] : @editable.keys }, before: { type: 'string', minLength: 1 }, after: { type: 'string' }
             }
-            if @statements
+            if @member_edits
+              properties = { member: { type: 'string', enum: @member_edits.keys } }
+            elsif @statements
               properties = statement_properties
               properties[:operation][:enum] = ['replace'] if @location
             elsif @regions
@@ -161,6 +163,12 @@ module Legion
           end
 
           def apply_submission(edits:)
+            if @member_edits
+              return hold(reason: :invalid_member) unless edits in [{ member: String => name, **nil }]
+              return hold(reason: :invalid_member) unless @member_edits.key?(name)
+
+              return review(edits: [@member_edits.fetch(name)], generated: true)
+            end
             return apply_region(edits: edits) if @regions || @statements
 
             review(edits: edits, generated: true)
@@ -645,7 +653,7 @@ module Legion
 
             edited = update.fetch(:sources)
             return hold(reason: :outside_scope) unless edited.keys.sort == @editable.keys.sort
-            return hold(reason: :outside_scope) unless approved_change?(edited: edited)
+            return hold(reason: :outside_scope) unless approved_change?(edited: edited, edits: edits)
 
             @candidate = @diagnostic ? @basis.merge(edited) : edited
             @edits = edits

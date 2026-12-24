@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.18
+**Version** 0.3.19
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -958,6 +958,33 @@ on the original proposal can support the one literal revision.
 An oversized observation stops that revision before admission.
 This comparison never selects a strategy from previous cases, opens
 a recovery attempt, runs a candidate or grants activation.
+
+### Fix the location and arguments before choosing a method
+
+An operator can restrict the measured comparison above to a single
+declared public method name with Eval 0.3.24 and Codegen 0.2.17
+or later. Before scheduling the case,
+verify the complete list against the independently measured API and pin
+its digest alongside the approved caller and read-only declarations.
+
+```ruby
+choices = evidence.member_choices
+scope[:member_choices] = choices
+scope[:member_projection] = Digest::SHA256.hexdigest(Legion::JSON.dump(choices))
+```
+
+Retain the original digest when reloading the approval. The measured
+table must include the starting operation. Codegen offers the other
+approved names in a closed response schema. It supplies the full
+statement locally and preserves the receiver, arguments and surrounding
+program. A repeated statement, undeclared member, changed list or extra
+field stops the edit. The independent reviewer checks the entire approved
+list against the measurements before grading either proposal.
+
+The operator still owns the approval and the provenance of the observations.
+The digest detects drift within that approval. This option never changes
+the provider, attempt count or permissions. Existing cases without the
+option retain their original edit format.
 
 ### Request one measured revision
 

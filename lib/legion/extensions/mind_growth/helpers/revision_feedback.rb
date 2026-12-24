@@ -14,10 +14,18 @@ module Legion
           end
 
           def valid_measurement_scope?
+            return false unless member_approval?
             return true unless measured_interface?
 
             @scope[:source] == 'operator' && @scope[:location] && valid_checksum?(value: @scope[:feedback_id]) &&
               @limits[:max_recovery_attempts].zero?
+          end
+
+          def member_approval?
+            return true unless @scope.key?(:member_choices) || @scope.key?(:member_projection)
+
+            measured_interface? && @scope[:member_choices].is_a?(Hash) &&
+              @scope[:member_projection] == digest(value: @scope[:member_choices])
           end
 
           def measurement_options
@@ -55,7 +63,8 @@ module Legion
 
             # Public interface observations are optional on older Eval clients.
             defined?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) &&
-              @measurements.instance_of?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) && @measurements.id == @decision[:feedback_id]
+              @measurements.instance_of?(Legion::Extensions::Eval::Helpers::InterfaceEvidence) && @measurements.id == @decision[:feedback_id] &&
+              (!@member_edits || (@measurements.respond_to?(:member_choices) && @measurements.member_choices == @scope[:member_choices]))
           end
 
           def attach_feedback(row:, report:)

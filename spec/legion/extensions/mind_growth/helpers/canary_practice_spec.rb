@@ -405,6 +405,151 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       allow(evaluator).to receive(:compare_fixtures).and_return(failure, compare.merge(measurement_id: evidence_id))
     end
 
+    context 'with a sealed operation list' do
+      let(:declarations) { "class Printer\n  def display(text); end\n  def show(text); end\n  def write(text); end\nend\n" }
+      let(:choices) { { owner: 'Printer', names: %w[display show write] } }
+      let(:scope) do
+        approval = super()
+        approval[:files] << { path: 'api.rb', sha256: Digest::SHA256.hexdigest(declarations) }
+        approval.merge(member_choices: choices, member_projection: checksum(choices))
+      end
+      let(:measurements) do
+        stub_const('Legion::Extensions::Eval::Helpers::InterfaceEvidence', Struct.new(:id, :member_choices)).new(evidence_id, choices)
+      end
+      let(:files) { { path => source, 'api.rb' => declarations } }
+      let(:reference) { files.merge(path => source.sub(line, answer)) }
+      let(:options) { { 'display' => literal, 'show' => literal.merge(after: attempted) } }
+
+      def member_report(passed)
+        updated = files.merge(path => source.sub(line, passed ? answer : attempted))
+        report = compare.merge(measurement_id: evidence_id, before: measure(files, passed: false, public_interface: false),
+                               candidate: measure(updated, passed: passed, public_interface: passed))
+        return report if passed
+
+        report.merge(status: :failed, success: false, counterexample: { evidence_id: evidence_id, observation: detail })
+      end
+
+      before do
+        File.write(File.join(@root, 'source', 'api.rb'), declarations)
+        allow(measurements.class).to receive(:declared_choices?).with(declarations: declarations, choices: choices).and_return(true)
+        allow(editor).to receive(:member_edits).with(sources: files, names: choices[:names], **location)
+                                               .and_return(success: true, statement: point, choices: options)
+        allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'display' }))
+        allow(evaluator).to receive(:compare_fixtures).and_return(member_report(false), member_report(true))
+      end
+
+      it 'offers only declared alternatives, persists the exact edit and reuses its measured failure once' do
+        first = client.run_growth_cycle.fetch(:canary)
+        expect(first[:decision]).to include(strategy: 'member', location: location, choices_sha256: checksum(choices))
+        expect(saved("candidate-#{first[:case_id]}")[:edits]).to eq([options['show']])
+        expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed, failed_checks: [:public_interface])
+        direct = saved("assessment-#{first[:candidate_id]}")
+        correction = client.run_growth_cycle.fetch(:canary)
+        expect(correction).to include(original_candidate_id: first[:candidate_id], feedback_digest: checksum(direct), decision: first[:decision])
+        expect(saved("revision-#{first[:case_id]}")[:edits]).to eq([options['display']])
+        expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :passed, effect: :resolved, regressed_checks: [])
+        expect(saved("assessment-#{first[:candidate_id]}")).to eq(direct)
+        expect(Legion::Extensions::MindGrowth::Client.new.growth_status[:canary]).to include(effect: :resolved, generated: false)
+        client.run_growth_cycle
+        inputs = []
+        expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, system:, **|
+          entry = schema.dig(:schema, :properties, :edits, :items)
+          expect(entry).to eq(type: 'object', required: ['member'], additionalProperties: false,
+                              properties: { member: { type: 'string', enum: %w[display show] } })
+          expect(system).not_to include('display', 'show', 'write', 'Printer')
+          inputs << Legion::JSON.load(messages.last[:content])
+        end
+        expect(inputs.first).to include(statement: point, location: location, caller_context: { 'api.rb': declarations })
+        expect(inputs.first.keys).not_to include(:counterexample, :failed_checks)
+        expect(inputs.last).to eq(inputs.first.merge(failed_checks: ['public_interface'], counterexample: detail))
+      end
+
+      it 'rejects a shortened list, an unbound list and a missing list before inference' do
+        scope[:member_choices] = choices.merge(names: %w[display write])
+        expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+        scope.delete(:member_choices)
+        expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+        scope[:member_choices] = choices
+        scope.delete(:member_projection)
+        expect(client.run_growth_cycle).to include(error: :invalid_feedback)
+        expect(Legion::LLM).not_to have_received(:structured)
+      end
+
+      it 'withholds a grade on different measurements or a different saved operation' do
+        first = client.run_growth_cycle.fetch(:canary)
+        measurements.member_choices = choices.merge(names: %w[display write])
+        expect(reader.compare_candidate(reference: reference)).to include(reason: :invalid_measurement)
+        expect(evaluator).not_to have_received(:compare_fixtures)
+        saved_name = "candidate-#{first[:case_id]}"
+        store(saved_name, saved(saved_name).merge(edits: [literal.merge(after: 'printer.show(other)')]))
+        expect(client.growth_status[:canary]).to include(reason: :outside_scope, activated: false)
+      end
+
+      it 'cannot submit a whole edit or reopen its admission after a rejected reply' do
+        allow(Legion::LLM).to receive(:structured).and_return(reply(literal))
+        expect(client.run_growth_cycle).to include(error: :invalid_member)
+        expect(client.growth_status[:canary]).to include(reason: :already_attempted, attempt_reason: 'invalid_member')
+        scope.delete(:member_choices)
+        scope.delete(:member_projection)
+        allow(editor).to receive(:statement_at).with(sources: files, **location).and_return(success: true, region: region, statement: point)
+        expect(client.run_growth_cycle.fetch(:canary)).to include(reason: :already_attempted)
+        expect(Legion::LLM).to have_received(:structured).once
+      end
+
+      it 'rejects an unchanged name, an unrecognized operation or any extra field' do
+        %w[write unknown display].each_with_index do |name, index|
+          scope[:base_revision] = (index + 1).to_s * 40
+          proposal = { member: name }
+          proposal[:code] = 'something_else' if index == 2
+          allow(Legion::LLM).to receive(:structured).and_return(reply(proposal))
+          expect(client.run_growth_cycle).to include(error: :invalid_member)
+        end
+      end
+
+      it 'leaves an earlier ambiguous literal attempt closed when the same case opts in' do
+        scope.delete(:member_choices)
+        scope.delete(:member_projection)
+        allow(editor).to receive(:statement_at).with(sources: files, **location).and_return(success: true, region: region, statement: point)
+        allow(editor).to receive(:apply_proposal).and_return(success: false, reason: :ambiguous_edit)
+        allow(Legion::LLM).to receive(:structured).and_return(reply(literal))
+        expect(client.run_growth_cycle).to include(error: :ambiguous_edit)
+        scope.merge!(member_choices: choices, member_projection: checksum(choices))
+        expect(client.run_growth_cycle[:canary]).to include(reason: :already_attempted, attempt_reason: 'ambiguous_edit')
+        expect(Legion::LLM).to have_received(:structured).once
+        expect(Dir[File.join(@root, 'assessment-*.json')]).to be_empty
+      end
+
+      it 'does not invoke the model on inconsistent declarations or an ambiguous statement' do
+        allow(measurements.class).to receive(:declared_choices?).and_return(false, true)
+        expect(client.run_growth_cycle).to include(error: :invalid_member)
+        allow(editor).to receive(:member_edits).and_return(success: false, reason: :ambiguous_edit)
+        expect(client.run_growth_cycle).to include(error: :ambiguous_edit)
+        expect(Legion::LLM).not_to have_received(:structured)
+      end
+
+      it 'refuses an editor that drops an approved alternative' do
+        allow(editor).to receive(:member_edits).and_return(success: true, statement: point, choices: options.except('show'))
+        expect(client.run_growth_cycle).to include(error: :invalid_member)
+        expect(Legion::LLM).not_to have_received(:structured)
+      end
+
+      it 'verifies every source byte outside the selected operation before storing a proposal' do
+        altered = files.merge(path => source.sub(line, attempted), 'api.rb' => "#{declarations}\n")
+        allow(editor).to receive(:apply_proposal).and_return(success: true, sources: altered)
+        expect(client.run_growth_cycle).to include(error: :outside_scope)
+        expect(Dir[File.join(@root, 'candidate-*.json')]).to be_empty
+      end
+
+      it 'does not fall back to a literal edit when an optional client lacks member selection' do
+        legacy = double('older editor', apply_proposal: nil)
+        allow(Legion::Extensions::Codegen::Client).to receive(:new).and_return(legacy, editor)
+        expect(client.run_growth_cycle).to include(error: :codegen_unavailable)
+        stub_const('Legion::Extensions::Eval::Helpers::InterfaceEvidence', Struct.new(:id))
+        expect(client.run_growth_cycle).to include(error: :eval_unavailable)
+        expect(Legion::LLM).not_to have_received(:structured)
+      end
+    end
+
     it 'pins both measurements and restores the same one-use observation after restart' do
       first = client.run_growth_cycle.fetch(:canary)
       expect(local.compare_candidate(reference: reference)).to include(reason: :invalid_measurement)

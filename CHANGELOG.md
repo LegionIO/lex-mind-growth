@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.19] - 2026-12-24
+### Added
+- Let an operator restrict a measured repair to one declared method name. Bind the complete approved list before admission, have Codegen preserve the selected statement's receiver and arguments, and check the same observations at review. Existing literal edits and attempt limits stay unchanged.
+
 ## [0.3.18] - 2026-12-24
 ### Added
 - Bind a local measured public-call comparison to the original observations and independent controls. Permit one explicitly authorized correction only after an observed discrepancy. Preserve earlier static cases and refuse missing, stale or ambiguous measurements.

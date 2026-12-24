@@ -93,6 +93,39 @@ RSpec.describe 'Mind Growth with companion extensions' do
       assessment = review.measure(report: report, before: before, candidate: proposed, reference: reference, contract: contract)
       raise 'unsupported control' unless assessment[:assessment_status] == :passed && !report[:executed]
 
+      if Gem.loaded_specs.fetch('lex-codegen').version >= Gem::Version.new('0.2.17') &&
+         Gem.loaded_specs.fetch('lex-eval').version >= Gem::Version.new('0.3.24')
+        class MeasuredText
+          def bytes(value) = value.bytesize
+          def symbols(value) = value.length
+          def clusters(value) = value.grapheme_clusters.size
+        end
+        declarations = "class MeasuredText\n  def bytes(value); end\n  def symbols(value); end\n  def clusters(value); end\nend\n"
+        program = "def report(counter, value)\n  if value\n    counter.bytes(value)\n  end\nend\n"
+        files = { 'target.rb' => program, 'interface.rb' => declarations }
+        sample = "e\u0301"
+        readings = MeasuredText.public_instance_methods(false).to_h do |name|
+          method = MeasuredText.public_instance_method(name)
+          [method, { units: method.bind_call(MeasuredText.new, sample) }]
+        end
+        source = Legion::Extensions::Eval::Helpers::InterfaceEvidence
+        evidence = source.new(caller_sha256: Digest::SHA256.hexdigest(program), declarations: declarations,
+                              probe_sha256: Digest::SHA256.hexdigest(sample), readings: readings)
+        choices = evidence.member_choices
+        raise 'unverified declarations' unless source.declared_choices?(declarations: declarations, choices: choices)
+        menu = editor.member_edits(sources: files, path: 'target.rb', line: 3, names: choices[:names])
+        raise 'wrong member set' unless menu[:choices].keys == %w[clusters symbols]
+        repaired = files.merge('target.rb' => program.sub('.bytes(', '.clusters('))
+        site = { path: 'target.rb', line: 3, receiver: :counter, method: MeasuredText.public_instance_method(:clusters) }
+        verifier = Legion::Extensions::Eval::Client.new(public_interface: site, comparison: 'measured_public_interface',
+                                                        fixture_measurements: evidence, measurement_id: evidence.id)
+        menu[:choices].each do |name, change|
+          candidate = editor.apply_proposal(sources: files, edits: [change]).fetch(:sources)
+          result = verifier.compare_fixtures(before: files, candidate: candidate, reference: repaired)
+          raise 'invalid measured edit' unless result[:verified] && !result[:executed] && result[:success] == (name == 'clusters')
+        end
+      end
+
       validate = Legion::Extensions::Codegen::Runners::Validate
       raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]
       raise 'invalid source metadata' unless validate.validate_gemspec(path: Dir.pwd)[:valid]
