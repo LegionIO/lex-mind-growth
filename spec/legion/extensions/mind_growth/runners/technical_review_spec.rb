@@ -101,7 +101,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
     failures = [receipt(id: 1), receipt(id: 2)]
     reviews = [
       receipt(id: 3, runner: monitor.name, function: 'review_outcomes', success: true),
-      receipt(id: 4, runner: 'Legion::Extensions::Synapse::Runners::GaiaReport', function: 'review_workflow', success: true)
+      receipt(id: 4, runner: 'Legion::Extensions::Synapse::Runners::GaiaReport', function: 'review_workflow', success: true),
+      receipt(id: 5, runner: 'Legion::Extensions::MindGrowth::Runners::Orchestrator', function: 'run_growth_cycle', success: true),
+      receipt(id: 6, runner: 'Legion::Extensions::MindGrowth::Runners::Orchestrator', function: 'run_growth_cycle', success: false)
     ]
     supply(outcomes: [receipt(id: 0, function: 'older'), *failures, *reviews])
     Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { history_limit: 2 } } }) do

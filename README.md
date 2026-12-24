@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.22
+**Version** 0.3.23
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1051,6 +1051,9 @@ restarts. The local `compare_candidate` entry point cannot replace a
 scheduled assessment. Removing the control also withdraws its eligibility
 for a future practice decision.
 
+Scheduled assessments keep the normal job visibility. The default timer
+runs without a task ID. Tracked calls can produce a technical execution
+receipt. Growth excludes its own cycle from improvement evidence.
 A completed assessment job can record a failed proposal. Inspect
 `canary.assessment_status` for the verdict and `canary.revision_status`
 for the permitted next action. Only the job that wrote a grade reports

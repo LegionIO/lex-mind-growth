@@ -38,13 +38,7 @@ module Legion
             growth = settings
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
 
-            unless growth[:canary].nil?
-              cycle = run_canary(trace: trace)
-              # A completed assessment job can describe a failed proposal.
-              # Its result must not train the general task outcome listener.
-              cycle[:gaia_private] = true if growth[:canary].is_a?(Hash) && growth[:canary].key?(:assessment_sha256)
-              return cycle
-            end
+            return run_canary(trace: trace) unless growth[:canary].nil?
 
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?

@@ -55,7 +55,9 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     marker = saved("attempt-#{direct[:case_id]}")
     proposal = saved("candidate-#{direct[:case_id]}")
     expect(proposal[:admission_sha256]).to eq(checksum(marker))
-    expect(client.run_growth_cycle[:canary]).to include(assessment_recorded: true, assessment_status: :passed)
+    graded = client.run_growth_cycle
+    expect(graded).not_to have_key(:gaia_private)
+    expect(graded).to include(success: true, canary: include(assessment_recorded: true, assessment_status: :passed))
     receipt = saved("assessment-#{direct[:candidate_id]}")
     expect(receipt[:admission_id]).to eq(checksum([checksum(marker), checksum(proposal)]))
     expect(client.run_growth_cycle).to include(status: 'task.skipped', canary: include(assessment_status: :passed))
@@ -159,15 +161,18 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     expect(evaluator).not_to have_received(:compare_fixtures)
   end
 
-  it 'keeps a zero-revision assessment terminal and private even when a runner argument asks for a correction' do
+  it 'keeps the job visible and the zero-revision grade terminal even when a runner argument asks for a correction' do
     Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
       direct = client.run_growth_cycle(max_revisions: 1)
-      expect(direct[:gaia_private]).to be(true)
+      expect(direct).not_to have_key(:gaia_private)
       graded = client.run_growth_cycle(force: true, max_revisions: 1, reference: reference)
-      expect(graded).to include(gaia_private: true, canary: include(assessment_recorded: true, assessment_status: :failed))
+      expect(graded).not_to have_key(:gaia_private)
+      expect(graded).to include(success: true, canary: include(assessment_recorded: true, assessment_status: :failed))
       expect(graded[:canary]).not_to have_key(:revision_status)
       expect(saved("assessment-#{graded[:canary][:candidate_id]}")).not_to have_key(:feedback)
-      expect(client.run_growth_cycle).to include(status: 'task.skipped', gaia_private: true)
+      terminal = client.run_growth_cycle
+      expect(terminal).not_to have_key(:gaia_private)
+      expect(terminal).to include(status: 'task.skipped')
       expect(Legion::LLM).to have_received(:structured).once
     end
   end

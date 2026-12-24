@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.23] - 2026-12-24
+### Fixed
+- Preserve normal visibility for scheduled assessments. A completed grading job can report a failed proposal. Growth continues to exclude its own cycle from improvement evidence.
+
 ## [0.3.22] - 2026-12-24
 ### Added
 - Let the normal Growth timer assess an explicitly approved public method change using independent local Eval controls. Each job records at most one proposal or verdict. One previously authorized correction can use the verified failure after restart. Existing cases keep their manual controls.
