@@ -815,6 +815,43 @@ proposals remain intact. Repeat the independent comparison without the
 measurement pair to inspect the static effect. No intervention is installed,
 executed, or automatically retried.
 
+### Resolve one ambiguous edit
+
+If the measured intervention fails with `ambiguous_edit`, keep its original
+admission, failure and observation files. To allow one follow-up, save just
+the rejected JSON edit envelope at
+`<base_path>/failures/<counterexample_id>.json`. Supply a reviewed declaration
+excerpt for each caller under `<base_path>/declarations/` using the same
+relative path as its context. Add this alongside the existing diagnostic
+scope, preserving the same inputs and limits.
+
+```ruby
+scope[:correction] = {
+  counterexample_id: measured_id,
+  failed_edit_sha256: rejected_json_digest,
+  declarations: [{ path: 'lib/reader.rb', sha256: declaration_digest }]
+}
+```
+
+The two SHA-256 values cover the exact bytes on disk. Codegen 0.2.16 must
+reproduce the ambiguity on the reviewed revision and find a unique enclosing
+block for each occurrence. A partial, overlapping or ambiguous set of blocks
+cannot be offered. The number of choices is bounded by
+`canary_limits.max_edits`.
+
+Check `client.growth_status[:canary][:correction_status]` for `:ready`.
+The next growth cycle offers the model every matching block and line number,
+together with the declaration, caller excerpt and measured observation.
+The model returns a single path, region ID and replacement. Mind Growth
+obtains the exact original block from Codegen and submits that literal edit.
+The rejected replacement and withheld reference stay outside the prompt.
+
+The admission in `correction-attempt-<counterexample_id>.json` survives
+restart even when the follow-up fails. A successful edit produces an inert
+`correction-<counterexample_id>.json` containing the failed edit digest,
+match count, line numbers, selected region and prior candidate IDs. Repeat
+the independent comparison to measure the selected change.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot

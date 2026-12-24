@@ -102,7 +102,9 @@ module Legion
             identity = observation_id(observation: evidence)
             artifact = File.join(@root, "intervention-#{identity}.json")
             marker = File.join(@root, "intervention-attempt-#{identity}.json")
-            return state.merge(diagnostic_status: :ready, counterexample_id: identity) unless generate || File.exist?(artifact) || File.exist?(marker)
+            if !generate && @scope[:correction].nil? && !File.exist?(artifact) && !File.exist?(marker)
+              return state.merge(diagnostic_status: :ready, counterexample_id: identity)
+            end
 
             @diagnostic = { revision_candidate_id: @target, counterexample_id: identity }
             @basis = @candidate
@@ -112,7 +114,16 @@ module Legion
             @artifact = artifact
             @marker = marker
             @recovery = false
+            unless @scope[:correction].nil?
+              denied = prepare_correction
+              return denied if denied
+              unless generate || File.exist?(@artifact) || File.exist?(@marker)
+                return state.merge(@diagnostic, correction_status: :ready, diagnostic_status: :held, attempt_reason: 'ambiguous_edit')
+              end
+            end
+
             result = attempt(generate: generate)
+            result[:correction_status] = result[:success] ? :proposed : :held if @regions
             return assessed(state: result).merge(diagnostic_status: :proposed) if result[:success]
 
             result.merge(@diagnostic, diagnostic_status: :held, effect: :unassessed, original_candidate_id: state[:original_candidate_id])
@@ -122,6 +133,7 @@ module Legion
             return true unless @target
             return false unless @restored.all? { |path, checksum| digest(value: read_record(path: path)) == checksum }
             return false unless @context == approved_sources(entries: @selection[:context], directory: 'context')
+            return false unless current_correction?
             return true unless @diagnostic
 
             record = read_record(path: @observation_file)

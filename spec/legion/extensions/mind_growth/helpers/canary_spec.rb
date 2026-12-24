@@ -413,6 +413,147 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
         expect(Dir.glob('intervention-*.json', base: @root)).to contain_exactly(a_string_starting_with('intervention-attempt-'))
       end
 
+      context 'when the measured intervention failed on one duplicate anchor' do
+        let(:declaration) { "module Reader\n  class << self\n" }
+        let(:first_hook) { "def populated\n  read\nend" }
+        let(:last_hook) { "def empty\n  read\nend" }
+        let(:second) { "#{first_hook}\n#{last_hook}\n" }
+        let(:submitted) { [{ path: path, before: '  read', after: '  unrelated_guess' }] }
+        let(:replacement) { "def empty\n  read_isolated\nend" }
+        let(:selected) { { path: path, region_id: 'region_2', after: replacement } }
+        let(:expanded) { [{ path: path, before: last_hook, after: replacement }] }
+        let(:third) { "#{first_hook}\n#{replacement}\n" }
+        let(:regions) do
+          [{ id: 'region_1', path: path, first_line: 1, last_line: 3, match_line: 2, before: first_hook },
+           { id: 'region_2', path: path, first_line: 4, last_line: 6, match_line: 5, before: last_hook }]
+        end
+        let(:choices) { { success: true, reason: :ambiguous_edit, match_count: 2, regions: regions } }
+
+        before do
+          @key = operator.compare_candidate(reference: reference).fetch(:counterexample_id)
+          allow(Legion::LLM).to receive(:structured).and_return(response.merge(data: { edits: submitted }))
+          allow(editor).to receive(:apply_proposal).with(sources: { path => second }, edits: submitted)
+                                                   .and_return(success: false, reason: :ambiguous_edit)
+          expect(client.run_growth_cycle).to include(error: :ambiguous_edit)
+          expect(client.growth_status[:canary]).to include(attempt_reason: 'ambiguous_edit')
+          Dir.mkdir(File.join(@root, 'failures'))
+          Dir.mkdir(File.join(@root, 'declarations'))
+          @denied = File.join(@root, 'failures', "#{@key}.json")
+          @header = File.join(@root, 'declarations', 'caller.rb')
+          File.write(@denied, Legion::JSON.dump({ edits: submitted }))
+          File.write(@header, declaration)
+          scope[:correction] = {
+            counterexample_id: @key, failed_edit_sha256: Digest::SHA256.file(@denied).hexdigest,
+            declarations: [{ path: 'caller.rb', sha256: Digest::SHA256.hexdigest(declaration) }]
+          }
+          allow(editor).to receive(:edit_regions).with(sources: { path => second }, edits: submitted, limit: 16).and_return(choices)
+          allow(editor).to receive(:apply_proposal).with(sources: { path => second }, edits: expanded)
+                                                   .and_return(success: true, sources: { path => third })
+          allow(Legion::LLM).to receive(:structured).and_return(response.merge(data: { edits: [selected] }))
+        end
+
+        it 'offers every exact alternative and expands only the selected region after one admission' do
+          old = Dir.glob(File.join(@root, '**/*.json')).to_h { |name| [name, File.read(name)] }
+          ready = client.growth_status[:canary]
+          expect(ready).to include(correction_status: :ready, attempt_reason: 'ambiguous_edit')
+          expect(Legion::LLM).to have_received(:structured).exactly(3).times
+
+          correction = client.run_growth_cycle.fetch(:canary)
+          failure = { reason: 'ambiguous_edit', failed_edit_sha256: scope[:correction][:failed_edit_sha256], match_count: 2, match_lines: [2, 5] }
+          lineage = { original_candidate_id: @first[:candidate_id], revision_candidate_id: @revision[:candidate_id], counterexample_id: @key,
+                      correction: true, declarations: scope[:correction][:declarations], editor_failure: failure }
+          expect(correction).to include(lineage.merge(status: :proposed, generated: true, activated: false, verified: false,
+                                                      correction_status: :proposed, region: regions.last.except(:before)))
+          expect(Legion::JSON.load(File.read(File.join(@root, "correction-attempt-#{@key}.json")))).to include(lineage)
+          saved = Legion::JSON.load(File.read(File.join(@root, "correction-#{@key}.json")))
+          expect(saved).to include(lineage.merge(edits: expanded, region: regions.last.except(:before)))
+          expect(Legion::LLM).to have_received(:structured).exactly(4).times do |**opts|
+            input = opts[:messages].last[:content]
+            data = Legion::JSON.load(input)
+            next unless data[:regions]
+
+            expect(data).to include(regions: regions, editor_failure: failure.except(:failed_edit_sha256))
+            expect(data[:caller_context]).to eq('caller.rb': "#{declaration}\n#{context_text}")
+            expect(input).not_to include('unrelated_guess', 'sealed independent control', 'unapproved explanation')
+            schema = opts.dig(:schema, :schema, :properties, :edits)
+            expect(schema).to include(minItems: 1, maxItems: 1)
+            expect(schema.dig(:items, :properties, :region_id, :enum)).to eq(%w[region_1 region_2])
+            expect(schema.dig(:items, :required)).to contain_exactly('path', 'region_id', 'after')
+          end
+          expect(compare(text: third, failed: [])).to include(success: true, effect: :resolved, resolved_checks: [:isolated_settings])
+          expect(described_class.new.run).to include(generated: false, effect: :resolved, candidate_id: correction[:candidate_id])
+          expect(Legion::LLM).to have_received(:structured).exactly(4).times
+          old.each { |name, bytes| expect(File.read(name)).to eq(bytes) }
+        end
+
+        it 'requires the original measured case, failed contents and authenticated declaration' do
+          current = scope[:correction]
+          scope[:correction] = current.merge(counterexample_id: '0' * 64)
+          expect(client.run_growth_cycle).to include(error: :invalid_correction)
+          scope[:correction] = current.merge(declarations: manifest)
+          expect(client.run_growth_cycle).to include(error: :invalid_correction)
+          scope[:correction] = current.merge(failed_edit_sha256: 'e' * 64)
+          expect(client.run_growth_cycle).to include(error: :invalid_submission)
+          scope[:correction] = current
+          File.write(@header, 'unapproved caller')
+          expect(client.run_growth_cycle).to include(error: :invalid_declaration)
+          scope[:diagnostic] = nil
+          expect(client.run_growth_cycle).to include(error: :invalid_correction)
+          expect(Legion::LLM).to have_received(:structured).exactly(3).times
+        end
+
+        it 'rejects an unrelated failure, partial sets of choices, and overlapping regions' do
+          choices[:match_count] = 3
+          expect(client.run_growth_cycle).to include(error: :invalid_regions)
+          choices[:match_count] = 2
+          regions.last[:first_line] = 3
+          expect(client.run_growth_cycle).to include(error: :invalid_regions)
+          prior = File.join(@root, "intervention-attempt-#{@key}-failure.json")
+          File.write(prior, File.read(prior).sub('ambiguous_edit', 'other'))
+          expect(client.run_growth_cycle).to include(error: :invalid_intervention)
+          expect(Legion::LLM).to have_received(:structured).exactly(3).times
+        end
+
+        it 'guards the approved bytes across inference and does not retry a stale claim' do
+          old = File.binread(@denied)
+          allow(Legion::LLM).to receive(:structured) do
+            File.write(@denied, '{}')
+            response.merge(data: { edits: [selected] })
+          end
+          expect(client.run_growth_cycle).to include(error: :stale_scope)
+          File.binwrite(@denied, old)
+          expect(client.run_growth_cycle).to include(error: :already_attempted)
+          expect(File).not_to exist(File.join(@root, "correction-#{@key}.json"))
+        end
+
+        %i[unknown_region unapproved_path supplied_before multiple].each do |kind|
+          it "rejects #{kind} without another attempt on restart" do
+            invalid = { unknown_region:  [selected.merge(region_id: 'other')],
+                        unapproved_path: [selected.merge(path: 'caller.rb')],
+                        supplied_before: [selected.merge(before: first_hook)],
+                        multiple:        [selected, selected] }
+            allow(Legion::LLM).to receive(:structured).and_return(response.merge(data: { edits: invalid.fetch(kind) }))
+            expect(client.run_growth_cycle).to include(error: :invalid_selection)
+            expect(described_class.new.run).to include(reason: :already_attempted, correction_status: :held, attempt_reason: 'invalid_selection')
+            expect(Legion::LLM).to have_received(:structured).exactly(4).times
+            expect(File).not_to exist(File.join(@root, "correction-#{@key}.json"))
+          end
+        end
+
+        it 'requires the saved region and admission to agree with the restored proposal' do
+          client.run_growth_cycle
+          filename = File.join(@root, "correction-#{@key}.json")
+          original = File.read(filename)
+          File.write(filename, original.sub('region_2', 'region_1'))
+          expect(client.run_growth_cycle).to include(error: :invalid_artifact)
+          File.write(filename, original)
+          marker = File.join(@root, "correction-attempt-#{@key}.json")
+          File.write(marker, Legion::JSON.dump(Legion::JSON.load(File.read(marker)).except(:started_at)))
+          expect(client.run_growth_cycle).to include(error: :invalid_artifact)
+          expect(Legion::LLM).to have_received(:structured).exactly(4).times
+        end
+      end
+
       it 'does not treat a new observation ID or an empty response as another opportunity' do
         key = operator.compare_candidate(reference: reference)[:counterexample_id]
         compare(text: second, failed: [:isolated_settings], counterexample: observation.merge(evidence_id: 'verified:2'))

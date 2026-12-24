@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.12] - 2026-12-24
+### Added
+- Allow one operator-approved correction when Codegen independently reproduces an ambiguous diagnostic edit. Provide every distinct enclosing block, exact line numbers and the reviewed caller declaration. Apply only the full block selected by ID and path.
+- Bind the retained admission and inert proposal to the measured case, both earlier candidates, the rejected edit and its matching lines. Refuse stale inputs, extra edits or a second attempt after restart. An independent comparison still determines the outcome.
+
 ## [0.3.11] - 2026-12-24
 ### Added
 - Allow one explicitly scoped diagnostic intervention after an independently measured counterexample on a rejected revision. Eval supplies typed observations from the local operator's paired host controls. The model can read only the approved caller excerpt and target files. Context paths stay outside the edit schema.

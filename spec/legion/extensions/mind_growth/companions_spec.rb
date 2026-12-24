@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.15', 'lex-eval' => '0.3.18', 'lex-synapse' => '0.4.45',
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.18', 'lex-synapse' => '0.4.45',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -50,6 +50,14 @@ RSpec.describe 'Mind Growth with companion extensions' do
       raise 'source was changed' unless sources.fetch('target.rb') == "def state = :pending\n"
       invalid = editor.apply_proposal(sources: sources, edits: [edit.merge(after: 'bad(')])
       raise 'invalid candidate accepted' unless invalid[:reason] == :invalid_syntax
+
+      repeated = { 'target.rb' => "def current = :pending\ndef previous = :pending\n" }
+      choices = editor.edit_regions(sources: repeated, edits: [edit], limit: 2)
+      raise 'missing alternatives' unless choices[:success] && choices[:match_count] == 2
+      raise 'incorrect locations' unless choices[:regions].map { |row| row[:match_line] } == [1, 2]
+      last = choices[:regions].last.slice(:path, :before).merge(after: 'def previous = :ready')
+      scoped = editor.apply_proposal(sources: repeated, edits: [last])
+      raise 'wrong occurrence changed' unless scoped.dig(:sources, 'target.rb') == "def current = :pending\ndef previous = :ready\n"
 
       validate = Legion::Extensions::Codegen::Runners::Validate
       raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]
