@@ -457,6 +457,17 @@ records in order. The cache remains best effort. `ProposalStore#store`
 returns true only after confirmation. A pending write can complete after
 that call returns false. The store starts no worker threads.
 
+`clear` affects only the current in-memory catalog. `clear_persisted!` also
+removes the proposal IDs known locally or listed in the cache index. Votes
+and unrelated namespaces are untouched. Missing or malformed indexes,
+unconfirmed deletions and queued resets return false. If neither the local
+catalog nor the index remembers an older ID, its value can survive until expiry.
+
+Stores sharing the default namespace in one process order their cache writes
+and resets together. A later write is immediately visible to its own store
+and reaches the cache after the reset. Independent processes and other stores’
+existing in-memory copies are outside this guarantee.
+
 `proposals.recommendation_limit` applies to both gap analysis and priority
 recommendations. `max_proposals` limits a growth cycle and `list_limit` controls
 proposal listings. `capacity` bounds the in-memory proposal store, keeping the
@@ -1083,6 +1094,16 @@ another still fails. Related metrics do not vote on the result.
 Missing or stale evidence and oversized requests cannot authorize a
 partial correction. Existing scopes keep their previous feedback format
 and cannot be upgraded in place after admission.
+
+For a verified revision with comparable measurements, status and the
+grade log also report `measurement_effect`. If the same rubric check
+fails twice, `effect` stays `unchanged` even when a previously passing
+count now fails. In that case `measurement_effect` is `regressed` if
+nothing improved, or `mixed` if another discrepancy was fixed. With no
+regressions, fixing some discrepancies gives `improved` and fixing all
+gives `resolved`. No change in which counts pass gives `unchanged`.
+Direct, pending and unassessed proposals omit this field. The summary
+is derived on read and leaves receipts, permissions and budgets intact.
 
 ### Carry an approach to a different measured repair
 

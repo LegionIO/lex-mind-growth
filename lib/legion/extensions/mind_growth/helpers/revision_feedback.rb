@@ -99,6 +99,14 @@ module Legion
             Legion::Extensions::Eval::Helpers::InterfaceEvidence.measure_changes(before: @direct_record[:measures], after: current)
           end
 
+          # A single failed rubric check can cover several independently measured requirements.
+          def measurement_effect(changes:)
+            return changes[:resolved].empty? ? :regressed : :mixed if changes[:regressed].any?
+            return :unchanged if changes[:resolved].empty?
+
+            changes[:unresolved].empty? ? :resolved : :improved
+          end
+
           def approve_feedback
             return !measured_interface? unless @scope.key?(:feedback_id)
             return false unless @scope[:source] == 'operator' && (measured_interface? || @scope[:comparison] == 'static_public_interface')

@@ -59,6 +59,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ScheduledAssessment do
       expect(last[:prompt].to_s).not_to include('reference_sha256', 'held_out', 'readings', 'counter.segments(')
 
       result = invoke(path: path)
+      expect(result.dig(:state, :measurement_effect)).to eq('resolved')
       expect(result).to include(requests: [], state: include(assessment_recorded: true, assessment_status: 'passed', effect: 'resolved',
                                                              measurement_changes: { retained: %w[regular wrapped], resolved: ['combined'],
                                                                                     regressed: [], unresolved: [] }))

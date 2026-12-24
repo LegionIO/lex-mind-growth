@@ -189,6 +189,67 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
   end
 
+  describe '#clear_persisted!' do
+    let(:cache) { Concurrent::Map.new }
+    let(:records) { Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new }
+
+    before do
+      allow(Legion::Cache).to receive(:connected?).and_return(true)
+      allow(Legion::Cache).to receive(:get) { |key| cache[key] }
+      allow(Legion::Cache).to receive(:set) { |key, value, **| cache[key] = value }
+      allow(Legion::Cache).to receive(:delete) { |key, **| cache.delete(key) }
+    end
+
+    it 'uses local IDs after the cache evicts its index, without claiming a complete reset' do
+      expect(store.store(proposal)).to be(true)
+      records.cache_delete(':index')
+      expect(described_class.new.clear_persisted!).to be(false)
+      expect(records.load_proposal(proposal.id)).not_to be_nil
+
+      expect(store.clear_persisted!).to be(false)
+      expect(store.all).to be_empty
+      expect(records.load_proposal(proposal.id)).to be_nil
+    end
+
+    it 'leaves persisted records alone when only local state is cleared' do
+      store.store(proposal)
+      store.clear
+      expect(described_class.new.all.map(&:id)).to eq([proposal.id])
+    end
+
+    [false, true].each do |replacement|
+      it "retains a concurrent write to a #{replacement ? 'previous' : 'new'} ID through another store" do
+        store.store(proposal)
+        other = described_class.new(rehydrate: false)
+        saved = proposal.to_h.merge(description: 'Submitted during reset')
+        saved[:id] = 'new-proposal' unless replacement
+        version = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.from_h(saved)
+        started = Queue.new
+        release = Queue.new
+        allow(Legion::Cache).to receive(:delete) do |key, **|
+          if key.end_with?(proposal.id)
+            started << true
+            raise 'reset timed out' unless release.pop(timeout: 5)
+          end
+          cache.delete(key)
+        end
+
+        reset = Thread.new { store.clear_persisted! }
+        begin
+          expect(started.pop(timeout: 2)).to be(true)
+          expect(store.all).to be_empty
+          expect(other.store(version)).to be(false)
+          expect(other.get(version.id)).to equal(version)
+        ensure
+          release << true
+          reset.value
+        end
+        expect(described_class.new.all.map(&:description)).to eq([version.description])
+        expect(records.load_proposal(version.id)[:description]).to eq(version.description)
+      end
+    end
+  end
+
   describe 'configured proposal capacity' do
     let(:limits) { { capacity: 3 } }
 

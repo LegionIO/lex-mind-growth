@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.25] - 2026-12-24
+### Added
+- Report `measurement_effect` for verified revisions with comparable counts. Status and grade logs distinguish regressions, mixed results and improvements within one rubric check while preserving the original grade and evidence.
+
+### Fixed
+- Clear locally known and indexed proposal entries together. Preserve later writes across stores in the same process and withhold confirmation when cache enumeration or deletion cannot be verified.
+
 ## [0.3.24] - 2026-12-24
 ### Fixed
 - Exclude the rejected operation when proposing a measured correction. If no alternative remains, preserve the failure and leave the correction budget unused. A different case still gets its full approved list.

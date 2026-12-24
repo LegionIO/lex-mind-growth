@@ -58,6 +58,7 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     graded = client.run_growth_cycle
     expect(graded).not_to have_key(:gaia_private)
     expect(graded).to include(success: true, canary: include(assessment_recorded: true, assessment_status: :passed))
+    expect(graded[:canary]).not_to have_key(:measurement_effect)
     receipt = saved("assessment-#{direct[:candidate_id]}")
     expect(receipt[:admission_id]).to eq(checksum([checksum(marker), checksum(proposal)]))
     expect(client.run_growth_cycle).to include(status: 'task.skipped', canary: include(assessment_status: :passed))
@@ -71,8 +72,10 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     receipt = saved("assessment-#{original[:candidate_id]}")
     correction = client.run_growth_cycle.fetch(:canary)
     expect(correction).to include(assessment_status: :pending, feedback_digest: checksum(receipt))
+    expect(correction).not_to have_key(:measurement_effect)
     after = client.run_growth_cycle.fetch(:canary)
     expect(after).to include(assessment_recorded: true, assessment_status: :failed, effect: :unchanged, measurement_changes: movements)
+    expect(after[:measurement_effect]).to eq(:mixed)
     expect(after).not_to have_key(:technical_question)
     restored = client.growth_status[:canary]
     expect(restored.dig(:technical_question, :candidate_id)).to eq(correction[:candidate_id])
@@ -81,6 +84,54 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     expect(saved("assessment-#{original[:candidate_id]}")).to eq(receipt)
     expect(evaluator).to have_received(:compare_fixtures).twice
     expect(Legion::LLM).to have_received(:structured).twice
+  end
+
+  it 'reports a regression without changing the failed rubric, receipt or number of grade events' do
+    changed.merge!(retain: {}, repair: preserved[:repair].merge(changed[:repair]))
+    movements.merge!(resolved: [], unresolved: ['records'])
+    3.times { client.run_growth_cycle }
+    grader = Legion::Extensions::MindGrowth::Helpers::Canary.new
+    allow(grader.log).to receive(:info)
+    result = grader.run
+    summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :regressed, measurement_changes: movements }
+    expect(result).to include(summary)
+    expect(saved("assessment-#{result[:candidate_id]}")).not_to have_key(:measurement_effect)
+    expect(client.growth_status[:canary]).to include(summary)
+    expect(grader.run).to include(summary)
+    expect(grader.log).to have_received(:info).once.with("operation=compare_candidate candidate_id=#{result[:candidate_id]} " \
+                                                         'status=failed failed_checks=public_interface effect=unchanged measurement_effect=regressed')
+  end
+
+  it 'reports a partial improvement even though the same rubric still fails' do
+    remaining = { pending: { expected: 1, observed: 0 } }
+    preserved[:repair].merge!(remaining)
+    changed.merge!(retain: complete[:retain], repair: remaining)
+    movements.merge!(retained: ['copies'], regressed: [], unresolved: ['pending'])
+    3.times { client.run_growth_cycle }
+    summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :improved, measurement_changes: movements }
+    expect(client.run_growth_cycle[:canary]).to include(summary)
+    expect(client.growth_status[:canary]).to include(summary)
+  end
+
+  it 'keeps an unchanged measurement set distinct from new regressions' do
+    changed.merge!(retain: preserved[:retain], repair: { records: { expected: 2, observed: 0 } })
+    movements.merge!(retained: ['copies'], resolved: [], regressed: [], unresolved: ['records'])
+    3.times { client.run_growth_cycle }
+    summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :unchanged }
+    expect(client.run_growth_cycle[:canary]).to include(summary)
+    expect(client.growth_status[:canary]).to include(summary)
+  end
+
+  it 'omits the measurement effect when the independent comparison loses verification' do
+    3.times { client.run_growth_cycle }
+    allow(evaluator).to receive(:compare_fixtures).and_return(followup_report.merge(verified: false))
+    grader = Legion::Extensions::MindGrowth::Helpers::Canary.new
+    allow(grader.log).to receive(:info)
+    result = grader.run
+    expect(result).to include(assessment_status: :unassessed, effect: :unassessed)
+    expect(result).not_to have_key(:measurement_effect)
+    expect(client.growth_status[:canary]).not_to have_key(:measurement_effect)
+    expect(grader.log).not_to have_received(:info).with(a_string_including('measurement_effect='))
   end
 
   it 'removes only the measured failure from the correction and enforces the original attempt limit' do

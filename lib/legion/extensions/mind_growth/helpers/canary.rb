@@ -230,6 +230,7 @@ module Legion
               return unassessed_comparison(reason: :invalid_measurement) if outcome == :invalid_measurement
             end
             response = annotated(state: state, assessment: assessment, measures: report.is_a?(Hash) && report[:measures])
+            log_assessment(result: response) if outcome == :recorded
             identity = record_observation(report: report, assessment: assessment)
             response = response.merge(counterexample_id: identity, diagnostic_status: :ready) if identity
             response.merge(success: assessment[:assessment_status] == :passed, assessment: report)
@@ -350,6 +351,9 @@ module Legion
             difference = Legion::Extensions::MindGrowth::Helpers::CandidateReview.difference(previous: previous, current: assessment)
             if @scope[:retain_checks] && measures && %i[passed failed].include?(assessment[:assessment_status])
               result[:measurement_changes] = measurement_changes(current: measures)
+              if result[:measurement_changes] && require_measures?(record: assessment)
+                result[:measurement_effect] = measurement_effect(changes: result[:measurement_changes])
+              end
             end
             result.delete(:technical_question) if assessment[:assessment_status] == :passed
             if assessment[:assessment_status] == :failed
@@ -386,8 +390,14 @@ module Legion
               return read_text(path: path, limit: @limits[:output_bytes]) == bytes ? nil : :invalid_measurement if File.exist?(path)
             end
             File.open(path, 'wx', 0o600) { |file| file.write(bytes) }
-            log.info "operation=compare_candidate candidate_id=#{candidate} status=#{assessment[:assessment_status]} " \
-                     "failed_checks=#{assessment[:failed_checks].join(',')}"
+            :recorded
+          end
+
+          def log_assessment(result:)
+            message = "operation=compare_candidate candidate_id=#{result[:candidate_id]} status=#{result[:assessment_status]} " \
+                      "failed_checks=#{result[:failed_checks].join(',')}"
+            message << " effect=#{result[:effect]} measurement_effect=#{result[:measurement_effect]}" if result[:measurement_effect]
+            log.info message
           end
 
           def read_record(path:)

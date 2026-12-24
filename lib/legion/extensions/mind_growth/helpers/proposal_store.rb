@@ -16,6 +16,11 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Logging::Helper
 
+          # Every store uses the same proposal cache namespace. Queue writes
+          # together so another instance cannot publish halfway through a reset.
+          WRITES = Concurrent::SerializedExecution.new
+          private_constant :WRITES
+
           def initialize(rehydrate: nil, **)
             if rehydrate.nil?
               retention = settings[:proposal_persistence]
@@ -27,7 +32,6 @@ module Legion
 
             @persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new
             @proposals = Concurrent::AtomicReference.new((rehydrate ? rehydrate_from_cache : {}).freeze)
-            @writes = Concurrent::SerializedExecution.new
           end
 
           def store(proposal)
@@ -47,7 +51,7 @@ module Legion
             # thread. Overlapping calls publish locally and leave confirmation
             # false until the active caller drains their cache work.
             saved = false
-            @writes.post(Concurrent.global_immediate_executor) do
+            WRITES.post(Concurrent.global_immediate_executor) do
               latest = @proposals.get
               removed.each { |id| @persistence.delete_proposal(id) unless latest.key?(id) }
               current = latest[proposal.id]
@@ -111,13 +115,14 @@ module Legion
           end
 
           def clear_persisted!
-            @proposals.set({}.freeze)
+            # Admit the reset before exposing an empty catalog. Only the local
+            # exchange runs once here, whether the cache write is queued or inline.
+            previous = Concurrent::Delay.new { @proposals.get_and_set({}.freeze).keys }
             deleted = false
-            @writes.post(Concurrent.global_immediate_executor) do
-              deleted = @persistence.delete_all_proposals
-              # Preserve entries accepted after this clear was requested.
-              @proposals.get.each_value { |entry| @persistence.save_proposal(entry.to_h) }
+            WRITES.post(Concurrent.global_immediate_executor) do
+              deleted = @persistence.delete_all_proposals(known_ids: previous.value!)
             end
+            previous.value!
             deleted
           end
 

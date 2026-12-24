@@ -621,7 +621,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
           expect(prior[:measures]).to eq(preserved)
           correction = client.run_growth_cycle.fetch(:canary)
           expect(correction[:feedback_digest]).to eq(checksum(prior))
-          summary = { assessment_status: :failed, effect: :unchanged, regressed_checks: [], resolved_checks: [], measurement_changes: movements }
+          summary = { assessment_status: :failed, effect: :unchanged, regressed_checks: [], resolved_checks: [],
+                      measurement_changes: movements, measurement_effect: :mixed }
           expect(reader.compare_candidate(reference: reference)).to include(summary)
           expect(saved("assessment-#{correction[:candidate_id]}")[:measures]).to eq(changed)
           expect(saved("assessment-#{direct[:candidate_id]}")).to eq(prior)

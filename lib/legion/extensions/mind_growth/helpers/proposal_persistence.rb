@@ -86,13 +86,20 @@ module Legion
             {}
           end
 
-          def delete_all_proposals
+          def delete_all_proposals(known_ids: [], **)
             return false unless cache_connected?
 
-            ids = load_index
-            ids.each { |id| cache_delete(proposal_key(id)) }
-            cache_delete(INDEX_KEY)
-            true
+            raw = cache_get(INDEX_KEY)
+            index = reset_index(raw: raw)
+            ids = known_ids | (index || [])
+            valid = ids.select { |id| id.is_a?(String) && !id.empty? }
+            # Try every known ID, even if another delete failed. Never replace
+            # a missing, malformed or changed index with a successful reset.
+            removed = valid.map { |id| remove_payload(id: id) }
+            return false unless index && valid.size == ids.size && removed.all?
+            return false unless cache_connected? && cache_get(INDEX_KEY) == raw
+
+            !!cache_delete(INDEX_KEY) && cache_get(INDEX_KEY).nil? && cache_connected?
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :delete_all_proposals)
             false
@@ -124,6 +131,24 @@ module Legion
           end
 
           private
+
+          def reset_index(raw:)
+            ids = deserialize(raw)
+            ids if ids.is_a?(Array)
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :delete_all_proposals)
+            nil
+          end
+
+          def remove_payload(id:)
+            key = proposal_key(id)
+            present = !cache_get(key).nil?
+            deleted = cache_delete(key)
+            cache_get(key).nil? && (deleted || !present) && cache_connected?
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :warn, operation: :delete_all_proposals, proposal_id: id)
+            false
+          end
 
           def proposal_key(id) = ":proposal:#{id}"
 
