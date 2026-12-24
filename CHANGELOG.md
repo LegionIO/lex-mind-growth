@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.13] - 2026-12-24
+### Added
+- Let an operator narrow a rejected block replacement to one statement. Require the exact reply, a matching admission and reproducible syntax failure. Codegen preserves the selected block, verifies the proposed change as data and validates the same edit on restart. One measured case gets at most one statement decision.
+
+### Fixed
+- Retain an unresolved question in local operator review when a correction was held or has no valid verdict. Only a new independent assessment can replace it or confirm resolution.
+
 ## [0.3.12] - 2026-12-24
 ### Added
 - Allow one operator-approved correction when Codegen independently reproduces an ambiguous diagnostic edit. Provide every distinct enclosing block, exact line numbers and the reviewed caller declaration. Apply only the full block selected by ID and path.

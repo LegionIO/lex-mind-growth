@@ -12,19 +12,18 @@ module Legion
           def prepare_correction
             approval = @scope[:correction]
             return hold(reason: :invalid_correction) unless correction_scope?(approval: approval)
-            return hold(reason: :invalid_intervention) unless rejected_intervention?
+
+            @rejected_artifacts = []
+            @denials = {}
+            return hold(reason: :invalid_intervention) unless rejected_attempt?(reason: 'ambiguous_edit')
             # Older optional Codegen clients cannot enumerate exact choices.
             return hold(reason: :codegen_unavailable) unless @editor.respond_to?(:edit_regions)
 
             @declarations = approved_sources(entries: approval[:declarations], directory: 'declarations')
             return hold(reason: :invalid_declaration) unless @declarations
 
-            @failed_path = File.join(@root, 'failures', "#{@diagnostic[:counterexample_id]}.json")
-            data = failed_submission
-            return hold(reason: :invalid_submission) unless data
-
-            submission = json_load(data)
-            return hold(reason: :invalid_submission) unless submission in { edits: [Hash], **nil }
+            submission = submitted_edit(id: @diagnostic[:counterexample_id], checksum: approval[:failed_edit_sha256])
+            return hold(reason: :invalid_submission) unless submission
 
             choices = @editor.edit_regions(sources: @editable, edits: submission[:edits], limit: @limits[:max_edits])
             return hold(reason: :invalid_regions) unless complete_regions?(choices: choices, path: submission[:edits].first[:path])
@@ -35,13 +34,15 @@ module Legion
             @diagnostic.merge!(correction: true, editor_failure: details, declarations: approval[:declarations])
             @artifact = File.join(@root, "correction-#{@diagnostic[:counterexample_id]}.json")
             @marker = File.join(@root, "correction-attempt-#{@diagnostic[:counterexample_id]}.json")
-            nil
+            prepare_statement(checksum: approval[:rejected_sha256]) if approval.key?(:rejected_sha256)
           end
 
           def correction_scope?(approval:)
-            return false unless approval in { counterexample_id: String, failed_edit_sha256: String, declarations: Array, **nil }
+            return false unless approval.is_a?(Hash)
+            return false unless approval.except(:rejected_sha256) in { counterexample_id: String, failed_edit_sha256: String, declarations: Array, **nil }
+            return false if approval.key?(:rejected_sha256) && !valid_checksum?(value: approval[:rejected_sha256])
             return false unless approval[:counterexample_id] == @diagnostic[:counterexample_id]
-            return false unless approval[:failed_edit_sha256].match?(/\A[0-9a-f]{64}\z/)
+            return false unless valid_checksum?(value: approval[:failed_edit_sha256])
 
             entries = approval[:declarations]
             return false unless entries.size == @context.size && entries.all? { |entry| manifest_entry?(entry: entry) && entry.size == 2 }
@@ -49,31 +50,51 @@ module Legion
             entries.map { |entry| entry.fetch(:path) }.sort == @context.keys.sort
           end
 
-          def rejected_intervention?
-            @intervention = @artifact
-            return false if File.exist?(@intervention) || File.symlink?(@intervention)
+          def valid_checksum?(value:)
+            value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
+          end
+
+          def rejected_attempt?(reason:)
+            return false if File.exist?(@artifact) || File.symlink?(@artifact)
 
             failure_path = @marker.sub(/\.json\z/, '-failure.json')
             attempt = read_record(path: @marker)
             failure = read_record(path: failure_path)
-            return false unless attempt.is_a?(Hash) && failure.is_a?(Hash) && failure[:reason] == 'ambiguous_edit'
-            return false unless attempt[:started_at].is_a?(Integer) && attempt[:started_at].positive?
-            return false unless attempt[:failed_checks] == @previous_checks.map(&:to_s)
-            return false unless attempt.slice(*@diagnostic.keys) == @diagnostic
+            return false unless valid_attempt?(record: attempt)
+            return false unless failure.is_a?(Hash) && failure[:reason] == reason
+            return false unless failure[:case_id] == @case_id && failure[:original_candidate_id] == @parent[:candidate_id]
+            return false if @diagnostic[:correction] && failure.slice(*@diagnostic.keys) != @diagnostic
 
-            [attempt, failure].each do |row|
-              return false unless row[:case_id] == @case_id && row[:original_candidate_id] == @parent[:candidate_id]
-            end
+            @rejected_artifacts << @artifact
             @restored[@marker] = digest(value: attempt)
             @restored[failure_path] = digest(value: failure)
             true
           end
 
-          def failed_submission
-            return unless File.file?(@failed_path) && File.realpath(@failed_path) == @failed_path
+          def valid_attempt?(record:)
+            return false unless record.is_a?(Hash) && record[:started_at].is_a?(Integer) && record[:started_at].positive?
 
-            data = read_text(path: @failed_path, limit: @limits[:output_bytes])
-            data if data && Digest::SHA256.hexdigest(data) == @scope[:correction][:failed_edit_sha256]
+            record[:case_id] == @case_id && record[:original_candidate_id] == @parent[:candidate_id] &&
+              record[:failed_checks] == @previous_checks.map(&:to_s) && record.slice(*@diagnostic.keys) == @diagnostic
+          end
+
+          def submitted_edit(id:, checksum:)
+            path = File.join(@root, 'failures', "#{id}.json")
+            data = failed_submission(path: path, checksum: checksum)
+            return unless data
+
+            submission = json_load(data)
+            return unless submission in { edits: [Hash], **nil }
+
+            @denials[path] = checksum
+            submission
+          end
+
+          def failed_submission(path:, checksum:)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            data = read_text(path: path, limit: @limits[:output_bytes])
+            data if data && Digest::SHA256.hexdigest(data) == checksum
           end
 
           def complete_regions?(choices:, path:)
@@ -93,15 +114,22 @@ module Legion
 
           def current_correction?
             return true unless @regions
-            return false if File.exist?(@intervention) || File.symlink?(@intervention)
+            return false if @rejected_artifacts.any? { |path| File.exist?(path) || File.symlink?(path) }
+            return false unless @denials.all? { |path, checksum| failed_submission(path: path, checksum: checksum) }
 
-            failed_submission && @declarations == approved_sources(entries: @diagnostic[:declarations], directory: 'declarations')
+            @declarations == approved_sources(entries: @diagnostic[:declarations], directory: 'declarations')
           end
 
           def correction_input
             caller = @context.to_h { |path, body| [path, [@declarations.fetch(path), body].join("\n")] }
-            json_dump({ objective: @scope[:objective], files: @editable, caller_context: caller, counterexample: @observation,
-                        editor_failure: @diagnostic[:editor_failure].except(:failed_edit_sha256), regions: @regions })
+            input = { objective: @scope[:objective], files: @editable, caller_context: caller, counterexample: @observation }
+            if @statements
+              input.merge!(editor_failure: @diagnostic[:rejection].except(:rejected_sha256), region: @block, statements: @statements)
+            else
+              input[:editor_failure] = @diagnostic[:editor_failure].except(:failed_edit_sha256)
+              input[:regions] = @regions
+            end
+            json_dump(input)
           end
 
           def correction_instructions
@@ -116,15 +144,23 @@ module Legion
             TEXT
           end
 
-          def apply_region(edits:)
-            return hold(reason: :invalid_selection) unless edits in [{ path: String, region_id: String, after: String, **nil }]
+          def selected_block(edits:)
+            return unless edits in [{ path: String, region_id: String, after: String, **nil }]
 
             selection = edits.first
-            region = @regions.find { |choice| choice[:id] == selection[:region_id] && choice[:path] == selection[:path] }
-            return hold(reason: :invalid_selection) unless region && !selection[:after].strip.empty?
+            return if selection[:after].strip.empty?
+
+            @regions.find { |choice| choice[:id] == selection[:region_id] && choice[:path] == selection[:path] }
+          end
+
+          def apply_region(edits:)
+            return apply_statement(edits: edits) if @statements
+
+            region = selected_block(edits: edits)
+            return hold(reason: :invalid_selection) unless region
 
             @selected_region = region.except(:before)
-            edit = region.slice(:path, :before).merge(after: selection[:after])
+            edit = region.slice(:path, :before).merge(after: edits.first[:after])
             review(edits: [edit], generated: true)
           end
 
@@ -135,13 +171,13 @@ module Legion
             @selected_region = saved[:region]
             region = @regions.find { |choice| choice.except(:before) == @selected_region }
             return false unless region && saved[:edits].first.slice(:path, :before) == region.slice(:path, :before)
+            return false if @statements && !restore_statement?(saved: saved)
 
             admission = read_record(path: @marker)
-            return false unless admission.is_a?(Hash) && admission[:started_at].is_a?(Integer) && admission[:started_at].positive?
+            return false unless valid_attempt?(record: admission)
 
             @restored[@marker] = digest(value: admission)
-            admission[:case_id] == @case_id && admission[:original_candidate_id] == @parent[:candidate_id] &&
-              admission[:failed_checks] == @previous_checks.map(&:to_s) && admission.slice(*@diagnostic.keys) == @diagnostic
+            true
           end
         end
       end

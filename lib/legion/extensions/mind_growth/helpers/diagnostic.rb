@@ -117,13 +117,23 @@ module Legion
             unless @scope[:correction].nil?
               denied = prepare_correction
               return denied if denied
+
               unless generate || File.exist?(@artifact) || File.exist?(@marker)
-                return state.merge(@diagnostic, correction_status: :ready, diagnostic_status: :held, attempt_reason: 'ambiguous_edit')
+                reason = @statements ? 'invalid_syntax' : 'ambiguous_edit'
+                return state.merge(@diagnostic, correction_status: :ready, diagnostic_status: :held, attempt_reason: reason)
               end
             end
 
-            result = attempt(generate: generate)
+            diagnostic_result(state: state, result: attempt(generate: generate), generate: generate)
+          end
+
+          def diagnostic_result(state:, result:, generate:)
             result[:correction_status] = result[:success] ? :proposed : :held if @regions
+            # An attempted edit cannot close an independently measured issue.
+            # Keep the original citation until a fresh verdict supersedes it.
+            if !generate && state[:technical_question] && (result[:success] || result[:reason] == :already_attempted)
+              result[:technical_question] = state[:technical_question]
+            end
             return assessed(state: result).merge(diagnostic_status: :proposed) if result[:success]
 
             result.merge(@diagnostic, diagnostic_status: :held, effect: :unassessed, original_candidate_id: state[:original_candidate_id])

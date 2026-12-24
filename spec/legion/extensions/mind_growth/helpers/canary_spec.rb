@@ -540,6 +540,135 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
           end
         end
 
+        context 'with a selected block that only supplied its opening line' do
+          let(:opening) { selected.merge(after: last_hook.lines.first.chomp) }
+          let(:region) { regions.last }
+          let(:statements) { [{ id: 'statement_1', line: 5, text: 'read' }] }
+          let(:decision) { { statement_id: 'statement_1', operation: 'replace', code: 'read_isolated' } }
+          let(:statement_reply) { response.merge(data: { edits: [decision] }) }
+
+          before do
+            @prior_denial = expanded.first.merge(after: opening[:after])
+            allow(editor).to receive(:apply_proposal).with(sources: { path => second }, edits: [@prior_denial])
+                                                     .and_return(success: false, reason: :invalid_syntax)
+            allow(Legion::LLM).to receive(:structured).and_return(response.merge(data: { edits: [opening] }))
+            expect(client.run_growth_cycle).to include(error: :invalid_syntax)
+            expect(client.growth_status[:canary]).to include(attempt_reason: 'invalid_syntax', correction_status: :held)
+            body = Legion::JSON.dump({ edits: [opening] })
+            @selection_sha = Digest::SHA256.hexdigest(body)
+            @selection_file = File.join(@root, 'failures', "#{@selection_sha}.json")
+            File.write(@selection_file, body)
+            scope[:correction][:rejected_sha256] = @selection_sha
+            allow(editor).to receive(:statement_regions).with(sources: { path => second }, region: region, limit: 16)
+                                                        .and_return(success: true, statements: statements)
+            allow(editor).to receive(:edit_statement).with(sources: { path => second }, region: region, **decision)
+                                                     .and_return(success: true, edit: expanded.first)
+            allow(Legion::LLM).to receive(:structured).and_return(statement_reply)
+          end
+
+          it 'keeps the block intact and limits the decision to its direct statements' do
+            prior = Dir.glob(File.join(@root, '**/*.json')).to_h { |name| [name, File.read(name)] }
+            ready = client.growth_status[:canary]
+            prior_question = ready.fetch(:technical_question)
+            expect(prior_question[:candidate_id]).to eq(@revision[:candidate_id])
+            expect(ready).to include(correction_status: :ready, attempt_reason: 'invalid_syntax', region: region.except(:before))
+            expect(Legion::LLM).to have_received(:structured).exactly(4).times
+
+            result = client.run_growth_cycle.fetch(:canary)
+            id = Digest::SHA256.hexdigest("statement:#{@key}")
+            rejection = { reason: 'invalid_syntax', rejected_sha256: @selection_sha, opening_only: true }
+            identity = { decision_id: id, region: region.except(:before), rejection: rejection, counterexample_id: @key }
+            statement = { id: 'statement_1', operation: 'replace', line: 5 }
+            expect(result).to include(identity.merge(statement: statement, generated: true, activated: false, verified: false))
+            expect(Legion::JSON.load(File.read(File.join(@root, "attempt-#{id}.json")))).to include(identity)
+            saved = Legion::JSON.load(File.read(File.join(@root, "candidate-#{id}.json")))
+            expect(saved).to include(identity.merge(edits: expanded, statement: statement.merge(code: 'read_isolated')))
+            expect(Legion::LLM).to have_received(:structured).exactly(5).times do |**opts|
+              data = Legion::JSON.load(opts[:messages].last[:content])
+              next unless data[:statements]
+
+              expect(data[:region]).to eq(region)
+              expect(opts[:system]).to include('populated defaults')
+              expect(data).to include(statements: statements, editor_failure: rejection.except(:rejected_sha256))
+              expect(data).not_to have_key(:regions)
+              expect(data.to_s).not_to include('sealed independent control', 'unrelated_guess')
+              fields = opts.dig(:schema, :schema, :properties, :edits, :items, :properties)
+              expect(fields.keys).to contain_exactly(:statement_id, :operation, :code)
+              expect(fields.dig(:statement_id, :enum)).to eq(['statement_1'])
+            end
+
+            expect(client.review_changes[:canary_question]).to eq(prior_question)
+            expect(compare(text: third, failed: [], verified: false)).to include(assessment_status: :unassessed)
+            expect(client.review_changes[:canary_question]).to eq(prior_question)
+            expect(compare(text: third, failed: [])).to include(success: true, effect: :resolved)
+            expect(client.review_changes).not_to have_key(:canary_question)
+            expect(described_class.new.run).to include(statement: statement, effect: :resolved, generated: false)
+            expect(Legion::LLM).to have_received(:structured).exactly(5).times
+            prior.each { |name, bytes| expect(File.read(name)).to eq(bytes) }
+          end
+
+          it 'requires the exact reviewed selection and the reproducible syntax failure' do
+            scope[:correction][:rejected_sha256] = '../elsewhere'
+            expect(client.run_growth_cycle).to include(error: :invalid_correction)
+            scope[:correction][:rejected_sha256] = @selection_sha
+            File.write(@selection_file, '{}')
+            expect(client.run_growth_cycle).to include(error: :invalid_submission)
+            File.write(@selection_file, Legion::JSON.dump({ edits: [opening] }))
+            allow(editor).to receive(:apply_proposal).with(sources: { path => second }, edits: [@prior_denial])
+                                                     .and_return(success: false, reason: :unmatched_edit)
+            expect(client.run_growth_cycle).to include(error: :invalid_submission)
+            expect(Legion::LLM).to have_received(:structured).exactly(4).times
+          end
+
+          it 'does not reinterpret a different failed replacement as a missing block body' do
+            other = Legion::JSON.dump({ edits: [opening.merge(after: 'unrelated(')] })
+            key = Digest::SHA256.hexdigest(other)
+            File.write(File.join(@root, 'failures', "#{key}.json"), other)
+            scope[:correction][:rejected_sha256] = key
+            expect(client.run_growth_cycle).to include(error: :invalid_submission)
+            expect(Legion::LLM).to have_received(:structured).exactly(4).times
+          end
+
+          it 'cannot extend the statement list beyond the approved block or target another block' do
+            statements.first[:line] = 2
+            expect(client.run_growth_cycle).to include(error: :invalid_statements)
+            statements.first[:line] = 5
+            decision[:statement_id] = 'statement_2'
+            expect(client.run_growth_cycle).to include(error: :invalid_selection)
+            expect(editor).not_to have_received(:edit_statement)
+            expect(client.run_growth_cycle).to include(error: :already_attempted)
+          end
+
+          it 'leaves a second syntax error held with a fixed budget, even after reformatting the rejected input' do
+            allow(editor).to receive(:edit_statement).and_return(success: false, reason: :invalid_syntax)
+            expect(client.run_growth_cycle).to include(error: :invalid_syntax)
+            changed = "#{File.read(@selection_file)}\n"
+            key = Digest::SHA256.hexdigest(changed)
+            File.write(File.join(@root, 'failures', "#{key}.json"), changed)
+            scope[:correction][:rejected_sha256] = key
+            expect(described_class.new.run).to include(reason: :already_attempted, attempt_reason: 'invalid_syntax')
+            expect(client.review_changes[:canary_question]).to include(candidate_id: @revision[:candidate_id])
+            expect(Legion::Extensions::MindGrowth::Runners::Monitor.review_changes).not_to have_key(:canary_question)
+            expect(Legion::LLM).to have_received(:structured).exactly(5).times
+          end
+
+          it 'does not accept an editor expansion into another region' do
+            allow(editor).to receive(:edit_statement).and_return(success: true, edit: expanded.first.merge(before: first_hook))
+            expect(client.run_growth_cycle).to include(error: :outside_scope)
+            expect(client.run_growth_cycle).to include(error: :already_attempted)
+          end
+
+          it 'revalidates the retained statement against the approved sources when restoring' do
+            artifact = client.run_growth_cycle.fetch(:canary).fetch(:artifact)
+            file = File.join(@root, artifact)
+            saved = Legion::JSON.load(File.read(file))
+            saved[:statement][:line] = 2
+            File.write(file, Legion::JSON.dump(saved))
+            expect(described_class.new.run).to include(reason: :invalid_artifact)
+            expect(Legion::LLM).to have_received(:structured).exactly(5).times
+          end
+        end
+
         it 'requires the saved region and admission to agree with the restored proposal' do
           client.run_growth_cycle
           filename = File.join(@root, "correction-#{@key}.json")

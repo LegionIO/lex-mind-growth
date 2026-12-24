@@ -59,6 +59,15 @@ RSpec.describe 'Mind Growth with companion extensions' do
       scoped = editor.apply_proposal(sources: repeated, edits: [last])
       raise 'wrong occurrence changed' unless scoped.dig(:sources, 'target.rb') == "def current = :pending\ndef previous = :ready\n"
 
+      calls = { 'target.rb' => "def one\n  read\nend\ndef two\n  read\nend\n" }
+      denied = { path: 'target.rb', before: '  read', after: '  next_read' }
+      block = editor.edit_regions(sources: calls, edits: [denied], limit: 2)[:regions].last
+      statement = editor.statement_regions(sources: calls, region: block, limit: 2)[:statements].first
+      raise 'wrong statement offered' unless statement == { id: 'statement_1', line: 5, text: 'read' }
+      decision = editor.edit_statement(sources: calls, region: block, statement_id: statement[:id], operation: 'insert_after', code: 'observe')
+      change = editor.apply_proposal(sources: calls, edits: [decision.fetch(:edit)])
+      raise 'block not preserved' unless change.dig(:sources, 'target.rb') == "def one\n  read\nend\ndef two\n  read\n  observe\nend\n"
+
       validate = Legion::Extensions::Codegen::Runners::Validate
       raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]
       raise 'invalid source metadata' unless validate.validate_gemspec(path: Dir.pwd)[:valid]

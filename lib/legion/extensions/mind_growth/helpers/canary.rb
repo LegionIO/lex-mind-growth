@@ -9,6 +9,7 @@ require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
 require 'legion/extensions/mind_growth/helpers/diagnostic'
 require 'legion/extensions/mind_growth/helpers/region_correction'
+require 'legion/extensions/mind_growth/helpers/statement_correction'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/runners/monitor'
 
@@ -26,6 +27,7 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Extensions::MindGrowth::Helpers::Diagnostic
           include Legion::Extensions::MindGrowth::Helpers::RegionCorrection
+          include Legion::Extensions::MindGrowth::Helpers::StatementCorrection
 
           def initialize(fixture_measurements: nil, **)
             @measurements = fixture_measurements
@@ -36,6 +38,7 @@ module Legion
             @recovery = false
             @target = @diagnostic = @basis = @editable = @previous_checks = nil
             @regions = @selected_region = nil
+            @statements = @statement = @block = nil
             @restored = {}
             result = prepare
             return result unless result[:success]
@@ -81,7 +84,7 @@ module Legion
           def propose(input:)
             call = "source=lex-mind-growth operation=canary api=structured call_id=#{SecureRandom.hex(12)} " \
                    "case_id=#{@case_id} revision=#{!@parent.nil?} recovery=#{@recovery} diagnostic=#{!@diagnostic.nil?} " \
-                   "correction=#{!@regions.nil?} match_count=#{@regions.to_a.size}"
+                   "correction=#{!@regions.nil?} match_count=#{@regions.to_a.size} statements=#{@statements.to_a.size}"
             system = instructions
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
             log.unknown "action=gaia_llm_call #{call} status=starting thinking=false tools=0 files=#{@editable.size} " \
@@ -108,7 +111,9 @@ module Legion
             properties = {
               path: { type: 'string', enum: @editable.keys }, before: { type: 'string', minLength: 1 }, after: { type: 'string' }
             }
-            if @regions
+            if @statements
+              properties = statement_properties
+            elsif @regions
               properties = { path:      { type: 'string', enum: @regions.map { |item| item[:path] }.uniq },
                              region_id: { type: 'string', enum: @regions.map { |item| item[:id] } },
                              after:     { type: 'string', minLength: 1 } }
@@ -210,6 +215,7 @@ module Legion
 
             previous = @diagnostic ? @previous_checks : @parent[:failed_checks]
             difference = Legion::Extensions::MindGrowth::Helpers::CandidateReview.difference(previous: previous, current: assessment)
+            result.delete(:technical_question) if assessment[:assessment_status] == :passed
             if assessment[:assessment_status] == :failed
               requirements = Legion::Extensions::MindGrowth::Helpers::CandidateReview::REQUIREMENTS.values_at(*assessment[:failed_checks])
               result[:technical_question] = result.slice(:case_id, :candidate_id, :failed_checks).merge(
@@ -450,6 +456,7 @@ module Legion
           end
 
           def instructions
+            return statement_instructions if @statements
             return correction_instructions if @regions
 
             system = <<~TEXT
@@ -522,8 +529,11 @@ module Legion
             end
             summary.merge!(@diagnostic) if @diagnostic
             summary[:region] = @selected_region if @regions
+            summary[:statement] = @statement.except(:code) if @statement
             if generated
-              proposal = json_dump(summary.merge(edits: edits, evidence: @evidence, repository: @scope[:repository], base_revision: @scope[:base_revision]))
+              payload = summary.merge(edits: edits, evidence: @evidence, repository: @scope[:repository], base_revision: @scope[:base_revision])
+              payload[:statement] = @statement if @statement
+              proposal = json_dump(payload)
               return hold(reason: :output_too_large) if proposal.bytesize > @limits[:output_bytes]
 
               File.open(@artifact, 'wx', 0o600) { |file| file.write(proposal) }

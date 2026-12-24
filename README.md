@@ -852,6 +852,32 @@ restart even when the follow-up fails. A successful edit produces an inert
 match count, line numbers, selected region and prior candidate IDs. Repeat
 the independent comparison to measure the selected change.
 
+### Keep a selected block intact
+
+A region reply can finish normally but contain only the block's opening
+line. If Codegen returns `invalid_syntax`, keep both earlier admissions and
+their failure records. To permit one smaller decision, place that rejected
+region reply at `<base_path>/failures/<sha256>.json`, named for the SHA-256
+of its exact bytes. In a new copy of the approval, retain every field and add
+`scope[:correction][:rejected_sha256]` with that digest.
+
+Mind Growth checks the captured region ID and opening line against the
+reviewed sources and reproduces the syntax failure with Codegen. Without
+that evidence, or without the optional statement editor, no request starts.
+The model sees the measured criterion and the actual caller, then chooses
+one existing statement to replace or insert after. Codegen requires a single
+complete Ruby statement, preserves the surrounding block and validates the
+expanded literal edit as source text.
+
+Read `growth_status[:canary][:decision_id]` to locate the separate
+`attempt-<decision_id>.json` and, if accepted, `candidate-<decision_id>.json`.
+The decision ID depends on the measured case. Reformatting a rejected reply
+cannot renew the budget. A rejected statement stays held after restart.
+A saved statement still needs the independent comparison above. The local
+operator can see the earlier measured question until a valid comparison
+confirms resolution or supplies a newer finding. Technical review for
+other consumers stays independent of the local experiment.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot
