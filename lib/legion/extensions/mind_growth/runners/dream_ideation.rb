@@ -281,10 +281,10 @@ module Legion
             return repository_item(row: row, dream: dream) if row[:repository]
 
             target = "#{row[:runner_class]}##{row[:function]}"
-            question = if row[:challenge_outcome] == 'correct'
-                         "The next delivery failed as predicted. Which precondition should be checked before retrying #{target}?"
+            question = if row[:challenge_outcome]
+                         "Which precondition should be checked before retrying #{target}?"
                        elsif row[:challenge_id]
-                         "Does the next independent delivery to #{target} confirm the proposal's prediction of another failure?"
+                         "What result would test the proposal's prediction for the next independent delivery to #{target}?"
                        elsif row[:proposal_id]
                          "What evidence from the next delivery to #{target} would test the workflow proposal?"
                        else
@@ -307,13 +307,21 @@ module Legion
           def repository_item(row:, dream:)
             repository = row[:repository]
             description = "Required checks failed for #{row[:failures]} independently measured changes in #{repository}."
-            description << ' The next change also failed as predicted.' if row[:challenge_outcome] == 'correct'
+            description << forecast_result(row: row)
             content = {
               gap_name: repository, model: :workflow_execution, coverage: 0.0,
               description: description, evidence: row.except(:review_task_id, :latest_at, :origin_status),
               question: "Which checks failed in common, and will the next independent change in #{repository} pass them?"
             }
             { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0, dream: dream) }
+          end
+
+          def forecast_result(row:)
+            case row[:challenge_outcome]
+            when 'incorrect' then ' An independent check disproved the prediction.'
+            when 'correct' then ' An independent check confirmed the prediction.'
+            else ''
+            end
           end
 
           def workflow_recovery(row:, another_open:)
@@ -326,10 +334,7 @@ module Legion
               description = "A later change in #{row[:repository]} passed its required checks after #{count} failures. " \
                             'This leaves the causes of the earlier failures unresolved.'
             end
-            case row[:challenge_outcome]
-            when 'incorrect' then description << ' The next independent delivery disproved the prediction of another failure.'
-            when 'correct' then description << ' The predicted failure occurred before the route recovered.'
-            end
+            description << forecast_result(row: row)
             description << ' A separate route to this operation still needs a recovery check.' if another_open
             row.except(:review_task_id, :latest_at).merge(
               recovery_id:      Digest::SHA256.hexdigest(json_dump(receipt)),

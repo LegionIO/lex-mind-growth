@@ -189,7 +189,9 @@ module Legion
 
             admission = read_record(path: @marker)
             return false unless admission.is_a?(Hash) && admission[:case_id] == @case_id && admission.fetch(:decision, {}) == @admitted_decision
+
             return false unless feedback_link?(saved: saved, admission: admission)
+            return false if @assessment_file && !scheduled_admission?(saved: saved, admission: admission)
             return true unless @location && @statements
 
             saved[:region] == @selected_region && restore_statement?(saved: saved)

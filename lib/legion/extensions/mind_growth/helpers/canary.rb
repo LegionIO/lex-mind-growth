@@ -8,6 +8,7 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
 require 'legion/extensions/mind_growth/helpers/canary_practice'
+require 'legion/extensions/mind_growth/helpers/scheduled_assessment'
 require 'legion/extensions/mind_growth/helpers/diagnostic'
 require 'legion/extensions/mind_growth/helpers/region_correction'
 require 'legion/extensions/mind_growth/helpers/statement_correction'
@@ -30,6 +31,7 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::RegionCorrection
           include Legion::Extensions::MindGrowth::Helpers::StatementCorrection
           include Legion::Extensions::MindGrowth::Helpers::CanaryPractice
+          include Legion::Extensions::MindGrowth::Helpers::ScheduledAssessment
 
           def initialize(fixture_measurements: nil, public_interface: nil, **)
             @measurements = fixture_measurements
@@ -44,16 +46,27 @@ module Legion
             @statements = @statement = @block = nil
             @location = @target_statement = @decision = @control = @direct_grade = @member_edits = nil
             @read_only = false
-            @practice_inputs = @practice_at = nil
+            @practice_inputs = @practice_at = @call_id = nil
             @direct_record = @feedback = @feedback_digest = @feedback_admission = nil
             @restored = {}
             result = prepare
             return result unless result[:success]
-            return hold(reason: :not_started) unless generate || File.exist?(@marker) || File.exist?(@artifact)
+            return hold(reason: :not_started) unless generate || @scope.key?(:assessment_sha256) || File.exist?(@marker) || File.exist?(@artifact)
 
             denial = prepare_decision
             return denial if denial
 
+            return scheduled_cycle(generate: generate) if @scope.key?(:assessment_sha256)
+
+            advance(generate: generate)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
+            handle_exception(e, level: :warn, operation: :growth_canary, case_id: @case_id)
+            hold(reason: :canary_error)
+          end
+
+          private
+
+          def advance(generate:)
             @selection = @scope[:diagnostic]
             return hold(reason: :invalid_correction) if @selection.nil? && !@scope[:correction].nil?
 
@@ -66,12 +79,7 @@ module Legion
 
             revised = revision(state: state, generate: generate && @selection.nil?)
             @selection.nil? ? revised : diagnose(state: revised, generate: generate)
-          rescue Legion::JSON::ParseError, IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
-            handle_exception(e, level: :warn, operation: :growth_canary, case_id: @case_id)
-            hold(reason: :canary_error)
           end
-
-          private
 
           def attempt(generate:)
             return restore if File.exist?(@artifact)
@@ -94,7 +102,7 @@ module Legion
           end
 
           def propose(input:)
-            call = "source=lex-mind-growth operation=canary api=structured call_id=#{SecureRandom.hex(12)} " \
+            call = "source=lex-mind-growth operation=canary api=structured call_id=#{@call_id || SecureRandom.hex(12)} " \
                    "case_id=#{@case_id} revision=#{!@parent.nil?} recovery=#{@recovery} diagnostic=#{!@diagnostic.nil?} " \
                    "correction=#{!@regions.nil?} match_count=#{@regions.to_a.size} statements=#{@statements.to_a.size} " \
                    "strategy=#{@decision[:strategy]} prior_attempts=#{@decision.dig(:practice, :attempts)}"
@@ -193,6 +201,7 @@ module Legion
           def compare(reference:, **)
             state = run(generate: false)
             return state unless state[:success]
+            return unassessed_comparison(reason: :scheduled_assessment) if @scope.key?(:assessment_sha256)
 
             if @scope[:comparison]
               @control = comparison_identity(reference: reference)
@@ -200,6 +209,15 @@ module Legion
               return unassessed_comparison(reason: :conflicting_comparison) if changed_control?(candidate: state[:candidate_id])
             end
 
+            compare_state(state: state, reference: reference)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :compare_candidate, case_id: @case_id)
+            hold(reason: :assessment_error)
+          end
+
+          private
+
+          def compare_state(state:, reference:)
             report = evaluate(reference: reference)
             return hold(reason: :stale_scope) unless current?
             return unassessed_comparison(reason: :conflicting_comparison) if @control && changed_control?(candidate: state[:candidate_id])
@@ -215,22 +233,14 @@ module Legion
             identity = record_observation(report: report, assessment: assessment)
             response = response.merge(counterexample_id: identity, diagnostic_status: :ready) if identity
             response.merge(success: assessment[:assessment_status] == :passed, assessment: report)
-          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
-            handle_exception(e, level: :warn, operation: :compare_candidate, case_id: @case_id)
-            hold(reason: :assessment_error)
           end
-
-          private
 
           # Bind a subsequent local grade to the same independent reference and
           # trusted API. Neither the method nor its digest enters inference.
           def comparison_identity(reference:)
             return unless reference.is_a?(Hash) && reference.any? && reference.keys.all?(String) && reference.values.all?(String)
 
-            api = if @public_interface in { path: String, line: Integer, receiver: Symbol, method: UnboundMethod, **nil }
-                    member = @public_interface[:method]
-                    [*@public_interface.values_at(:path, :line, :receiver), member.owner.name, member.name, member.parameters]
-                  end
+            api = interface_identity(public_interface: @public_interface)
             return if !api && (@public_interface || @contract[:method] == 'static_public_interface')
 
             if measured_interface?
@@ -239,6 +249,17 @@ module Legion
               api << @decision[:feedback_id]
             end
 
+            control_identity(reference: reference, api: api)
+          end
+
+          def interface_identity(public_interface:)
+            return unless public_interface in { path: String, line: Integer, receiver: Symbol, method: UnboundMethod, **nil }
+
+            member = public_interface[:method]
+            [*public_interface.values_at(:path, :line, :receiver), member.owner.name, member.name, member.parameters]
+          end
+
+          def control_identity(reference:, api:)
             files = reference.sort.to_h.transform_values { |text| Digest::SHA256.hexdigest(text) }
             digest(value: [@contract[:method], files, api])
           end
@@ -310,6 +331,7 @@ module Legion
             record = read_record(path: path)
             return record unless @scope[:comparison] && record.is_a?(Hash)
             return unless record[:original_candidate_id] == original
+            return if @assessment_file && !scheduled_record?(record: record, path: path)
             return unless current_measurement?(record: record)
             return if original && !parent_control?(id: original, control: record[:control_id])
 
@@ -343,7 +365,7 @@ module Legion
             candidate = state.fetch(:candidate_id)
             kind = assessment[:assessment_status] == :unassessed ? 'unassessed' : 'assessment'
             path = File.join(@root, "#{kind}-#{candidate}.json")
-            return if File.exist?(path) && !@scope[:retain_checks]
+            return if File.exist?(path) && !strict_receipt?
 
             return :invalid_measurement if competing_measurement?(candidate: candidate, kind: kind)
 
@@ -351,6 +373,7 @@ module Legion
               assessment, method: @contract[:method], criteria: @contract[:requirements].keys, executed: false
             )
             row[:control_id] = @control if @control
+            row[:admission_id] = admission_id if @assessment_file
             if require_measures?(record: row)
               row[:measures] = report[:measures]
               return :invalid_measurement unless approved_measures?(record: row, report: report)
@@ -358,7 +381,7 @@ module Legion
             row[:measurement_binding] = measurement_binding(record: row) if measured_interface?
             attach_feedback(row: row, report: report) if feedback_review?
             bytes = json_dump(row)
-            if @scope[:retain_checks]
+            if strict_receipt?
               return :invalid_measurement if bytes.bytesize > @limits[:output_bytes]
               return read_text(path: path, limit: @limits[:output_bytes]) == bytes ? nil : :invalid_measurement if File.exist?(path)
             end
@@ -598,7 +621,20 @@ module Legion
 
           def reserve
             # Separate, immutable admissions for a proposal and its one revision.
-            record = { case_id: @case_id, started_at: Time.now.utc.to_i }
+            @call_id = SecureRandom.hex(12) if @assessment_file
+            record = admission_record(started_at: Time.now.utc.to_i, call_id: @call_id)
+            File.open(@marker, 'wx', 0o600) { |file| file.write(json_dump(record)) }
+            @feedback_admission = digest(value: record) if @feedback_digest
+            @restored[@marker] = digest(value: record) if @regions || @assessment_file
+            true
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :warn, operation: :reserve_candidate, case_id: @case_id)
+            false
+          end
+
+          def admission_record(started_at:, call_id:)
+            record = { case_id: @case_id, started_at: started_at }
+            record[:call_id] = call_id if call_id
             if @parent
               record[:original_candidate_id] = @parent[:candidate_id]
               record[:failed_checks] = @diagnostic ? @previous_checks : @parent[:failed_checks]
@@ -608,13 +644,7 @@ module Legion
             record[:decision] = @decision unless @decision.empty?
             record[:practice_inputs] = @practice_inputs if @practice_inputs
             record[:feedback_digest] = @feedback_digest if @feedback_digest
-            File.open(@marker, 'wx', 0o600) { |file| file.write(json_dump(record)) }
-            @feedback_admission = digest(value: record) if @feedback_digest
-            @restored[@marker] = digest(value: record) if @regions
-            true
-          rescue Errno::EEXIST => e
-            handle_exception(e, level: :warn, operation: :reserve_candidate, case_id: @case_id)
-            false
+            record
           end
 
           def instructions
@@ -657,7 +687,7 @@ module Legion
             return hold(reason: :invalid_artifact) if @regions && !restore_region?(saved: saved)
 
             @recovery = saved[:recovery] == true
-            @restored[@artifact] = digest(value: saved) if @selection
+            @restored[@artifact] = digest(value: saved) if @selection || @assessment_file
             review(edits: saved[:edits], generated: false, expected: saved[:candidate_id])
           end
 
@@ -701,11 +731,13 @@ module Legion
             if generated
               payload = summary.merge(edits: edits, evidence: @evidence, repository: @scope[:repository], base_revision: @scope[:base_revision])
               payload[:manifest] = @scope[:files] if @scope[:comparison]
+              payload[:admission_sha256] = @restored.fetch(@marker) if @assessment_file
               payload[:statement] = @statement if @statement
               proposal = json_dump(payload)
               return hold(reason: :output_too_large) if proposal.bytesize > @limits[:output_bytes]
 
               File.open(@artifact, 'wx', 0o600) { |file| file.write(proposal) }
+              @restored[@artifact] = digest(value: payload) if @assessment_file
               log.info "operation=growth_canary status=proposed case_id=#{@case_id} candidate_id=#{candidate_id} " \
                        "revision=#{!@parent.nil?} diagnostic=#{!@diagnostic.nil?} correction=#{!@regions.nil?} files=#{changed.size}"
             else
@@ -720,7 +752,7 @@ module Legion
             return false unless @scope == json_load(json_dump(growth[:canary]))
             return false unless @root == Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path]
 
-            @evidence == evidence && @sources == approved_sources && current_context? && current_decision?
+            @evidence == evidence && @sources == approved_sources && current_context? && current_decision? && current_assessment?
           end
 
           def digest(value:)

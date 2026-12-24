@@ -37,7 +37,14 @@ module Legion
             trace = { started_at: Time.now.utc, steps: [] }
             growth = settings
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
-            return run_canary(trace: trace) unless growth[:canary].nil?
+
+            unless growth[:canary].nil?
+              cycle = run_canary(trace: trace)
+              # A completed assessment job can describe a failed proposal.
+              # Its result must not train the general task outcome listener.
+              cycle[:gaia_private] = true if growth[:canary].is_a?(Hash) && growth[:canary].key?(:assessment_sha256)
+              return cycle
+            end
 
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
@@ -192,11 +199,11 @@ module Legion
             trace[:steps] << result.merge(step: :canary)
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
-            if %i[already_attempted no_matching_evidence shutting_down].include?(result[:reason])
+            if %i[already_attempted no_matching_evidence shutting_down assessment_busy].include?(result[:reason])
               return { success: false, status: 'task.skipped', error: result[:reason], canary: result, trace: trace }
             end
             return failure(trace, result[:reason]).merge(canary: result) unless result[:success]
-            return { success: true, status: 'task.skipped', canary: result, trace: trace } unless result[:generated]
+            return { success: true, status: 'task.skipped', canary: result, trace: trace } unless result[:generated] || result[:assessment_recorded]
 
             { success: true, canary: result, trace: trace }
           end

@@ -212,7 +212,7 @@ module Legion
           rescue Legion::JSON::ParseError => e
             raise unless @member_edits
 
-            handle_exception(e, level: :debug, operation: :read_practice_trial)
+            handle_exception(e, level: :warn, operation: :read_practice_trial)
             nil
           end
 
@@ -282,6 +282,7 @@ module Legion
           end
 
           def measured_trial(proposal:, grade:, admission:)
+            return if @member_edits && !prior_admission?(proposal: proposal, grade: grade, admission: admission)
             return if @member_edits && !member_evidence?(proposal: proposal, grade: grade)
 
             comparison = proposal.dig(:decision, :comparison)
@@ -299,6 +300,13 @@ module Legion
             { id: grade[:candidate_id], at: admission[:started_at], revision: !grade[:original_candidate_id].nil?, citation: citation,
               revision_id: proposal[:base_revision], fingerprint: baseline_fingerprint(proposal: proposal), grade_id: digest(value: grade),
               baseline: review[:baseline_failed_checks]&.map(&:to_s), counts: @member_edits && grade[:measures] }
+          end
+
+          def prior_admission?(proposal:, grade:, admission:)
+            return !grade.key?(:admission_id) unless proposal.dig(:decision, :assessment)
+            return false unless admission[:call_id].is_a?(String) && digest(value: admission) == proposal[:admission_sha256]
+
+            grade[:admission_id] == digest(value: [digest(value: admission), digest(value: proposal)])
           end
 
           def baseline_fingerprint(proposal:)

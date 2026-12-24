@@ -8,7 +8,7 @@ module Legion
         # caller never receives an earlier operation, source, count or outcome.
         module MemberPractice
           OPERATOR_FIELDS = %i[repository base_revision files objective source comparison location feedback_id
-                               member_choices member_projection retain_checks].freeze
+                               member_choices member_projection retain_checks assessment_sha256].freeze
 
           private
 
@@ -92,7 +92,7 @@ module Legion
 
           def member_evidence?(proposal:, grade:)
             decision = proposal[:decision]
-            return false unless decision.is_a?(Hash) && decision.except(:practice, :retain_checks) in {
+            return false unless decision.is_a?(Hash) && decision.except(:practice, :retain_checks, :assessment) in {
               comparison: 'measured_public_interface', strategy: 'member',
               feedback_id: String => approved, choices_sha256: String, location: { path: String => path, line: Integer }, **nil
             }
@@ -111,8 +111,12 @@ module Legion
             return false unless files && files.except(path) == @sources.except(@location[:path])
 
             choices = @editor.member_edits(sources: files, names: @scope[:member_choices][:names], **decision[:location])
-            return false unless choices[:success] && proposal[:edits].one? && choices[:choices].value?(proposal[:edits].first)
-            return false if grade[:measures] && proposal[:edits].first != choices[:choices][grade[:measures][:attempted_operation]]
+            return false unless choices[:success] && proposal[:edits].one?
+
+            operation = choices[:choices].key(proposal[:edits].first)
+            return false unless operation
+            return false if grade[:measures] && operation != grade[:measures][:attempted_operation]
+            return false if decision.key?(:assessment) && !prior_control?(proposal: proposal, grade: grade, sources: files, operation: operation)
 
             prior_bytes?(proposal: proposal)
           end

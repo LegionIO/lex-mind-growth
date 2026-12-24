@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.21
+**Version** 0.3.22
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -111,7 +111,7 @@ review[:checks].each do |finding|
   p finding.slice(:relationship_id, :task_ids, :review_task_id, :proposal_id, :challenge_id)
 end
 review[:recoveries].each do |finding|
-  p finding.slice(:relationship_id, :recovery_id, :challenge_outcome)
+  p finding.slice(:relationship_id, :recovery_id, :predicted_outcome, :observed_outcome, :challenge_outcome)
 end
 ```
 
@@ -122,6 +122,13 @@ If Synapse has graded its prediction, the next review can distinguish a
 prediction that came true from one that was disproved. New report IDs alone
 do not create new evidence. `technical_only: true` stays local and performs
 no shared workflow reads on the synchronous conversation path.
+
+When Synapse supplies them, `predicted_outcome` and `observed_outcome` use
+`failed` or `success` for the delivery that tested the prediction.
+`challenge_outcome` is the separate `correct` or `incorrect` grade. The
+delivery that recovered a route may be later. An ungraded prediction or
+an older grade can lack the observed result. Contradictory fields are
+withheld. None of these labels changes the recovery identifier.
 
 The report describes delivery behavior. It cannot set a personal preference,
 grant permission for a build, or change the route. When the source is
@@ -956,8 +963,9 @@ observations cover the intended behavior. An unmeasured call or an
 ambiguous target earns no pass. Only a bound numerical discrepancy
 on the original proposal can support the one literal revision.
 An oversized observation stops that revision before admission.
-This comparison never selects a strategy from previous cases, opens
-a recovery attempt, runs a candidate or grants activation.
+This comparison never opens a recovery attempt, runs a candidate
+or grants activation. A separate member-choice case can use eligible
+prior practice as described below.
 
 ### Fix the location and arguments before choosing a method
 
@@ -985,6 +993,69 @@ The operator still owns the approval and the provenance of the observations.
 The digest detects drift within that approval. This option never changes
 the provider, attempt count or permissions. Existing cases without the
 option retain their original edit format.
+
+### Let the timer assess an approved method change
+
+With Eval 0.3.26 and Codegen 0.2.17 or later, a new operator case can
+authorize local assessment before the first attempt. Leave
+`assessment_sha256` absent for the existing manual comparison. No default
+permission, retry limit or model selection changes.
+
+Use the measured member scope above and prepare the
+[Eval control document](https://github.com/LegionIO/lex-eval/blob/7366493b71f1b6524ae48c3198a1bfc168afde6e/README.md#restore-independent-measurements-for-a-local-review)
+from independent measurements. The original call must fail. Both the
+primary and held-out tables must include the whole public list and identify
+the same unique replacement. The operator is responsible for the provenance
+of each measurement. A checksum only detects changes to an approval.
+
+Before enabling the timer, write the canonical document once into the
+private workspace, outside `source/`. It must fit within `input_bytes`.
+Here `primary` and `held_out` are independently prepared observation
+profiles and `reviewed_caller` is the complete independently reviewed file.
+
+```ruby
+identity = scope.values_at(:repository, :base_revision, :objective, :files) + [{ source: 'operator' }]
+document = {
+  case_id: Digest::SHA256.hexdigest(Legion::JSON.dump(identity)),
+  receiver: receiver_name,
+  implementation_sha256: Digest::SHA256.file(implementation_path).hexdigest,
+  reference_sha256: Digest::SHA256.hexdigest(reviewed_caller),
+  primary: primary,
+  held_out: held_out
+}
+bytes = Legion::JSON.dump(document)
+stamp = Digest::SHA256.hexdigest(bytes)
+File.open(File.join(base, "control-#{stamp}.json"), 'wx', 0o400) { |file| file.write(bytes) }
+scope[:assessment_sha256] = stamp
+growth = {
+  min_version: '0.3.22', enabled: true, autonomous_build: true, base_path: base, canary: scope,
+  canary_limits: { max_revisions: 1, max_recovery_attempts: 0 }
+}
+```
+
+The existing timer enters the normal job runner. Each admitted cycle
+performs at most one action. Status reads never start work.
+
+| Stage | What changes |
+| --- | --- |
+| First attempt | Codegen validates one public member edit and stores an inert proposal. |
+| Independent assessment | Eval checks the saved proposal against the pinned controls. A pass closes the case. A verified failure can make the permitted correction ready. |
+| Correction | A later cycle restores the original failure and uses only the authorized discrepancy and optional retained requirements. |
+| Final assessment | Eval records the second verdict under the same control. Later jobs skip the completed case. |
+
+The default revision budget is zero. A held response, missing evidence or
+unassessed edit grants no retry. A busy control returns `assessment_busy`.
+Missing, changed, linked or noncanonical controls stop work. Keep the
+original approval, caller, admissions, receipts and limits intact across
+restarts. The local `compare_candidate` entry point cannot replace a
+scheduled assessment. Removing the control also withdraws its eligibility
+for a future practice decision.
+
+A completed assessment job can record a failed proposal. Inspect
+`canary.assessment_status` for the verdict and `canary.revision_status`
+for the permitted next action. Only the job that wrote a grade reports
+`assessment_recorded: true`. No assessment executes generated text, opens
+a build or authorizes deployment.
 
 ### Keep passing measurements during a correction
 
@@ -1017,14 +1088,16 @@ differ. Keep unrelated owners and tenants in separate workspaces.
 The existing practice limits apply. The default `min_failures` is two,
 so one prior recovery does not select the tactic under defaults. Each
 eligible case contributes one prior failed attempt. Duplicates, expired
-evidence and held edits provide no credit. A subsequent failure stops
-reuse of an older tactic. A choice that received the suggestion cannot
+evidence and held edits provide no credit. A subsequent eligible failure
+stops reuse of an older tactic. Same-revision results are excluded for
+both outcomes. A choice that received the suggestion cannot
 teach it back to itself. Explicit `retain_checks: false` disables this
 practice. No case gains an additional attempt or permission to execute.
 
 When selected, the first request gains one generic `approach` instruction.
-No earlier program, answer, operation, measured value or evidence ID
-enters the request. The source scope, model, public member list, schema
+The prior code, results and evidence identifiers stay private. A name
+on the current public list carries no label about earlier use.
+The source scope, routing, public member list, schema
 and grade are unchanged. Inspect `canary.decision.practice` in local
 status JSON for the experimental reason, case count and history digest.
 This records why a tactic was selected. Independent scoring is still

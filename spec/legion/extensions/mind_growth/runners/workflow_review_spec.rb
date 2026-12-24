@@ -157,10 +157,50 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_workfl
     graded = dream.dream_agenda_items[:recoveries].first
     expect(graded).to include(recovery_id: initial[:recovery_id], challenge_outcome: 'incorrect', description: a_string_including('disproved'))
     supply(recoveries: [closed.merge(challenge_outcome: 'correct')])
-    expect(dream.dream_agenda_items[:recoveries].first[:description]).to include('predicted failure occurred before')
+    expect(dream.dream_agenda_items[:recoveries].first[:description]).to include('confirmed the prediction')
     [closed.merge(challenge_outcome: 'not a grade'), closed.except(:challenge_id).merge(challenge_outcome: 'incorrect')].each do |invalid|
       supply(recoveries: [invalid])
       expect(monitor.review_workflow[:recoveries].first).not_to have_key(:challenge_outcome)
+    end
+  end
+
+  it 'keeps prediction, independent observation and grade separate from the later recovery' do
+    closed = route.merge(recovery_id: 99)
+    supply(recoveries: [closed])
+    identity = dream.dream_agenda_items.fetch(:recoveries).first.fetch(:recovery_id)
+    %w[failed success].product(%w[failed success]).each do |predicted, observed|
+      detail = { predicted_outcome: predicted, observed_outcome: observed,
+                 challenge_outcome: predicted == observed ? 'correct' : 'incorrect' }
+      supply(checks: [route.merge(detail)])
+      expect(monitor.review_workflow[:checks]).to contain_exactly(include(detail))
+      expect(dream.dream_agenda_items.dig(:items, 0, :content, :evidence)).to include(detail)
+      supply(recoveries: [closed.merge(detail, owner: 'private', message: 'private')])
+      record = dream.dream_agenda_items[:recoveries].first
+      expect(record).to include(detail.merge(recovery_id: identity, recovery_task_id: 99))
+      expect(record).not_to have_key(:owner)
+      expect(record).not_to have_key(:message)
+    end
+  end
+
+  it 'does not manufacture an observed delivery from a pending prediction, old grade or recovery' do
+    [{ predicted_outcome: 'failed' }, { predicted_outcome: 'success', challenge_outcome: 'incorrect' }, { challenge_outcome: 'correct' }].each do |detail|
+      supply(recoveries: [route.merge(detail, recovery_id: 117)])
+      record = dream.dream_agenda_items[:recoveries].first
+      expect(record).to include(detail)
+      expect(record).not_to have_key(:observed_outcome)
+      expect(record[:description]).not_to include('predicted failure')
+    end
+  end
+
+  it 'withholds contradictory or unlinked labels without inventing a different technical episode' do
+    complete = { challenge_outcome: 'correct', predicted_outcome: 'failed', observed_outcome: 'failed' }
+    [complete.merge(observed_outcome: 'success'), complete.merge(predicted_outcome: 'other'), complete.merge(challenge_outcome: 'incorrect'),
+     complete.merge(observed_outcome: false), complete.merge(proposal_id: nil), complete.merge(challenge_id: nil),
+     complete.except(:challenge_outcome), complete.except(:predicted_outcome)].each do |detail|
+      supply(checks: [route.merge(detail)])
+      row = monitor.review_workflow.fetch(:checks).first
+      expect(row.slice(*complete.keys)).to be_empty
+      expect(row).to include(route.slice(:task_ids, :relationship_id, :synapse_id, :failures))
     end
   end
 

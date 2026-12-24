@@ -65,8 +65,12 @@ module Legion
             Array(record[:failed_checks]).map(&:to_s).all?('public_interface')
           end
 
+          def strict_receipt?
+            @scope[:retain_checks] || !@assessment_file.nil?
+          end
+
           def competing_measurement?(candidate:, kind:)
-            return false unless @scope[:retain_checks]
+            return false unless strict_receipt?
 
             other = kind == 'assessment' ? 'unassessed' : 'assessment'
             File.exist?(File.join(@root, "#{other}-#{candidate}.json"))

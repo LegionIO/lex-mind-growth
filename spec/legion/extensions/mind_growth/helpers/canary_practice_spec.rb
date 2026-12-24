@@ -2,6 +2,7 @@
 
 require 'tmpdir'
 require 'digest/sha2'
+require 'support/scheduled_examples'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
   let(:client) { Legion::Extensions::MindGrowth::Client.new }
@@ -605,6 +606,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
           expect(observer.instance_variable_get(:@decision).dig(:practice, :cases)).to eq(2)
           expect(observer.send(:prepare_decision)).to be_nil
           expect(observer.instance_variable_get(:@decision)).not_to have_key(:practice)
+        end
+
+        context 'with an operator-pinned assessment' do
+          include_examples 'scheduled measured comparisons'
         end
 
         it 'retains the original grade and reports a regression inside a still failing check on restart' do

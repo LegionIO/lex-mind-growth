@@ -73,10 +73,20 @@ module Legion
             evidence = row.slice(:review_task_id, :relationship_id, :synapse_id, :episode_signal_id, :proposal_id, :challenge_id, :recovery_id,
                                  :failures, :latest_at, :repository).compact
             evidence[:origin_status] = row[:origin_status] if row[:repository] && row.key?(:origin_status)
-            if row[:proposal_id] && row[:challenge_id] && %w[correct incorrect].include?(row[:challenge_outcome])
-              evidence[:challenge_outcome] = row[:challenge_outcome].dup
-            end
-            evidence
+            evidence.merge(challenge_evidence(row: row))
+          end
+
+          # Synapse can report a pending prediction or a legacy grade alone.
+          # The recovery may be a different delivery from the graded one.
+          def challenge_evidence(row:)
+            return {} unless row[:proposal_id] && row[:challenge_id]
+
+            predicted, observed, grade = row.values_at(:predicted_outcome, :observed_outcome, :challenge_outcome)
+            return {} unless [predicted, observed].compact.all? { |value| %w[failed success].include?(value) }
+            return {} unless grade.nil? || %w[correct incorrect].include?(grade)
+            return {} if observed && (!predicted || grade != (predicted == observed ? 'correct' : 'incorrect'))
+
+            row.slice(:predicted_outcome, :observed_outcome, :challenge_outcome).compact.transform_values(&:dup)
           end
 
           def valid_tasks?(row:, recovered:)

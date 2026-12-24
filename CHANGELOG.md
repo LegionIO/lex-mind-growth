@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.22] - 2026-12-24
+### Added
+- Let the normal Growth timer assess an explicitly approved public method change using independent local Eval controls. Each job records at most one proposal or verdict. One previously authorized correction can use the verified failure after restart. Existing cases keep their manual controls.
+- Preserve a verified workflow prediction and observed delivery separately from the challenge grade and later recovery. Keep missing values unknown and existing recovery identifiers stable.
+
 ## [0.3.21] - 2026-12-24
 ### Added
 - On a new operator-approved measured method choice, check for independent prior repairs in the same workspace and repository. Enough verified corrections can suggest preserving successful requirements. Report the experimental reason and evidence digest without copying earlier program text, operation names or observations into the prompt.
