@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.19', 'lex-synapse' => '0.4.45',
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.20', 'lex-synapse' => '0.4.48',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -37,6 +37,7 @@ RSpec.describe 'Mind Growth with companion extensions' do
       raise 'unexpected scope' unless check.settings[:canary].nil?
       raise 'unexpected revision budget' unless check.settings[:canary_limits][:max_revisions] == 0
       raise 'unexpected repository claim' unless approval.review_changes[:checks].empty?
+      raise 'disconnected history became independent evidence' unless approval.review_changes(independent_only: true)[:references].empty?
       unavailable = Legion::Extensions::Synapse::Client.new.issue_reviews(tenant_id: nil, since: Time.now.utc, limit: 1)
       raise 'missing route produced a reference' unless !unavailable[:success] && unavailable[:reviews].empty?
       invalid = Legion::Extensions::Eval::Client.new.compare_fixtures(before: {}, candidate: {}, reference: {})
@@ -106,7 +107,10 @@ RSpec.describe 'Mind Growth with companion extensions' do
       Dir.mkdir(File.join(root, 'lex-unprepared'))
       proposal = approval.propose_concept(name: 'lex-unprepared', category: :communication, enrich: false)
       id = proposal.fetch(:proposal).fetch(:id)
+      raise 'unreviewed build admitted' unless approval.build_approved_extension(proposal_id: id)[:error] == :not_approved
       approval.approve_proposal(proposal_id: id)
+      raise 'remote verifier admitted' unless approval.build_approved_extension(proposal_id: id)[:error] == :local_only
+      raise 'preflight wrote a scaffold' unless Dir.empty?(File.join(root, 'lex-unprepared'))
       local = { mind_growth: { base_path: root }, exec: { remote_invocable: false, mcp_tools: false } }
       Legion::Settings.with_overlay(extensions: local) do
         result = approval.validate_proposal(proposal_id: id, verify_project: true)

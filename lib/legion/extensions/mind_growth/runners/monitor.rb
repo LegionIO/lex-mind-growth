@@ -62,14 +62,17 @@ module Legion
             definition :review_workflow,
                        desc: 'Inspect confirmed Synapse workflow failures and recoveries for the configured tenant.',
                        remote_invocable: false, mcp_exposed: false,
-                       inputs: { now: { type: :integer, required: false, desc: 'Current UTC epoch seconds.' } },
+                       inputs: {
+                         now:              { type: :integer, required: false, desc: 'Current UTC epoch seconds.' },
+                         independent_only: { type: :boolean, required: false, desc: 'Require screened origins on GitHub episodes.' }
+                       },
                        outputs: {
                          success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
                          checks: { type: :array }, recoveries: { type: :array }
                        }
           end
 
-          def review_workflow(now: Time.now.to_i, **)
+          def review_workflow(now: Time.now.to_i, independent_only: false, **)
             growth = settings
             workflow = growth[:workflow_review]
             return unmeasured(reason: :disabled, operation: :review_workflow) unless growth[:enabled] == true && workflow[:enabled] == true
@@ -85,7 +88,7 @@ module Legion
             # The host owns the optional tenant. A narrower local policy can
             # decline this read, never switch it to a different tenant.
             result = reader.summarize(client: client, tenant_id: Legion::Settings.dig(:data, :tenant_id),
-                                      required_tenant: workflow.fetch(:tenant_id))
+                                      required_tenant: workflow.fetch(:tenant_id), independent_only: independent_only)
             log.debug do
               "operation=review_workflow reason=#{result[:reason]} measured=#{result[:measured]} " \
                 "checks=#{result[:checks].size} recovered=#{result[:recoveries].size}"
@@ -97,15 +100,19 @@ module Legion
             definition :review_changes,
                        desc: 'Read independent checks for tracked repository changes on this installation.',
                        remote_invocable: false, mcp_exposed: false,
-                       inputs: { limit: { type: :integer, required: false } },
+                       inputs: {
+                         limit:            { type: :integer, required: false },
+                         independent_only: { type: :boolean, required: false, desc: 'Require screened origins on repository findings.' }
+                       },
                        outputs: {
                          success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
                          checks: { type: :array }, recoveries: { type: :array }, references: { type: :array },
-                         eligibility: { type: :array }, reference_status: { type: :symbol }, historical_checks: { type: :array }
+                         eligibility: { type: :array }, reference_status: { type: :symbol }, historical_checks: { type: :array },
+                         research: { type: :hash }
                        }
           end
 
-          def review_changes(limit: nil, **)
+          def review_changes(limit: nil, independent_only: false, **)
             growth = settings
             policy = growth[:workflow_review]
             return unmeasured(reason: :disabled, operation: :review_changes) unless growth[:enabled] == true && policy[:enabled] == true
@@ -123,10 +130,12 @@ module Legion
             validate_counts!(section: :technical_review, values: limits, keys: %i[max_checks history_limit window_seconds min_failures citation_limit])
             reader = Legion::Extensions::MindGrowth::Helpers::RepositoryReview.new(policy: limits, limit: limit)
             since = Time.now.utc - limits[:window_seconds]
+            # Retain closed-issue evidence for the veto even if its origin
+            # expired. Independent selection filters this same bounded read.
             report = client.technical_findings(tenant_id: tenant, limit: limits[:history_limit], since: since)
             return unmeasured(reason: report[:reason], operation: :review_changes) unless report[:success] == true
 
-            reader.summarize(findings: report.fetch(:findings), tenant_id: tenant, since: since)
+            reader.summarize(findings: report.fetch(:findings), tenant_id: tenant, since: since, independent_only: independent_only)
           end
 
           def health_check(extension:, **)

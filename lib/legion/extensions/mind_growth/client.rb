@@ -31,6 +31,12 @@ module Legion
         def build_extension(**) = Legion::Extensions::MindGrowth::Runners::Builder.build_extension(**)
         def build_status(**)    = Legion::Extensions::MindGrowth::Runners::Builder.build_status(**)
 
+        # A local owner can request the existing pipeline with mandatory
+        # review and verification. Caller fields cannot expand the workspace.
+        def build_approved_extension(proposal_id:, **)
+          Legion::Extensions::MindGrowth::Runners::Builder.build_extension(proposal_id: proposal_id, require_verifier: true)
+        end
+
         # Validator delegation
         # Project verification is an explicit local client operation. The
         # corresponding runner continues to validate only proposal metadata.

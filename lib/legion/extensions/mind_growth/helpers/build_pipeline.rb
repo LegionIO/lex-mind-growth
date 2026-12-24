@@ -37,12 +37,15 @@ module Legion
             @completed_at     = nil
           end
 
-          def run_stage!(stage:, **)
+          def run_stage!(stage:, current: nil, **)
             return unless stage == @stage && !complete? && !failed?
 
             @max_fix_attempts.times do |attempt|
               return expire! if timed_out?
               break if proposal.status == :rejected
+              if current && !current.call
+                return advance!({ success: false, error: :stale_workspace, reason: :stale_workspace, retryable: false, unavailable: true })
+              end
 
               result = yield
               break if proposal.status == :rejected

@@ -59,6 +59,7 @@ module Legion
 
             checks = report.dig(:candidate, :checks)
             { assessment_status: report[:status], assessment_reason: contract[:method].to_sym,
+              baseline_failed_checks: names.reject { |name| report[:before][:checks].fetch(name) },
               failed_checks: names.reject { |name| checks.fetch(name) } }
           end
 
@@ -86,15 +87,23 @@ module Legion
             # Only the original implicit fixture profile predates control IDs.
             return invalid unless verified_control?(record: record, contract: contract, comparison: comparison)
 
-            names = record[:failed_checks]
-            return invalid unless names.is_a?(Array)
-
-            failed = contract[:requirements].keys.select { |name| names.include?(name.to_s) }
-            return invalid unless failed.map(&:to_s) == names
+            failed = ordered_labels(names: record[:failed_checks], contract: contract)
+            return invalid unless failed
             return invalid unless record[:assessment_status] == (failed.empty? ? 'passed' : 'failed')
 
-            { assessment_status: record[:assessment_status].to_sym, assessment_reason: contract[:method].to_sym, failed_checks: failed }
+            result = { assessment_status: record[:assessment_status].to_sym, assessment_reason: contract[:method].to_sym, failed_checks: failed }
+            baseline = ordered_labels(names: record[:baseline_failed_checks], contract: contract)
+            result[:baseline_failed_checks] = baseline if baseline&.any?
+            result
           end
+
+          def ordered_labels(names:, contract:)
+            return unless names.is_a?(Array)
+
+            labels = contract[:requirements].keys.select { |name| names.include?(name.to_s) }
+            labels if labels.map(&:to_s) == names
+          end
+          private_class_method :ordered_labels
 
           def verified_control?(record:, contract:, comparison:)
             return true if !comparison && contract[:method] == LEGACY[:method]

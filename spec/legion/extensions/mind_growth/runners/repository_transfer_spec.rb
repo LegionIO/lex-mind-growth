@@ -9,7 +9,7 @@ RSpec.describe 'Independent technical checks in the next dream' do
   let(:label) { 'catalog consistency' }
   let(:route) do
     { review_task_id: 80, relationship_id: 4, synapse_id: 2, runner_class: 'Legion::Extensions::Eval::Canary::Runners::Technical',
-      function: 'evaluate_change', task_ids: [22, 24], failures: 2, latest_at: Time.now.to_i, repository: repository }
+      function: 'evaluate_change', task_ids: [22, 24], failures: 2, latest_at: Time.now.to_i, repository: repository, origin_status: 'screened' }
   end
 
   before do
@@ -28,7 +28,7 @@ RSpec.describe 'Independent technical checks in the next dream' do
     episode = { workflow_id: workflow, check_name: name, failures: [{ sha: head, conclusion: conclusion }], recovery: nil }
     { repository: repository, number: number, kind: 'merged_pull_request', revision: revision, head_sha: head,
       case_id: source, source_id: source, evidence_id: "#{source}:#{revision}", task_id: number * 2, parent_id: (number * 2) - 1,
-      relationship_id: 4, verified: true, success: false, status: 'task.failed', score: 0.0,
+      relationship_id: 4, verified: true, success: false, status: 'task.failed', score: 0.0, origin_status: 'screened',
       checks: { failed: 1, passed: 1, skipped: 0, pending: 0 },
       check_history: { total: 1, examined: 1, incomplete: false, truncated: false, episodes: [episode] } }
   end

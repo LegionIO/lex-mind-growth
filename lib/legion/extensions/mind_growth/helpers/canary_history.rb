@@ -17,58 +17,89 @@ module Legion
           private
 
           def select_practice
-            return unless @scope[:source] == 'operator'
+            focus = revision_focus
+            return unless focus
 
             policy = settings[:practice]
             validate_counts!(section: :practice, values: policy, keys: %i[history_limit window_seconds attempt_limit citation_limit min_failures])
             @practice_at = Time.now.utc.to_i
-            trials = measured_trials(policy: policy)
-            return if trials.empty?
-
-            # Checks from distinct comparison profiles do not cancel one another.
-            options = trials.group_by { |trial| trial[:citation][:method] }.flat_map do |method, rows|
-              rows.flat_map { |row| row[:citation][:failed_checks] }.uniq.filter_map do |focus|
-                option_for(rows: rows, method: method, focus: focus, policy: policy)
-              end
-            end
-            choice = options.min_by do |option|
-              [-option[:priority], -option[:latest_at], option[:method], option[:focus]]
-            end
-            cite_practice(choice: choice, policy: policy) if choice
+            trials = measured_trials(policy: policy, focus: focus)
+            choice = option_for(rows: trials, focus: focus, policy: policy)
+            cite_practice(choice: choice, policy: policy).merge(experimental: true) if choice
           end
 
-          def measured_trials(policy:)
+          # A direct attempt must reproduce the original, independently measured
+          # failure. Changing a different criterion cannot justify a larger edit.
+          def revision_focus
+            return unless @scope[:source] == 'operator' && @scope[:comparison] && @parent
+            return unless @parent[:failed_checks].one? && @parent[:baseline_failed_checks] == @parent[:failed_checks]
+
+            name = @parent[:failed_checks].first
+            name.to_s unless %i[scope syntax].include?(name)
+          end
+
+          def measured_trials(policy:, focus:)
             window = (@practice_at - policy[:window_seconds])..@practice_at
             history = Dir.each_child(@root).lazy.filter_map do |name|
               match = GRADE.match(name)
               next unless match
 
               row = verified_trial(id: match[1])
-              row if row && window.cover?(row[:at])
+              next unless row && window.cover?(row[:at]) && comparable?(trial: row, focus: focus)
+
+              ending = row[:citation][:failed_checks] == [focus] ? experiment_time(trial: row) : row[:at]
+              next row.merge(at: ending, closed: true) if ending
+
+              row
             end
             history.max_by(policy[:history_limit]) { |row| [row[:at], row[:id]] }
           end
 
-          def option_for(rows:, method:, focus:, policy:)
-            recent = rows.sort_by { |row| [row[:at], row[:id]] }.last(policy[:attempt_limit])
-            outcomes = recent.map do |row|
-              row.slice(:id, :at).merge(task: 'ruby_edit', method: 'literal', focus: focus, source: :verified, verified: true,
-                                        success: !row[:citation][:failed_checks].include?(focus))
+          def comparable?(trial:, focus:)
+            return false unless trial[:citation][:method] == @scope[:comparison] && trial[:baseline] == [focus]
+            return false unless valid_checksum?(value: trial[:fingerprint])
+
+            trial[:fingerprint] != Digest::SHA256.hexdigest(@sources.fetch(@location[:path]))
+          end
+
+          def option_for(rows:, focus:, policy:)
+            # A recovery or different failure on this criterion ends the episode.
+            # Revisions, retries and duplicate source snapshots add no support.
+            boundary = rows.find { |row| row[:closed] }&.fetch(:at)
+            recent = boundary ? rows.select { |row| row[:at] > boundary } : rows
+            selected = recent.uniq { |row| row[:revision_id] }.uniq { |row| row[:fingerprint] }.first(policy[:attempt_limit]).reverse
+            return unless selected.size >= 2 && selected.all? { |row| replayable?(trial: row) }
+
+            outcomes = selected.map do |row|
+              row.slice(:id, :at).merge(task: 'ruby_edit', method: 'literal', focus: focus, source: :verified, verified: true, success: false)
             end
             result = Legion::Extensions::MindGrowth::Helpers::Practice.recommend(task: 'ruby_edit', outcomes: outcomes, now: @practice_at)
             return unless result[:success] && result[:candidate]
 
-            boundary = outcomes.select { |row| row[:success] }.map { |row| row[:at] }.max
-            selected = boundary ? recent.select { |row| row[:at] > boundary } : recent
-            return unless selected.all? { |row| replayable?(trial: row) }
+            result[:candidate].merge(selected: selected)
+          end
 
-            result[:candidate].merge(method: method, selected: selected)
+          # An admitted experiment consumes that episode. Its outcome cannot
+          # turn the same prior evidence into another recommendation.
+          def experiment_time(trial:)
+            return if trial[:revision]
+
+            identity = trial[:citation][:case_id]
+            original = trial[:id]
+            direct = trial[:grade_id]
+            %w[revision recovery].filter_map do |prefix|
+              marker = read_record(path: File.join(@root, "#{prefix}-attempt-#{identity}.json"))
+              next unless marker in { case_id: ^identity, original_candidate_id: ^original, started_at: Integer => at,
+                                      decision: { strategy: 'statement', practice: { experimental: true } }, practice_inputs: { direct_grade: ^direct } }
+
+              at if at.between?(trial[:at], @practice_at)
+            end.max
           end
 
           def cite_practice(choice:, policy:)
             selected = choice.fetch(:selected)
             citations = selected.map { |trial| trial[:citation] }
-            @practice_inputs = { ids: selected.map { |trial| trial[:id] } }
+            @practice_inputs = { ids: selected.map { |trial| trial[:id] }, direct_grade: @direct_grade }
             latest = latest_hold(trial: selected.last)
             @practice_inputs[:hold] = latest[:name] if latest
             choice.slice(:target, :focus).merge(
@@ -97,13 +128,32 @@ module Legion
             ids = @practice_inputs[:ids]
             return false unless ids.is_a?(Array) && ids.size.between?(1, settings[:practice][:attempt_limit]) && ids.uniq == ids
 
-            rows = ids.map { |id| verified_trial(id: id) }
-            return false unless rows.all? { |row| row && row[:citation][:failed_checks].include?(practice[:focus]) && replayable?(trial: row) }
+            rows = cited_trials(ids: ids, focus: practice[:focus])
+            return false unless rows
+            return false if practice[:experimental] && !supported_experiment?(rows: rows, focus: practice[:focus])
 
             citations = rows.map { |row| row[:citation] }
             return false unless digest(value: citations) == practice[:history_id] && matching_summary?(practice: practice, citations: citations)
 
             current_hold?(trial: rows.last, saved: practice[:last_hold])
+          end
+
+          def cited_trials(ids:, focus:)
+            rows = ids.map { |id| verified_trial(id: id) }
+            rows if rows.all? { |row| row && row[:citation][:failed_checks].include?(focus) && replayable?(trial: row) }
+          end
+
+          # Earlier admissions retain their original citations and grades.
+          # Only newly admitted experiments carry this additional constraint.
+          def supported_experiment?(rows:, focus:)
+            return false unless revision_focus == focus && rows.size >= 2
+            return false unless %i[revision_id fingerprint].all? { |key| rows.uniq { |row| row[key] }.size == rows.size }
+            return false unless @direct_grade && @practice_inputs[:direct_grade] == @direct_grade
+
+            direct = read_record(path: File.join(@root, "assessment-#{@parent[:candidate_id]}.json"))
+            return false unless direct && digest(value: direct) == @direct_grade
+
+            rows.all? { |row| comparable?(trial: row, focus: focus) }
           end
 
           def matching_summary?(practice:, citations:)
@@ -226,7 +276,16 @@ module Legion
             citation = grade.slice(:case_id, :candidate_id, :method, :failed_checks).merge(
               provenance: digest(value: [admission, proposal, grade])
             )
-            { id: grade[:candidate_id], at: admission[:started_at], revision: !grade[:original_candidate_id].nil?, citation: citation }
+            { id: grade[:candidate_id], at: admission[:started_at], revision: !grade[:original_candidate_id].nil?, citation: citation,
+              revision_id: proposal[:base_revision], fingerprint: baseline_fingerprint(proposal: proposal), grade_id: digest(value: grade),
+              baseline: review[:baseline_failed_checks]&.map(&:to_s) }
+          end
+
+          def baseline_fingerprint(proposal:)
+            return unless proposal in { decision: { strategy: 'literal', location: { path: String => path, line: Integer => line } }, manifest: Array }
+            return unless line.positive? && proposal[:manifest].all? { |row| manifest_entry?(entry: row) }
+
+            proposal[:manifest].find { |row| row[:path] == path }&.fetch(:sha256)
           end
 
           def replayable?(trial:)

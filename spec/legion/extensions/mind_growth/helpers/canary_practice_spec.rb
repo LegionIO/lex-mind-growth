@@ -25,7 +25,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     { repository: 'example/repo', source: 'operator', base_revision: 'a' * 40, objective: 'Fix the failing call.',
       files: [{ path: path, sha256: Digest::SHA256.hexdigest(source) }], location: location, comparison: contract[:method] }
   end
-  let(:settings) { { enabled: true, autonomous_build: true, base_path: @root, canary: scope } }
+  let(:settings) { { enabled: true, autonomous_build: true, base_path: @root, canary: scope, canary_limits: { max_revisions: 1 } } }
   let(:old_case) { 'b' * 64 }
   let(:reference) { { path => "independent review\n" } }
   let(:private_api) { location.merge(receiver: :printer, method: String.public_instance_method(:display)) }
@@ -76,6 +76,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     File.write(File.join(@root, "#{name}.json"), Legion::JSON.dump(record))
   end
 
+  def saved(name)
+    Legion::JSON.load(File.read(File.join(@root, "#{name}.json")))
+  end
+
+  def checksum(value)
+    Digest::SHA256.hexdigest(Legion::JSON.dump(value))
+  end
+
   def previous(text:, original: nil, failure: 'isolated_settings', repo: scope[:repository], offset: 0, identity: old_case, **extra)
     identifier = Digest::SHA256.hexdigest(Legion::JSON.dump([identity, { 'prior.rb' => "#{text}\n" }]))
     common = { case_id: identity, candidate_id: identifier, original_candidate_id: original }
@@ -96,6 +104,52 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     [first, previous(text: 'read_setting_again', original: first, **)]
   end
 
+  # Model separate, independently graded one-line problems. Changing an
+  # objective, base commit or edit alone must not create a second baseline.
+  def peer(index:, offset:, source_index: index, revision: nil, failed: ['public_interface'], baseline: ['public_interface'], **extra)
+    identity = Digest::SHA256.hexdigest("problem-#{index}")
+    name = "item_#{index}.rb"
+    before = "item.lookup_#{source_index}(input)"
+    after = "item.select_#{index}(input)"
+    text = "def find(item, input)\n  #{before}\nend\n"
+    File.write(File.join(@root, 'source', name), text)
+    manifest = [{ path: name, sha256: Digest::SHA256.hexdigest(text) }]
+    id = Digest::SHA256.hexdigest(Legion::JSON.dump([identity, { name => text.sub(before, after) }]))
+    decision = { strategy: 'literal', comparison: contract[:method], location: { path: name, line: 2 } }
+    claim = { case_id: identity, started_at: Time.now.utc.to_i - offset, decision: decision }
+    proposal = { case_id: identity, candidate_id: id, repository: scope[:repository], files: [name], evidence: { source: 'operator' },
+                 base_revision: revision || Digest::SHA256.hexdigest("revision-#{index}")[0, 40], status: 'proposed', activated: false, verified: false,
+                 edits: [{ path: name, before: before, after: after }], manifest: manifest, decision: decision }
+    grade = { case_id: identity, candidate_id: id, assessment_status: failed.empty? ? 'passed' : 'failed',
+              method: contract[:method], assessment_reason: contract[:method], executed: false, failed_checks: failed, baseline_failed_checks: baseline,
+              control_id: Digest::SHA256.hexdigest("reference-#{index}"), criteria: contract[:requirements].keys }
+    store("attempt-#{identity}", claim)
+    store("candidate-#{identity}", proposal)
+    store("assessment-#{id}", grade.merge(extra))
+    id
+  end
+
+  def peers(**)
+    [peer(index: 1, offset: 90), peer(index: 2, offset: 60, **)]
+  end
+
+  def reject_literal(sources: { path => source }, failed: [:public_interface], baseline: [:public_interface])
+    wrong = line.sub(/\.\w+/, '.unexpected')
+    allow(Legion::LLM).to receive(:structured).and_return(reply(literal.merge(after: wrong)))
+    first = client.run_growth_cycle.fetch(:canary)
+    expect(first.dig(:decision, :strategy)).to eq('literal')
+    before = measure(sources, passed: false, **baseline.to_h { |name| [name, false] })
+    proposed = sources.merge(path => source.sub(line, wrong))
+    candidate = measure(proposed, passed: false, **failed.to_h { |name| [name, false] })
+    allow(evaluator).to receive(:compare_fixtures).and_return(compare.merge(before: before, candidate: candidate, status: :failed, success: false))
+    expect(local.compare_candidate(reference: reference)).to include(assessment_status: :failed, failed_checks: failed, baseline_failed_checks: baseline)
+    allow(Legion::LLM).to receive(:structured) do |schema:, **|
+      fields = schema.dig(:schema, :properties, :edits, :items, :properties)
+      reply(fields.key?(:statement_id) ? statement : literal)
+    end
+    first
+  end
+
   def measure(files, passed:, **checks)
     grades = contract[:requirements].keys.to_h { |label| [label, true] }.merge(checks)
     { passed: passed, status: passed ? :passed : :failed, checks: grades,
@@ -109,32 +163,36 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       reference: measure(reference, passed: true) }
   end
 
-  it 'changes the actual editing operation after two measured attempts on one earlier case' do
+  it 'uses two independent matching problems for a single experimental revision after the direct control fails' do
     expect(client.growth_status[:canary]).not_to have_key(:decision)
-    ids = pair
+    ids = peers
     expect(Legion::LLM).not_to have_received(:structured)
+    original = reject_literal
     result = client.run_growth_cycle.fetch(:canary)
+    expect(result[:original_candidate_id]).to eq(original[:candidate_id])
     decision = result.fetch(:decision)
     expect(decision).to include(strategy: 'statement', comparison: contract[:method], location: location)
     record = decision.fetch(:practice)
-    expect(record).to include(cases: 1, attempts: 2, failures: 2, target: 'literal', focus: 'isolated_settings')
+    expect(record).to include(cases: 2, attempts: 2, failures: 2, target: 'literal', focus: 'public_interface', experimental: true)
     expect(record[:sources].map { |row| row[:candidate_id] }).to eq(ids)
-    expect(Legion::LLM).to have_received(:structured).once do |schema:, messages:, **|
+    expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, **|
       fields = schema.dig(:schema, :properties, :edits, :items, :properties)
+      next unless fields.key?(:statement_id)
+
       expect(fields.dig(:statement_id, :enum)).to eq([point[:id]])
       expect(fields.dig(:operation, :enum)).to eq(['replace'])
       input = Legion::JSON.load(messages.last[:content])
-      expect(input).to include(statement: point, location: location, previous_outcomes: include(cases: 1, attempts: 2))
+      expect(input).to include(statement: point, location: location, previous_outcomes: include(cases: 2, attempts: 2))
       expect(input.to_s).not_to include('display', 'prior.rb', 'lookup', 'independent review', *ids)
     end
 
     allow(evaluator).to receive(:compare_fixtures).and_return(compare)
     expect(local.compare_candidate(reference: reference)).to include(assessment_status: :passed, success: true)
-    expect(Legion::Extensions::Eval::Client).to have_received(:new).with(public_interface: private_api).once
+    expect(Legion::Extensions::Eval::Client).to have_received(:new).with(public_interface: private_api).twice
     cold = Legion::Extensions::MindGrowth::Client.new
     expect(cold.growth_status[:canary]).to include(assessment_status: :passed, generated: false, decision: decision)
     expect(cold.run_growth_cycle).to include(status: 'task.skipped')
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
   end
 
   it 'preserves the ordinary operation when there is no relevant history' do
@@ -146,6 +204,82 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       expect(schema.dig(:schema, :properties, :edits, :items, :properties).keys).to contain_exactly(:path, :before, :after)
       expect(Legion::JSON.load(messages.last[:content])).not_to have_key(:previous_outcomes)
     end
+  end
+
+  it 'never spends a second call on a comparison without an approved revision budget' do
+    peers
+    policy = { canary_limits: { max_revisions: 0 } }
+    Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      original = reject_literal
+      expect(client.run_growth_cycle).to include(status: 'task.skipped', canary: include(candidate_id: original[:candidate_id]))
+      expect(client.growth_status.dig(:canary, :decision, :strategy)).to eq('literal')
+      expect(Dir.glob('revision-*.json', base: @root)).to be_empty
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+  end
+
+  it 'keeps the direct comparison when the original issue was resolved but another criterion failed' do
+    peers
+    reject_literal(failed: [:call_preserved])
+    result = client.run_growth_cycle[:canary]
+    expect(result[:decision]).to include(strategy: 'literal')
+    expect(result[:decision]).not_to have_key(:practice)
+    expect(Legion::LLM).to have_received(:structured).twice do |messages:, **|
+      expect(Legion::JSON.load(messages.last[:content])).not_to have_key(:previous_outcomes)
+    end
+  end
+
+  it 'keeps a failed call with changed arguments out of an experimental revision' do
+    peers
+    reject_literal(failed: %i[call_preserved public_interface])
+    expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
+  end
+
+  it 'does not transfer a repeated legacy failure to an unrelated comparison' do
+    pair
+    reject_literal
+    expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
+    expect(Legion::LLM).to have_received(:structured).twice
+  end
+
+  [{ source_index: 1 }, { revision: Digest::SHA256.hexdigest('revision-1')[0, 40] },
+   { baseline: nil }, { baseline: ['call_preserved'] }, { failed: ['call_preserved'] }, { control_id: nil },
+   { baseline: ['unknown'] }, { failed: %w[call_preserved public_interface] }].each do |attrs|
+    it "rejects duplicated or incomparable prior evidence #{attrs.inspect}" do
+      peers(**attrs)
+      reject_literal
+      expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
+    end
+  end
+
+  it 'replays the immutable pre-upgrade statement and grade without selecting a strategy again' do
+    ids = pair
+    citations = ids.each_with_index.map do |id, index|
+      grade = saved("assessment-#{id}")
+      admission = saved("#{'revision-' if index.positive?}attempt-#{old_case}")
+      proposal = saved("#{index.positive? ? 'revision' : 'candidate'}-#{old_case}")
+      grade.slice(:case_id, :candidate_id, :method, :failed_checks).merge(provenance: checksum([admission, proposal, grade]))
+    end
+    practice = { target: 'literal', focus: 'isolated_settings', attempts: 2, failures: 2, cases: 1,
+                 sources: citations, history_id: checksum(citations) }
+    decision = { comparison: contract[:method], location: location, strategy: 'statement', practice: practice }
+    identity = checksum(scope.values_at(:repository, :base_revision, :objective, :files) + [{ source: 'operator' }])
+    changed = source.sub(line, answer)
+    candidate = checksum([identity, { path => changed }])
+    store("attempt-#{identity}", case_id: identity, started_at: Time.now.utc.to_i, decision: decision, practice_inputs: { ids: ids })
+    store("candidate-#{identity}", case_id: identity, candidate_id: candidate, decision: decision, region: region.except(:before),
+                                   statement: point.slice(:id, :line).merge(operation: 'replace', code: answer),
+                                   edits: [{ path: path, before: source.chomp, after: changed.chomp }])
+    store("assessment-#{candidate}", case_id: identity, candidate_id: candidate, method: contract[:method], control_id: 'a' * 64,
+                                     assessment_reason: contract[:method], assessment_status: 'failed', executed: false,
+                                     failed_checks: ['call_preserved'], criteria: contract[:requirements].keys)
+    expected = { generated: false, candidate_id: candidate, decision: decision, assessment_status: :failed, failed_checks: [:call_preserved] }
+    expect(Legion::Extensions::MindGrowth::Helpers::Practice).not_to receive(:recommend)
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
+      expect(client.growth_status[:canary]).to include(expected)
+      expect(client.run_growth_cycle[:canary]).to include(expected)
+    end
+    expect(Legion::LLM).not_to have_received(:structured)
   end
 
   context 'when the approved manifest includes separate Ruby declarations' do
@@ -162,8 +296,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
                                              .and_return(success: true, region: region, statement: point)
     end
 
-    def expect_context
-      expect(Legion::LLM).to have_received(:structured).once do |messages:, schema:, **|
+    def expect_context(calls: 1)
+      expect(Legion::LLM).to have_received(:structured).exactly(calls).times do |messages:, schema:, **|
         input = Legion::JSON.load(messages.last[:content])
         expect(input[:caller_context]).to eq(declaration_path.to_sym => declaration)
         expect(input[:statement]).to eq(point)
@@ -187,9 +321,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       let(:declaration) { "class Inventory\n  def reserve(item, amount, zone:)\n  end\n  def lookup(item)\n  end\nend\n" }
 
       it 'gives the statement strategy the same read-only context' do
-        pair
+        peers
+        reject_literal(sources: files)
         expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
-        expect_context
+        expect_context(calls: 2)
       end
     end
 
@@ -267,17 +402,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       expect(Legion::LLM).to have_received(:structured).twice
     end
 
-    it 'only transfers two independent failures on the same control' do
+    it 'cannot count a proposal and its revision as independent evidence on another case' do
       candidate = measure({ path => source.sub(line, answer) }, passed: false, public_interface: false)
       allow(evaluator).to receive(:compare_fixtures).and_return(rejection.merge(candidate: candidate))
       expect(local.compare_candidate(reference: reference)).to include(assessment_status: :failed, effect: :unchanged)
       scope[:base_revision] = 'c' * 40
-      allow(Legion::LLM).to receive(:structured).and_return(reply(statement))
-      expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
-      replace_grade(@revised, control_id: 'b' * 64)
-      expect(client.growth_status[:canary]).to include(reason: :stale_decision)
-      scope[:base_revision] = 'd' * 40
-      allow(Legion::LLM).to receive(:structured).and_return(reply(literal))
+      reject_literal
       expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
     end
   end
@@ -301,16 +431,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
   it 'does not consume rejected edits or incomplete comparison records as assessed trials' do
     store('attempt-failure', case_id: old_case, reason: 'invalid_edit')
     policy = { practice: { min_failures: 3 } }
-    pair
+    peers
     Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      reject_literal
       expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
     end
   end
 
   it 'excludes the current verdict before applying a full evidence window' do
-    pair
+    peers
     policy = { practice: { history_limit: 2, attempt_limit: 2 } }
     Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      reject_literal
       expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
       allow(evaluator).to receive(:compare_fixtures).and_return(compare)
       expect(local.compare_candidate(reference: reference)).to include(success: true)
@@ -322,59 +454,68 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
    { executed: true }, { repo: 'different/project' }, { offset: 60 * 60 * 24 * 365 }].each do |attrs|
     it "keeps unrelated, stale or invalid evidence neutral for #{attrs.inspect}" do
       pair(**attrs)
+      reject_literal
       expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
     end
   end
 
   it 'rejects mixed attempts, an altered prior source, and an edited receipt' do
-    pair
-    File.write(File.join(@root, 'source', 'prior.rb'), "changed\n")
+    peers
+    File.write(File.join(@root, 'source', 'item_2.rb'), "changed\n")
+    reject_literal
     expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
   end
 
   it 'withdraws a saved decision when the referenced assessment disappears' do
-    _, revision = pair
+    _, revision = peers
+    reject_literal
     expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
     store("assessment-#{revision}", {})
     expect(client.growth_status[:canary]).to include(reason: :stale_decision)
     expect(client.run_growth_cycle).to include(error: :stale_decision)
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
   end
 
   it 'keeps a later held attempt as context without counting it as another outcome' do
-    first, revision = pair
+    first, revision = peers
+    reject_literal
     marker = 'e' * 64
-    ids = { case_id: old_case, original_candidate_id: first, revision_candidate_id: revision, decision_id: marker }
+    ids = { case_id: Digest::SHA256.hexdigest('problem-2'), original_candidate_id: first, revision_candidate_id: revision, decision_id: marker }
     store("attempt-#{marker}", ids.merge(started_at: Time.now.utc.to_i))
     store("attempt-#{marker}-failure", ids.merge(reason: 'invalid_edit'))
-    expected = { attempts: 2, failures: 2, cases: 1, last_hold: include(candidate_id: revision, reason: 'invalid_edit') }
+    expected = { attempts: 2, failures: 2, cases: 2, last_hold: include(candidate_id: revision, reason: 'invalid_edit') }
     expect(client.run_growth_cycle.dig(:canary, :decision, :practice)).to include(expected)
     expect(client.growth_status.dig(:canary, :decision, :practice)).to include(expected)
-    expect(Legion::LLM).to have_received(:structured).once do |messages:, **|
+    expect(Legion::LLM).to have_received(:structured).twice do |messages:, **|
       input = Legion::JSON.load(messages.last[:content])
-      expect(input).to include(last_ungraded_attempt: 'invalid_edit', previous_outcomes: include(cases: 1, attempts: 2))
+      next unless input[:previous_outcomes]
+
+      expect(input).to include(last_ungraded_attempt: 'invalid_edit', previous_outcomes: include(cases: 2, attempts: 2))
     end
   end
 
   it 'identifies only a verified exact repetition and leaves it ungraded after restart' do
-    pair
-    allow(editor).to receive(:edit_statement).and_return(success: false, reason: :invalid_edit)
+    peers
+    reject_literal
+    allow(editor).to receive(:edit_statement).with(hash_including(code: line)).and_return(success: false, reason: :invalid_edit)
     allow(Legion::LLM).to receive(:structured).and_return(reply(statement.merge(code: line)))
     expect(client.run_growth_cycle.fetch(:canary)).to include(reason: :invalid_edit, diagnosis: :unchanged_statement)
     expect(client.growth_status[:canary]).to include(attempt_reason: 'invalid_edit', diagnosis: :unchanged_statement)
     expect(client.run_growth_cycle).to include(status: 'task.skipped')
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
   end
 
   it 'does not infer equality from an error code or change the approved operation' do
-    pair
-    allow(editor).to receive(:edit_statement).and_return(success: false, reason: :invalid_edit)
+    peers
+    reject_literal
+    allow(editor).to receive(:edit_statement).with(hash_including(code: answer)).and_return(success: false, reason: :invalid_edit)
     expect(client.run_growth_cycle.fetch(:canary)).not_to have_key(:diagnosis)
     expect(client.growth_status[:canary]).not_to have_key(:diagnosis)
   end
 
   it 'withholds insertion or a changed caller outside the declared location' do
-    pair
+    peers
+    reject_literal
     allow(Legion::LLM).to receive(:structured).and_return(reply(statement.merge(operation: 'insert_after')))
     expect(client.run_growth_cycle).to include(error: :invalid_selection)
   end
@@ -388,7 +529,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
   end
 
   it 'selects by admission time beyond the history window and ignores later unrelated growth on restart' do
-    ids = pair
+    ids = peers
+    reject_literal
     3.times do |index|
       previous(text: "other_#{index}", identity: index.to_s * 64, offset: 100 + index,
                assessment_status: 'passed', failed_checks: [])
@@ -405,37 +547,76 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       expect(client.growth_status.dig(:canary, :decision)).to eq(decision)
       expect(client.run_growth_cycle).to include(status: 'task.skipped')
     end
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
   end
 
   it 'uses a later independent pass as a recovery boundary despite rewritten older files' do
-    previous(text: 'successful', identity: 'c' * 64, assessment_status: 'passed', failed_checks: [])
-    pair(offset: 5)
+    peers
+    peer(index: 3, offset: 1, failed: [])
+    reject_literal
     expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
   end
 
   it 'does not admit a later pass from another repository as a recovery' do
-    pair(offset: 5)
+    peers
+    reject_literal
     previous(text: 'successful', identity: 'c' * 64, repo: 'other/repository', assessment_status: 'passed', failed_checks: [])
     expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
   end
 
   it 'revokes an earlier source that has been independently regraded' do
-    pair
+    peers
+    reject_literal
     expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('statement')
-    pair(assessment_status: 'passed', failed_checks: [])
+    peers(failed: [])
     expect(client.growth_status[:canary]).to include(reason: :stale_decision)
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
   end
 
   it 'withholds an in-flight transfer when the source is revoked' do
-    _, revision = pair
+    _, revision = peers
+    reject_literal
     allow(Legion::LLM).to receive(:structured) do
       store("assessment-#{revision}", {})
       reply(statement)
     end
     expect(client.run_growth_cycle).to include(error: :stale_scope)
     expect(client.run_growth_cycle).to include(error: :already_attempted)
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:structured).twice
+  end
+
+  it 'withholds an in-flight experiment when its direct control disappears' do
+    peers
+    original = reject_literal
+    allow(Legion::LLM).to receive(:structured) do
+      store("assessment-#{original[:candidate_id]}", {})
+      reply(statement)
+    end
+    expect(client.run_growth_cycle).to include(error: :stale_scope)
+    expect(client.growth_status[:canary]).to include(assessment_status: :unassessed)
+    expect(Dir.glob('revision-*.json', base: @root).grep_v(/attempt/)).to be_empty
+    expect(Legion::LLM).to have_received(:structured).twice
+  end
+
+  it 'retires a consumed episode without calling a held or failed experiment successful' do
+    peers
+    # Both peer failures arrived between the first control and the later experiment.
+    trial = peer(index: 3, offset: 120)
+    grade = File.read(File.join(@root, "assessment-#{trial}.json"))
+    identity = Legion::JSON.load(grade).fetch(:case_id)
+    decision = { strategy: 'statement', practice: { experimental: true } }
+    inputs = { direct_grade: Digest::SHA256.hexdigest(grade) }
+    store("revision-attempt-#{identity}", case_id: identity, original_candidate_id: trial, decision: decision, practice_inputs: inputs,
+                                          started_at: Time.now.utc.to_i - 10)
+    reject_literal
+    expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
+    expect(client.growth_status[:canary]).to include(assessment_status: :pending, effect: :unassessed)
+  end
+
+  it 'allows a new experiment only after independent failures following the recovery' do
+    peer(index: 3, offset: 120, failed: [])
+    peers
+    reject_literal
+    expect(client.run_growth_cycle.dig(:canary, :decision, :practice)).to include(experimental: true, cases: 2)
   end
 end

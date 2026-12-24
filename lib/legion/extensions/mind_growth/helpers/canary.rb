@@ -42,7 +42,7 @@ module Legion
             @target = @diagnostic = @basis = @editable = @previous_checks = nil
             @regions = @selected_region = nil
             @statements = @statement = @block = nil
-            @location = @target_statement = @decision = @control = nil
+            @location = @target_statement = @decision = @control = @direct_grade = nil
             @read_only = false
             @practice_inputs = @practice_at = nil
             @restored = {}
@@ -273,12 +273,7 @@ module Legion
             withheld = File.join(@root, "unassessed-#{candidate}.json")
             assessment = if File.exist?(accepted) || File.exist?(withheld)
                            path = File.exist?(accepted) ? accepted : withheld
-                           record = read_record(path: path)
-                           if @scope[:comparison] && record.is_a?(Hash)
-                             original = state[:original_candidate_id]
-                             record = nil if record[:original_candidate_id] != original || (original && !parent_control?(id:      original,
-                                                                                                                         control: record[:control_id]))
-                           end
+                           record = assessment_record(path: path, original: state[:original_candidate_id])
                            Legion::Extensions::MindGrowth::Helpers::CandidateReview.restore(
                              record: record, case_id: @case_id, candidate_id: candidate, contract: @contract, comparison: @scope[:comparison]
                            )
@@ -286,6 +281,16 @@ module Legion
                            { assessment_status: :pending, failed_checks: [] }
                          end
             annotated(state: state, assessment: assessment)
+          end
+
+          def assessment_record(path:, original:)
+            record = read_record(path: path)
+            return record unless @scope[:comparison] && record.is_a?(Hash)
+            return unless record[:original_candidate_id] == original
+            return if original && !parent_control?(id: original, control: record[:control_id])
+
+            @direct_grade = digest(value: record) unless original
+            record
           end
 
           def annotated(state:, assessment:)
@@ -334,7 +339,7 @@ module Legion
             marker = File.join(@root, "revision-attempt-#{@case_id}.json")
             return state.merge(revision_status: :ready) unless generate || File.exist?(candidate) || File.exist?(marker)
 
-            @parent = state.slice(:candidate_id, :failed_checks).merge(edits: @edits)
+            @parent = state.slice(:candidate_id, :failed_checks, :baseline_failed_checks).merge(edits: @edits)
             @artifact = candidate
             @marker = marker
             if !File.exist?(candidate) && recoverable?(marker: marker)
@@ -345,7 +350,9 @@ module Legion
                 return state.merge(revision_status: :recovery_ready)
               end
             end
-            result = attempt(generate: generate && @limits[:max_revisions] == 1)
+            allowed = generate && @limits[:max_revisions] == 1
+            revision_practice(generate: allowed)
+            result = attempt(generate: allowed)
             return assessed(state: result) if result[:success]
 
             result.merge(original_candidate_id: state[:candidate_id], original_failed_checks: state[:failed_checks],
@@ -471,7 +478,9 @@ module Legion
           def github_change
             return unless @scope[:evidence_id].is_a?(String) && !@scope[:evidence_id].empty?
 
-            report = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(limit: settings[:technical_review][:history_limit])
+            report = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(
+              limit: settings[:technical_review][:history_limit], independent_only: true
+            )
             rows = report.fetch(:checks)
             row = rows.find { |entry| entry[:repository] == @scope[:repository] && entry[:evidence_id] == @scope[:evidence_id] }
             return previous_failure(report: report) unless row
@@ -500,7 +509,7 @@ module Legion
           end
 
           def workflow_failure
-            rows = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow.fetch(:checks)
+            rows = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(independent_only: true).fetch(:checks)
             row = rows.find { |entry| entry[:relationship_id] == @scope[:relationship_id] && entry[:task_ids] == @scope[:task_ids] }
             return unless row
             return if row[:repository] && row[:repository] != @scope[:repository]

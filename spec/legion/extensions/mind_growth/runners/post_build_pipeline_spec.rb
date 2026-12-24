@@ -28,6 +28,22 @@ RSpec.describe 'Orchestrator full cycle with wire + test + activate' do
       expect(executions).to be_empty
     end
 
+    it 'treats the expected phase as a constraint before wiring or measurement' do
+      expect(Legion::Extensions::MindGrowth::Runners::Wirer).not_to receive(:wire_extension)
+      %i[working_memory_integration unknown].each do |phase|
+        result = orchestrator.post_build_pipeline(proposal_id: proposal.id, expected_phase: phase)
+        expect(result).to include(activated: false, scope: :process, reason: :phase_not_registered, integration_test: include(skipped: true))
+        expect(proposal.status).to eq(:passing)
+      end
+      expect(executions).to be_empty
+    end
+
+    it 'accepts the exact phase name without changing the registered target' do
+      result = orchestrator.post_build_pipeline(proposal_id: proposal.id, expected_phase: 'sensory_processing')
+      expect(result).to include(success: true, scope: :process, wire: include(phase: :sensory_processing))
+      expect(executions).to eq([:sensory_processing])
+    end
+
     it 'probes once then records activation in this process without restarting anything' do
       expect(orchestrator.log).to receive(:info).once.with(a_string_including("proposal_id=#{proposal.id}", 'phase=sensory_processing',
                                                                               'status=activated scope=process', 'duration_ms='))

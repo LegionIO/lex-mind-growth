@@ -75,6 +75,77 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
     expect(Dir.children(project)).to be_empty
   end
 
+  it 'requires explicit owner approval or a passing evaluation before a verified local build' do
+    expect(Legion::Extensions::MindGrowth::Runners::Builder).not_to receive(:scaffold_stage)
+    expect(client.build_approved_extension(proposal_id: 'missing')).to eq(success: false, error: :not_found)
+    expect(client.build_approved_extension(proposal_id: proposal_id, approved: true, force: true)).to include(error: :not_approved)
+    allow(proposer).to receive(:llm_connected?).and_return(false)
+    expect(client.evaluate_proposal(proposal_id: proposal_id)[:approved]).to be(true)
+    held = client.build_approved_extension(proposal_id: proposal_id, manual_decision: :approved, require_verifier: false)
+    expect(held).to include(success: false, error: :owner_approval_required, proposal: include(status: :approved))
+    expect(held[:pipeline][:errors]).to contain_exactly(include(step: :preflight))
+    client.approve_proposal(proposal_id: proposal_id)
+    hide_const('Legion::Extensions::Exec')
+    expect(client.build_approved_extension(proposal_id: proposal_id, require_verifier: false)).to include(error: :exec_unavailable)
+    expect(client.build_status(proposal_id: proposal_id)).to include(status: :approved)
+  end
+
+  it 'rejects a write targeting the current checkout but preserves validation-only review' do
+    approve
+    Dir.mkdir(File.join(project, '.git'))
+    nested = File.join(project, 'lib')
+    Dir.mkdir(nested)
+    expect(Legion::Extensions::MindGrowth::Runners::Builder).not_to receive(:scaffold_stage)
+    Dir.chdir(nested) do
+      expect(client.build_extension(proposal_id: proposal_id)).to include(error: :base_path_in_working_tree)
+      expect(client.build_approved_extension(proposal_id: proposal_id)).to include(error: :base_path_in_working_tree)
+      expect(inspect_project).to include(valid: true)
+    end
+    expect(client.build_status(proposal_id: proposal_id)).to include(status: :approved)
+    expect(Dir.children(nested)).to be_empty
+  end
+
+  it 'detects a changed working directory after approval and before writing' do
+    approve
+    plan = described_class.new
+    proposal = proposer.get_proposal_object(proposal_id)
+    expect(plan.prepare(proposal: proposal, writing: true, require_review: true)).to include(success: true)
+    proposal.transition!(:building)
+    expect(plan).to be_writable
+    Dir.chdir(project) { expect(plan).not_to be_writable }
+    expect(Dir.children(project)).to be_empty
+  end
+
+  it 'protects the actual checkout on the older direct build path without Exec' do
+    approve
+    hide_const('Legion::Extensions::Exec')
+    expect(Legion::Extensions::MindGrowth::Runners::Builder).not_to receive(:scaffold_stage)
+    Dir.chdir(project) do
+      expect(client.build_extension(proposal_id: proposal_id, base_path: @root)).to include(error: :base_path_in_working_tree)
+    end
+    expect(client.build_status(proposal_id: proposal_id)).to include(status: :approved)
+  end
+
+  it 'uses the configured destination for the local build and rejects stale permission before writing a model response' do
+    client.approve_proposal(proposal_id: proposal_id)
+    Dir.mkdir(File.join(project, 'lib'))
+    Dir.mkdir(File.join(project, 'lib', 'runners'))
+    target = File.join(project, 'lib', 'runners', 'test.rb')
+    previous = "def review = :waiting\n"
+    File.write(target, previous)
+    builder = Legion::Extensions::MindGrowth::Runners::Builder
+    allow(builder).to receive(:llm_connected?).and_return(true)
+    allow(builder).to receive(:model_text) do
+      allow(Legion::Extensions::Exec).to receive(:mcp_tools?).and_return(true)
+      'def review = :changed'
+    end
+    expect(verifier).not_to receive(:verify_project)
+    result = client.build_approved_extension(proposal_id: proposal_id, base_path: Dir.pwd)
+    expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :stale_workspace))
+    expect(result[:proposal]).to include(status: :build_failed, unavailable_stage: { stage: :implement, reason: :stale_workspace })
+    expect(File.read(target)).to eq(previous)
+  end
+
   it 'selects the approved project by name and never consumes a supplied path or test result' do
     approve
     result = inspect_project(path: @root, base_path: @root, rspec: { success: false }, rubocop: { clean: false })

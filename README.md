@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.14
+**Version** 0.3.15
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -144,7 +144,7 @@ cannot close it. A later passing change in the same one describes route health,
 without establishing that a previous defect was corrected.
 
 For a reference decision, use Eval 0.3.18's source-ordered history with
-Synapse 0.4.45 or later. `client.review_changes` exposes three views.
+Synapse 0.4.45 or later. `client.review_changes` exposes the following views.
 
 * `eligibility` lists independent challenges, including pending or
   unconfirmed results. `backfill: true` marks historical intake. It provides
@@ -158,6 +158,20 @@ Synapse 0.4.45 or later. `client.review_changes` exposes three views.
   across distinct commits followed by a successful run of the same required
   check. Each change contributes one historical question even when several
   checks failed. It never becomes a current failure or a partner grade.
+* `research` appears when the newest independently confirmed history has a
+  recurring check that also failed repeatedly and later passed on an earlier
+  independent change. The reader chooses the most frequently failing check
+  among the cited episodes before looking for a match. The repository,
+  relationship, workflow and check must match. The source tasks, review tasks
+  and commits must be distinct. This comparison requires at least two
+  citations. It enriches one existing question in the full dream and adds
+  no job or approval.
+
+Inspect `research[:sample]` and `research[:comparison]` to compare the last
+failed and first passing revisions. A change to the checking policy can make
+the same code pass. `research[:repair]` stays `:unassessed`. A separate
+evaluation must establish what changed. A withdrawn reference removes the
+comparison from the next review.
 
 The local summary defaults to `technical_review.max_checks` per view.
 `client.review_changes(limit: 20)` requests more records within
@@ -165,6 +179,29 @@ The local summary defaults to `technical_review.max_checks` per view.
 before removing questions with signatures already present in the journal.
 Imagination still limits how many items enter a single dream.
 The separate source limits in Eval and Synapse also apply.
+
+For screened independent work, pair GitHub 0.3.12, Eval 0.3.20 and Synapse
+0.4.48 or later. These companions remain optional for standalone analysis.
+The default report preserves technical observations and the original challenge
+outcomes. Use `client.review_changes(independent_only: true)` to inspect the
+findings available to a full dream or a scoped GitHub proposal. This read
+requires the exact `origin_status` value `screened` from Eval. A missing,
+unverified or superseded origin cannot supply a new independent task.
+One bounded read retains closed-issue facts even when the merge is no longer
+eligible. The original question stays closed unless a new observation shows
+that the issue reopened. The source reader can confirm an earlier receipt under the current policy
+without modifying the historical observation. Mind Growth performs no
+network request to do this.
+
+Eligible references require Synapse to confirm the origin of the challenge
+source, the observed answer and the pair. Both Eval rows must still match
+their parent and child task IDs, repository and relationship within the
+bounded history. This check runs before the report's display limit.
+The earlier change supporting a research question must also be screened.
+For `client.review_workflow(independent_only: true)`, the Synapse report
+must confirm the entire GitHub episode. Other workflows keep their existing
+review rules. A screening result establishes eligibility under policy and
+does not establish who authored the change.
 
 ## Personal practice goals
 
@@ -628,6 +665,11 @@ registered phase, run the explicit verification step.
 Legion::Extensions::MindGrowth::Runners::Orchestrator.post_build_pipeline(proposal_id: proposal_id)
 ```
 
+Pass `expected_phase: 'sensory_processing'` to require that exact registered
+phase. A different phase returns `:phase_not_registered` before wiring.
+This check runs in the calling process. A separate CLI process cannot
+change the active host's phase mappings or schedule.
+
 The proposal must name the registered package and module and declare just the
 verified function. An unsupported or unavailable target stays at `:passing`.
 A failed or malformed runner reply moves the proposal to `:degraded`. A successful
@@ -641,6 +683,22 @@ Each host still has to demonstrate the phase again after restart.
 
 Explicit `client.build_extension` calls remain manual operations. The autonomous
 opt-in is not required for those calls.
+
+For an owner-initiated build that requires local verification, use
+`client.build_approved_extension(proposal_id: proposal_id)`. It requires
+`:approved` status and either an explicit manual approval or a passing
+supplied or model evaluation. A fallback score alone returns
+`:owner_approval_required`. This operation uses only the configured workspace
+and a loaded local-only Exec verifier. It never falls back to the current
+directory, the legacy installation path or a caller-supplied base path.
+Codegen supplies scaffolding and structural validation.
+
+An approved build cannot target the running checkout, even when its parent
+is the configured root. The builder rechecks the workspace between stages
+and before writing an implementation. A preflight refusal leaves the proposal
+unchanged. A later change to permission or location can stop a stage with
+`:stale_workspace`. Validation-only checks of a separately approved existing
+project continue to use `validate_proposal`.
 
 An existing scaffold with eligible runner or helper files can supply the
 implementation targets. A fresh build needs Codegen to create them.
@@ -793,14 +851,26 @@ that line in the original block. The prompt contains the current statement,
 location, public criteria and objective. The reviewed solution, trusted
 method and previous source text are excluded.
 
-For local operator work in the same repository and workspace, Mind Growth
-uses the existing `practice` policy. It verifies the earlier admissions,
-source bytes, candidate digests and independently failed assessments.
-Repeated failures of the same check on literal edits cause the next eligible
-problem to request one replacement by statement ID. Separate attempts on
-one case still count as one case. A later held edit supplies context only.
-A passing or unsupported case supplies no failure count. Generation and
-restart keep the prior candidate IDs and evidence under `decision[:practice]`.
+Each new problem starts with a literal edit. An operator can allow one
+revision by setting `canary_limits.max_revisions` to `1`. With an explicit
+comparison, the revision can try one complete statement replacement if
+the original source and direct edit both failed the same single criterion.
+For example, correcting an API call but changing its arguments cannot
+justify the experiment. Scope and syntax errors also stay ineligible.
+
+The experiment needs at least two independently assessed prior cases from
+the same repository and workspace. Increasing `practice.min_failures` raises
+that minimum. Mind Growth checks the comparison method, original failing
+criterion, admissions, source bytes and candidate digests. Repeated edits on
+one case, identical source files and repeated revisions add no support.
+A recovery, changed failure or earlier experiment ends that episode.
+Held replies can provide context but never count as grades.
+
+`decision[:practice][:experimental]` identifies a trial. Only a subsequent
+independent comparison can establish its static result. The trial grants no
+additional calls or authority. Earlier admissions and their original grades
+remain readable. Receipts without the original failing criteria are
+insufficient to start a new experiment.
 
 ```ruby
 review = client.growth_status[:canary]

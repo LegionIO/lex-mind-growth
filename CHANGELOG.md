@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.15] - 2026-12-24
+### Added
+- Add a local client operation for an approved build. Require explicit owner approval or a passing supplied or model evaluation, the configured workspace and a local-only verifier. Keep the original direct builder available to existing callers.
+- On a confirmed closure, check one recurring failure against an earlier independent change in the same repository, relationship and workflow. Give the full dream one question about comparing the failed and recovered revisions under fixed tests and policy. Leave the repair unassessed.
+
+### Fixed
+- Reject writes targeting the active project, including when its parent is configured as the build root. Recheck the workspace before each stage and before saving implementation output. Keep explicit validation of trusted projects available.
+- Treat a requested phase as a constraint on the registered target. A mismatch stops before wiring or measurement.
+- Require affirmative origin checks before repository history can inform an independent action. Keep the recorded outcome and challenge attribution visible for review. Require both ends of a challenge and any earlier comparison to be screened before selecting a research question.
+- Start every new scoped edit with a literal replacement. Only an authorized revision can try a whole-statement experiment. Require the same single failure in the original source, its direct edit and independent earlier cases with distinct source fingerprints.
+- Keep unrelated failures, repeated edits on a single case and unavailable controls out of strategy selection. Retain old admissions and grades, and keep recovery or a previous experiment from reusing the same evidence.
+
 ## [0.3.14] - 2026-12-24
 ### Added
 - Let an operator select one Ruby statement and supply public declarations from the approved snapshot as read-only context. Eval can check a public call against an independently supplied method and reference. The proposal stays inert.

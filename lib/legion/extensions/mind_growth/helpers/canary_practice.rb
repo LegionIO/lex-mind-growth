@@ -33,7 +33,24 @@ module Legion
             @target_statement = target.fetch(:statement)
             @decision[:location] = @location
             @decision[:strategy] = 'literal'
-            practice = File.exist?(@marker) ? admitted_practice : select_practice
+            # Older initial proposals can already have a recorded strategy.
+            # A new problem always starts with the direct literal control.
+            apply_practice(practice: admitted_practice) if File.exist?(@marker)
+            nil
+          end
+
+          def revision_practice(generate:)
+            return unless @location && @decision[:strategy] == 'literal' && !@read_only
+
+            practice = if File.exist?(@marker)
+                         admitted_practice
+                       elsif generate && !File.exist?(@artifact)
+                         select_practice
+                       end
+            apply_practice(practice: practice)
+          end
+
+          def apply_practice(practice:)
             return unless practice
 
             @decision[:strategy] = 'statement'

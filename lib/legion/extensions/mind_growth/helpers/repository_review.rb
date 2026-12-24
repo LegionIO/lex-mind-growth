@@ -2,6 +2,7 @@
 
 require 'time'
 require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/repository_research'
 
 module Legion
   module Extensions
@@ -21,11 +22,8 @@ module Legion
             @citation_limit = policy[:citation_limit]
           end
 
-          def summarize(findings:, tenant_id:, since:, **)
-            # Eval supplies newer source revisions first, including backfills.
-            rows = findings.first(@history_limit).uniq { |row| row.fetch(:source_id) }
-            @issues = rows.select { |row| row[:kind] == 'open_issue' }.to_h { |row| [row.values_at(:repository, :number), row] }
-            @changes = rows.select { |row| row[:kind] == 'merged_pull_request' }.to_h { |row| [row[:evidence_id], row] }
+          def summarize(findings:, tenant_id:, since:, independent_only: false, **)
+            rows = index_findings(findings: findings, independent_only: independent_only)
             source = challenges(tenant_id: tenant_id, since: since)
             # A newer decision can withdraw a reference to a particular issue.
             # Unlinked forecasts have distinct challenge IDs.
@@ -35,25 +33,46 @@ module Legion
             end
             eligibility = decisions.map { |row| assess(review: row) }
             references = eligibility.select { |row| row[:eligible_reference] }
-            closed = references.map { |row| row.values_at(:repository, :issue_number) }
+            closed = eligibility.filter_map { |row| row.values_at(:repository, :issue_number) if row[:revision] }
             candidates = rows.select { |row| actionable?(row: row, closed: closed) }
             failures, questions = candidates.partition { |row| row[:verified] }
             checks = annotate_failures(rows: (failures + questions).first(@limit))
             measured = rows.any? { |row| row[:verified] == true }
+            history = histories(independent_only: independent_only)
+            research = compare_histories(histories: history, references: references)
 
             log.debug do
-              "operation=review_changes received=#{rows.size} actionable=#{checks.size} measured=#{measured} references=#{references.size}"
+              "operation=review_changes received=#{rows.size} actionable=#{checks.size} measured=#{measured} " \
+                "references=#{references.size} research=#{!research.nil?}"
             end
             {
               success: true, measured: measured, checks: checks, recoveries: [],
               reason: rows.empty? ? :insufficient_evidence : :observed,
               reference_status: reference_status(source: source, eligibility: eligibility),
               eligibility: eligibility.first(@limit), references: references.first(@limit),
-              historical_checks: histories
-            }
+              historical_checks: history.first(@limit), research: research
+            }.compact
           end
 
           private
+
+          def index_findings(findings:, independent_only:)
+            # Eval supplies the newest revisions first, including backfills.
+            # Keep all factual rows for closure checks. Only screened rows can
+            # supply independent candidates, reference pairs and comparisons.
+            rows = findings.first(@history_limit).uniq { |row| row.fetch(:source_id) }
+            @sources = rows.group_by { |row| row[:task_id] }
+            @issues = rows.select { |row| row[:kind] == 'open_issue' }.to_h { |row| [row.values_at(:repository, :number), row] }
+            @changes = rows.select { |row| row[:kind] == 'merged_pull_request' }.to_h { |row| [row[:evidence_id], row] }
+            independent_only ? rows.select { |row| row[:origin_status] == 'screened' } : rows
+          end
+
+          def compare_histories(histories:, references:)
+            return if @citation_limit < 2 || references.empty?
+
+            eligible = histories.select { |row| row[:origin_status] == 'screened' }
+            Legion::Extensions::MindGrowth::Helpers::RepositoryResearch.new.compare(histories: eligible, references: references, changes: @changes)
+          end
 
           def reference_status(source:, eligibility:)
             return source[:reason] unless source[:success]
@@ -88,14 +107,50 @@ module Legion
           def assess(review:)
             summary = review.slice(:repository, :issue_number, :change_number, :basis, :status, :issue_evidence_id, :change_evidence_id,
                                    :relationship_id, :synapse_id, :source_parent_id, :source_task_id, :source_signal_id, :parent_id, :task_id,
-                                   :signal_id, :proposal_id, :challenge_id, :prediction, :challenge_outcome, :backfill, :issued_at, :merged_at)
+                                   :signal_id, :proposal_id, :challenge_id, :prediction, :challenge_outcome, :backfill, :issued_at, :merged_at,
+                                   :origin_status, :source_origin_status, :target_origin_status)
                             .merge(eligible_reference: false)
-            return summary unless review[:status] == 'verified_closure' && review[:eligible_reference] == true
+            return summary unless confirmed_closure?(review: review)
 
             change = @changes[review[:change_evidence_id]]
             return summary.merge(status: 'unconfirmed') unless verified_change?(change: change, review: review) && closed?(change: change, review: review)
 
-            summary.merge(eligible_reference: true, revision: change[:revision], head_sha: change[:head_sha])
+            summary.merge(eligible_reference: review[:eligible_reference] == true && independent_reference?(review: review, change: change),
+                          revision: change[:revision], head_sha: change[:head_sha])
+          end
+
+          def confirmed_closure?(review:)
+            return false unless review[:status] == 'verified_closure'
+            return true if review[:eligible_reference] == true
+
+            review[:origin_status] == 'unverified' && %w[correct incorrect].include?(review[:challenge_outcome])
+          end
+
+          # A confirmed closure stays factual when its source has since left
+          # the current consent window. Only a complete pair permits new use.
+          def independent_reference?(review:, change:)
+            return false unless review in { origin_status: 'screened', source_origin_status: 'screened', target_origin_status: 'screened' }
+            return false unless change[:origin_status] == 'screened'
+            return false unless @sources[review[:task_id]]&.one?
+
+            ids = review.values_at(:source_task_id, :source_parent_id, :task_id, :parent_id)
+            return false unless ids.uniq == ids && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+
+            sources = @sources[review[:source_task_id]]
+            return false unless sources&.one?
+
+            source_matches?(source: sources.first, review: review)
+          end
+
+          def source_matches?(source:, review:)
+            return false unless source[:origin_status] == 'screened' && source[:parent_id] == review[:source_parent_id]
+            return false unless source.values_at(:repository, :relationship_id) == review.values_at(:repository, :relationship_id)
+
+            if review[:basis] == 'observed_issue'
+              source[:kind] == 'open_issue' && source[:evidence_id] == review[:issue_evidence_id] && source[:number] == review[:issue_number]
+            else
+              review[:basis] == 'next_measurement' && source[:kind] == 'merged_pull_request' && source[:verified] == true
+            end
           end
 
           def verified_change?(change:, review:)
@@ -131,6 +186,7 @@ module Legion
           end
 
           def recurring_checks(changes:)
+            return unless changes.all? { |row| row[:origin_status] == 'screened' }
             return unless %i[number case_id evidence_id head_sha parent_id task_id].all? { |key| changes.uniq { |row| row[key] }.size == changes.size }
 
             shared = changes.map { |change| failed_head_checks(change: change) }.reduce(:&)
@@ -164,8 +220,9 @@ module Legion
 
           # One change is a single comparison even when several jobs failed
           # across many commits. Eval has checked workflow, order and commit IDs.
-          def histories
+          def histories(independent_only:)
             @changes.each_value.filter_map do |change|
+              next if independent_only && change[:origin_status] != 'screened'
               next unless passed?(change: change)
               next unless change[:check_history] in { truncated: false, incomplete: false, examined: Integer => count, episodes: Array => episodes }
               next unless count.positive?
@@ -173,8 +230,8 @@ module Legion
               samples = episodes.filter_map { |episode| history_sample(episode: episode) }.first(@citation_limit)
               next if samples.empty?
 
-              change.slice(:repository, :number, :evidence_id, :head_sha).merge(episodes: samples, examined: count)
-            end.first(@limit)
+              change.slice(:repository, :number, :evidence_id, :head_sha, :origin_status).merge(episodes: samples, examined: count)
+            end
           end
 
           def history_sample(episode:)

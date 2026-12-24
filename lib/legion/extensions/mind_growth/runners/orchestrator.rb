@@ -124,7 +124,7 @@ module Legion
             { success: true, builds: builds, held: held, base_path: configuration[:path] }
           end
 
-          def post_build_pipeline(proposal_id:, **)
+          def post_build_pipeline(proposal_id:, expected_phase: nil, **)
             claimed = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.claim!(proposal_id: proposal_id)
             unless claimed
               log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=activation_in_progress" }
@@ -138,7 +138,7 @@ module Legion
               return { success: false, skipped: true, reason: reason }
             end
 
-            target = activation_target(proposal: proposal)
+            target = activation_target(proposal: proposal, expected_phase: expected_phase)
             wire = if target[:success]
                      Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(
                        extension_name: proposal.name, phase: target[:phase], ext_module: target[:ext],
@@ -228,12 +228,13 @@ module Legion
             result.merge(activated: true, success: true)
           end
 
-          def activation_target(proposal:, **)
+          def activation_target(proposal:, expected_phase: nil, **)
             phase = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_phase(
               category: proposal.category, runner_methods: proposal.runner_methods
             )
             target = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.registration(phase: phase[:phase])
             return target unless target[:success]
+            return { success: false, reason: :phase_not_registered } unless expected_phase.nil? || expected_phase.to_s == target[:phase].to_s
 
             declared = target[:extension_name].delete_prefix('lex-').split('-').map(&:capitalize).join
             methods = proposal.runner_methods

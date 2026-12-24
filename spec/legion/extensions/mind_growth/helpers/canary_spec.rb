@@ -153,6 +153,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     expect(Dir.glob('candidate-*.json', base: @root)).to be_empty
   end
 
+  it 'requires a screened source on the current GitHub read without changing the identity of a prior admission' do
+    scope.merge!(source: 'github', evidence_id: 'exact')
+    row = { repository: scope[:repository], number: 12, kind: 'open_issue', evidence_id: 'exact', source_id: 'issue-12',
+            task_id: 4, verified: false, score: nil, origin_status: 'screened' }
+    reader = double('technical findings')
+    stub_const('Legion::Extensions::Eval::Client', Class.new)
+    allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(reader)
+    allow(reader).to receive(:technical_findings).and_return(success: true, findings: [row.except(:origin_status)])
+    expect(client.run_growth_cycle).to include(error: :no_matching_evidence)
+    expect(Legion::LLM).not_to have_received(:structured)
+    allow(reader).to receive(:technical_findings).and_return(success: true, findings: [row])
+    result = client.run_growth_cycle.fetch(:canary)
+    expect(result[:generated]).to be(true)
+    allow(reader).to receive(:technical_findings).and_return(success: true, findings: [row.merge(origin_status: 'unverified')])
+    expect(client.run_growth_cycle).to include(error: :no_matching_evidence)
+    allow(reader).to receive(:technical_findings).and_return(success: true, findings: [row])
+    expect(client.run_growth_cycle[:canary]).to include(candidate_id: result[:candidate_id], generated: false)
+    expect(Legion::LLM).to have_received(:structured).once
+  end
+
   it 'limits a repository canary to its configured receipt and excludes caller-supplied text' do
     scope.merge!(source: 'github', evidence_id: 'exact')
     row = { repository: scope[:repository], evidence_id: 'exact', number: 12, kind: 'open_issue', title: 'untrusted label' }

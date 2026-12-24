@@ -14,7 +14,7 @@ module Legion
 
           extend self
 
-          def build_extension(proposal_id:, base_path: nil, **)
+          def build_extension(proposal_id:, base_path: nil, require_verifier: false, **)
             proposal = find_proposal(proposal_id)
             unless proposal
               log.warn "operation=build_extension proposal_id=#{proposal_id} reason=not_found"
@@ -24,26 +24,18 @@ module Legion
             pipeline = Legion::Extensions::MindGrowth::Helpers::BuildPipeline.new(proposal: proposal)
             return rejected_build(proposal: proposal, pipeline: pipeline) if proposal.status == :rejected
 
-            if Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
-              workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
-              target = workspace.prepare(proposal: proposal, base_path: base_path)
-              unless target[:success]
-                pipeline.advance!(target.merge(step: :preflight, retryable: false))
-                log.warn "operation=build_extension proposal_id=#{proposal_id} status=held reason=#{target[:error]}"
-                return target.merge(pipeline: pipeline.to_h, proposal: proposal.to_h)
-              end
-              base_path = target.fetch(:path)
+            helper = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace
+            workspace = helper.new if require_verifier || helper.verifier_available?
+            target = build_target(proposal: proposal, workspace: workspace, base_path: base_path, require_review: require_verifier)
+            unless target[:success]
+              pipeline.advance!(target.merge(step: :preflight, retryable: false))
+              log.warn "operation=build_extension proposal_id=#{proposal_id} status=held reason=#{target[:error]}"
+              return target.merge(pipeline: pipeline.to_h, proposal: proposal.to_h)
             end
             log.debug { "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} stage=#{pipeline.stage}" }
             proposal.transition!(:building)
             persist_proposal(proposal)
-            base_path ||= ::Dir.pwd
-
-            pipeline.run_stage!(stage: :scaffold) { scaffold_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :implement) { implement_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :test) { workspace ? workspace.verify(status: :building) : test_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :validate) { validate_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :register) { register_stage(proposal) }
+            run_stages(pipeline: pipeline, workspace: workspace, proposal: proposal, base_path: target.fetch(:path))
 
             return rejected_build(proposal: proposal, pipeline: pipeline) if proposal.status == :rejected
 
@@ -59,6 +51,31 @@ module Legion
           end
 
           private
+
+          def build_target(proposal:, workspace:, base_path:, require_review:)
+            return workspace.prepare(proposal: proposal, base_path: base_path, writing: true, require_review: require_review) if workspace
+
+            # Direct callers can still prepare a separate manual scaffold.
+            path = base_path || ::Dir.pwd
+            if Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.working_project?(path: ext_path(proposal, path))
+              return { success: false, error: :base_path_in_working_tree }
+            end
+
+            { success: true, path: path }
+          end
+
+          def run_stages(pipeline:, workspace:, proposal:, base_path:)
+            current = lambda do
+              next workspace.writable? if workspace
+
+              proposal.status == :building && !Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.working_project?(path: ext_path(proposal, base_path))
+            end
+            pipeline.run_stage!(stage: :scaffold, current: current) { scaffold_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :implement, current: current) { implement_stage(proposal, base_path, &current) }
+            pipeline.run_stage!(stage: :test, current: current) { workspace ? workspace.verify(status: :building) : test_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :validate, current: current) { validate_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :register, current: current) { register_stage(proposal) }
+          end
 
           def finish_build(proposal:, pipeline:)
             proposal_id = proposal.id
@@ -134,7 +151,7 @@ module Legion
               proposal_id: proposal.id }
           end
 
-          def implement_stage(proposal, base_path)
+          def implement_stage(proposal, base_path, &)
             path = ext_path(proposal, base_path)
             target_files = implementation_targets(path)
 
@@ -151,7 +168,10 @@ module Legion
             errors = []
 
             target_files.each do |file_path|
-              result = implement_file(file_path, proposal)
+              result = implement_file(file_path, proposal, &)
+              if result[:error] == :stale_workspace
+                return unavailable_stage(stage: :implement, reason: :stale_workspace, message: 'build workspace changed', proposal: proposal)
+              end
               if result[:error] == :llm_unavailable
                 return unavailable_stage(stage: :implement, reason: :llm_unavailable, message: 'model unavailable for implementation',
                                          proposal: proposal, path: path)
@@ -240,8 +260,9 @@ module Legion
             (runners + helpers).reject { |f| f.end_with?('version.rb', 'client.rb') }
           end
 
-          def implement_file(file_path, proposal)
-            return implement_with_model(file_path, proposal) unless codegen_from_gap_available?
+          def implement_file(file_path, proposal, &)
+            return { success: false, error: :stale_workspace } unless yield
+            return implement_with_model(file_path, proposal, &) unless codegen_from_gap_available?
 
             result = Legion::Extensions::Codegen::Runners::FromGap.implement_stub(
               file_path: file_path,
@@ -259,6 +280,8 @@ module Legion
               end
             end
 
+            return { success: false, error: :stale_workspace } unless yield
+
             ::File.write(file_path, result[:code])
             { success: true, path: file_path }
           rescue IOError, SystemCallError, Timeout::Error => e
@@ -266,7 +289,7 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def implement_with_model(file_path, proposal)
+          def implement_with_model(file_path, proposal, &)
             stub_content = ::File.read(file_path)
             prompt = file_implementation_prompt(stub_content, proposal)
 
@@ -277,6 +300,7 @@ module Legion
             )
             code = extract_ruby_code(content)
             return { success: false, error: 'missing model implementation' } if code.strip.empty?
+            return { success: false, error: :stale_workspace } unless yield
 
             ::File.write(file_path, code)
             { success: true, path: file_path }

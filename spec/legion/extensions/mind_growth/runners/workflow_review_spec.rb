@@ -175,6 +175,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_workfl
     expect(dream.dream_agenda_items(technical_only: true)[:recoveries]).to eq([local, other])
   end
 
+  it 'keeps a GitHub workflow factual until every contributing delivery was screened' do
+    repository = route.merge(repository: 'example/project', runner_class: 'Legion::Extensions::Eval::Canary::Runners::Technical',
+                             function: 'evaluate_change')
+    [repository, repository.merge(origin_status: 'unverified'), repository.merge(origin_status: true)].each do |row|
+      supply(checks: [row])
+      expect(monitor.review_workflow[:checks]).to eq([row])
+      expect(dream.dream_agenda_items[:items]).to be_empty
+      supply(recoveries: [row.merge(recovery_id: 85)])
+      expect(monitor.review_workflow[:recoveries].size).to eq(1)
+      expect(dream.dream_agenda_items[:recoveries]).to be_empty
+    end
+    supply(checks: [repository.merge(origin_status: 'screened'), route.merge(relationship_id: 25)])
+    expect(dream.dream_agenda_items[:items].size).to eq(2)
+  end
+
   it 'distinguishes two relationships to the same destination' do
     closed = route.merge(relationship_id: 55, synapse_id: 66, task_ids: [70, 72], recovery_id: 88)
     supply(checks: [route], recoveries: [closed])

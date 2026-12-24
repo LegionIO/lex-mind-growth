@@ -156,7 +156,9 @@ module Legion
             review = operational_agenda(dream: dream)
             # Imagination removes previously reviewed signatures before it
             # applies its own agenda limit. A display page would starve later checks.
-            changes = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(limit: settings[:technical_review][:history_limit])
+            changes = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(
+              limit: settings[:technical_review][:history_limit], independent_only: true
+            )
             items = review.fetch(:items)
             changes.fetch(:checks).each do |row|
               # One failed check may also be cited in a Synapse prediction.
@@ -172,7 +174,7 @@ module Legion
                 items << change_item(row: row, dream: dream)
               end
             end
-            changes.fetch(:historical_checks).each { |row| items << history_item(row: row, dream: dream) }
+            changes.fetch(:historical_checks).each { |row| items << history_item(row: row, dream: dream, research: changes[:research]) }
             review
           end
 
@@ -198,7 +200,7 @@ module Legion
 
           def operational_agenda(dream:)
             local = technical_agenda(dream: dream)
-            workflow = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow
+            workflow = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(independent_only: true)
             return local unless workflow[:measured]
 
             # Prefer the confirmed route over a duplicate generic observation.
@@ -235,17 +237,30 @@ module Legion
             { type: :architectural_gap, content: content, weight: row[:verified] ? dream[:max_agenda_weight] : dream[:min_agenda_weight] }
           end
 
-          def history_item(row:, dream:)
+          def history_item(row:, dream:, research:)
             label = "#{row[:repository]}##{row[:number]}"
             count = row[:episodes].size
             checks = count == 1 ? 'one required check' : "#{count} required checks"
             content = {
-              model: :repository_history, gap_name: label, evidence: row,
+              model: :repository_history, gap_name: label, evidence: row.except(:origin_status),
               description: "Earlier in #{label}, #{checks} failed. Each passed on a later commit.",
               question: "Which regression test would catch the earlier failure in #{label} and pass on the first recovery?"
             }
+            attach_research(content: content, research: research) if research && research.dig(:sample, :evidence_id) == row[:evidence_id]
             frequency = row[:episodes].map { |record| record[:failures] }.max.fdiv(row[:examined])
             { type: :architectural_gap, content: content, weight: agenda_weight(deficit: frequency, dream: dream) }
+          end
+
+          # A new comparison can inform the existing question once. Replayed
+          # task and signal IDs must not manufacture new journal signatures.
+          def attach_research(content:, research:)
+            sample = research.fetch(:sample)
+            other = research.fetch(:comparison)
+            content[:evidence] = content[:evidence].merge(comparison: other.except(:parent_id, :task_id))
+            content[:description] = "One required check failed on #{sample[:failures]} commits in #{content[:gap_name]} and " \
+                                    "#{other[:failures]} commits in ##{other[:number]} in the same workflow. Both later passed."
+            content[:question] = "For #{content[:gap_name]}, compare #{sample[:failed_revision][0, 8]} with #{sample[:recovered_revision][0, 8]}. " \
+                                 'Would the failure recur under fixed tests and policy, or did the checks change?'
           end
 
           def workflow_item(row:, dream:)
@@ -281,7 +296,7 @@ module Legion
             description << ' The next change also failed as predicted.' if row[:challenge_outcome] == 'correct'
             content = {
               gap_name: repository, model: :workflow_execution, coverage: 0.0,
-              description: description, evidence: row.except(:review_task_id, :latest_at),
+              description: description, evidence: row.except(:review_task_id, :latest_at, :origin_status),
               question: "Which checks failed in common, and will the next independent change in #{repository} pass them?"
             }
             { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0, dream: dream) }

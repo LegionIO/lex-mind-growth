@@ -21,6 +21,12 @@ module Legion
               Legion::Extensions::Exec::Runners::Bundler.respond_to?(:verify_project)
           end
 
+          # A configured parent can be outside the checkout even when its
+          # named project is the checkout itself. Compare the actual directories.
+          def self.working_project?(path:, **)
+            File.exist?(path) && Pathname.pwd.realpath.ascend.any? { |parent| File.identical?(parent, path) }
+          end
+
           def resolve(base_path: nil, **)
             configured = settings[:base_path]
             return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
@@ -40,10 +46,13 @@ module Legion
             { success: false, error: :invalid_base_path }
           end
 
-          def prepare(proposal:, base_path: nil, **)
+          def prepare(proposal:, base_path: nil, writing: false, require_review: false, **)
             @proposal = nil
+            @writing = writing
+            @require_review = require_review
             return { success: false, error: :disabled } unless settings[:enabled] == true
             return { success: false, error: :not_approved } unless proposal&.status == :approved
+            return { success: false, error: :owner_approval_required } unless reviewed?(proposal: proposal)
             return { success: false, error: :exec_unavailable } unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
             return { success: false, error: :disabled } if Legion::Extensions::Exec.settings[:enabled] == false
             return { success: false, error: :local_only } if Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
@@ -56,10 +65,15 @@ module Legion
 
             @path = File.join(root[:path], "lex-#{name}")
             return { success: false, error: :invalid_project } if File.symlink?(@path)
+            return { success: false, error: :base_path_in_working_tree } if @writing && self.class.working_project?(path: @path)
 
             @name = proposal.name.dup
             @proposal = proposal
             root
+          end
+
+          def writable?(**)
+            @writing && current?(status: :building)
           end
 
           def verify(status: :approved, **)
@@ -98,6 +112,10 @@ module Legion
 
           private
 
+          def reviewed?(proposal:)
+            !@require_review || proposal.manual_decision == :approved || proposal.passing_evaluation?
+          end
+
           def refused(reason:)
             { success: false, error: reason, reason: reason, retryable: false }
           end
@@ -111,6 +129,9 @@ module Legion
           def current?(status:)
             return false unless %i[approved building].include?(status)
             return false unless @proposal && @proposal.status == status && @proposal.name == @name && settings[:enabled] == true
+            return false unless reviewed?(proposal: @proposal)
+            return false unless self.class.verifier_available?
+            return false if @writing && self.class.working_project?(path: @path)
             if Legion::Extensions::Exec.settings[:enabled] == false || Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
               return false
             end
