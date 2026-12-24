@@ -9,7 +9,7 @@ RSpec.describe 'Governance callback triggers build' do
   let(:growth) { { autonomous_build: true, base_path: @build_root } }
 
   around do |example|
-    Dir.mktmpdir('mind-growth-governance') do |directory|
+    Dir.mktmpdir('mind-growth-governance', Etc.systmpdir) do |directory|
       @build_root = File.realpath(directory)
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end

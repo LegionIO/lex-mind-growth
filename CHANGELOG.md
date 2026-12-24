@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.9] - 2026-12-24
+### Added
+- Read confirmed repository findings from optional Eval 0.3.16. Open issues prompt investigation without becoming observed failures. Keep those checks separate from partner evidence and the local conversation path.
+- Let an operator restrict autonomous growth to one approved source snapshot. Ask the normal model for bounded, literal edits, check them with Codegen 0.2.15 and save an inert JSON proposal. A separate local Eval comparison can inspect a withheld reference after generation. Neither operation executes the candidate or activates it.
+
+### Fixed
+- Dispatch the growth timer through the normal runner without starting a subtask chain. A scoped canary blocks unrelated unattended builds and cannot grade its own work.
+- Separate Synapse 0.4.44 review histories by repository, and cite a tracked failure once when both Eval and Synapse observed it.
+- Keep test workspaces outside the daemon tree even when an isolated verifier places its temporary reports inside the project. The production workspace restriction is unchanged.
+
 ## [0.3.8] - 2026-12-23
 ### Added
 - Review completed Tasker deliveries through the optional Synapse 0.4.43 client. Include bounded, tenant-specific workflow failures, challenges, grades and recoveries in the full dream agenda.

@@ -12,7 +12,7 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   let(:growth) { { autonomous_build: true, base_path: @build_root } }
 
   around do |example|
-    Dir.mktmpdir('mind-growth-integration') do |directory|
+    Dir.mktmpdir('mind-growth-integration', Etc.systmpdir) do |directory|
       @build_root = File.realpath(directory)
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end

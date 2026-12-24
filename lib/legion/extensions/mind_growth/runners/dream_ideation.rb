@@ -153,6 +153,28 @@ module Legion
           # Only the full dream reads workflow reports. A synchronous GAIA
           # decision keeps using the local technical receipts above.
           def observed_agenda(dream:)
+            review = operational_agenda(dream: dream)
+            changes = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes
+            items = review.fetch(:items)
+            changes.fetch(:checks).each do |row|
+              # One failed check may also be cited in a Synapse prediction.
+              # Attach it to that question instead of counting the job twice.
+              route = items.find do |item|
+                source = item.dig(:content, :evidence)
+                item.dig(:content, :model) == :workflow_execution && source[:repository] == row[:repository] &&
+                  source[:task_ids].include?(row[:task_id])
+              end
+              if route
+                citations = route.dig(:content, :evidence)
+                (citations[:changes] ||= []) << row.slice(:number, :evidence_id, :head_sha)
+              else
+                items << change_item(row: row, dream: dream)
+              end
+            end
+            review
+          end
+
+          def operational_agenda(dream:)
             local = technical_agenda(dream: dream)
             workflow = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow
             return local unless workflow[:measured]
@@ -171,10 +193,26 @@ module Legion
           end
 
           def operation_key(row:)
-            [row[:runner_class].delete_prefix('::'), row[:function]]
+            [row[:runner_class].delete_prefix('::'), row[:function], row[:repository]]
+          end
+
+          def change_item(row:, dream:)
+            label = "#{row[:repository]}##{row[:number]}"
+            if row[:kind] == 'open_issue'
+              description = "Open issue #{label} reports #{row[:title].inspect}. No failing check has been verified."
+              question = "Which smallest reproducible case would confirm or disprove the report in #{label}?"
+            else
+              description = "Required checks for #{label} recorded #{row[:checks][:failed]} failures on pull request head #{row[:head_sha]}."
+              question = "What would reproduce the failed checks for #{label}, and does a later independent run pass them?"
+            end
+            evidence = row.slice(:repository, :number, :kind, :source_id, :evidence_id, :revision, :head_sha, :verified, :checks)
+            content = { gap_name: label, model: :repository_change, description: description, question: question, evidence: evidence }
+            { type: :architectural_gap, content: content, weight: row[:verified] ? dream[:max_agenda_weight] : dream[:min_agenda_weight] }
           end
 
           def workflow_item(row:, dream:)
+            return repository_item(row: row, dream: dream) if row[:repository]
+
             target = "#{row[:runner_class]}##{row[:function]}"
             question = if row[:challenge_outcome] == 'correct'
                          "The next delivery failed as predicted. Which precondition should be checked before retrying #{target}?"
@@ -199,11 +237,28 @@ module Legion
             { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0, dream: dream) }
           end
 
+          def repository_item(row:, dream:)
+            repository = row[:repository]
+            description = "Required checks failed for #{row[:failures]} independently measured changes in #{repository}."
+            description << ' The next change also failed as predicted.' if row[:challenge_outcome] == 'correct'
+            content = {
+              gap_name: repository, model: :workflow_execution, coverage: 0.0,
+              description: description, evidence: row.except(:review_task_id, :latest_at),
+              question: "Which checks failed in common, and will the next independent change in #{repository} pass them?"
+            }
+            { type: :architectural_gap, content: content, weight: agenda_weight(deficit: 1.0, dream: dream) }
+          end
+
           def workflow_recovery(row:, another_open:)
             target = "#{row[:runner_class]}##{row[:function]}"
             receipt = [:workflow_execution, row[:relationship_id], row[:synapse_id], target, row[:recovery_id]]
+            receipt << row[:repository] if row[:repository]
             count = row[:failures]
             description = "A later delivery to #{target} completed on the same route after #{count} failed #{count == 1 ? 'attempt' : 'attempts'}."
+            if row[:repository]
+              description = "A later change in #{row[:repository]} passed its required checks after #{count} failures. " \
+                            'This leaves the causes of the earlier failures unresolved.'
+            end
             case row[:challenge_outcome]
             when 'incorrect' then description << ' The next independent delivery disproved the prediction of another failure.'
             when 'correct' then description << ' The predicted failure occurred before the route recovered.'

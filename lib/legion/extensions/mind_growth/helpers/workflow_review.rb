@@ -39,7 +39,8 @@ module Legion
           def measurements(report:, limit:)
             rows = report[:checks].first(limit).filter_map { |row| observation(row: row, recovered: false) }
             rows.concat(report[:recoveries].first(limit).filter_map { |row| observation(row: row, recovered: true) })
-            episodes = rows.group_by { |row| row[:relationship_id] }.values.filter_map { |events| latest_episode(events: events) }
+            groups = rows.group_by { |row| row.values_at(:relationship_id, :repository) }
+            episodes = groups.values.filter_map { |events| latest_episode(events: events) }
             return empty(reason: :insufficient_evidence) if episodes.empty?
 
             ordered = episodes.sort_by { |row| [-row[:latest_at], -row[:failures], row[:relationship_id]] }
@@ -58,13 +59,13 @@ module Legion
 
           def observation(row:, recovered:)
             return unless row.is_a?(Hash) && row[:latest_at].is_a?(Integer) && @window.cover?(row[:latest_at])
-            return unless reviewable_operation?(runner: row[:runner_class], function: row[:function])
+            return unless reviewable_operation?(runner: row[:runner_class], function: row[:function], repository: row[:repository])
             return unless row.values_at(:review_task_id, :synapse_id, :relationship_id).all? { |id| id.is_a?(Integer) && id.positive? }
             return unless row.values_at(:proposal_id, :challenge_id, :episode_signal_id).compact.all? { |id| id.is_a?(Integer) && id.positive? }
             return unless valid_tasks?(row: row, recovered: recovered)
 
             evidence = row.slice(:review_task_id, :relationship_id, :synapse_id, :episode_signal_id, :proposal_id, :challenge_id, :recovery_id,
-                                 :failures, :latest_at).compact
+                                 :failures, :latest_at, :repository).compact
             if row[:proposal_id] && row[:challenge_id] && %w[correct incorrect].include?(row[:challenge_outcome])
               evidence[:challenge_outcome] = row[:challenge_outcome].dup
             end

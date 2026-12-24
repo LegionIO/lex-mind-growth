@@ -111,6 +111,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
       expect(client).to have_received(:technical_outcomes).with(exclude_operations: contain_exactly(
         [monitor.name, 'review_outcomes'],
         [monitor.name, 'review_workflow'],
+        [monitor.name, 'review_changes'],
+        %w[Legion::Extensions::MindGrowth::Runners::Orchestrator run_growth_cycle],
+        %w[Legion::Extensions::Eval::Canary::Runners::Technical evaluate_change],
         %w[Legion::Extensions::Synapse::Runners::GaiaReport review_workflow]
       ))
     end

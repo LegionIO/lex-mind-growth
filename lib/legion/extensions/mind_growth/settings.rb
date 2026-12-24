@@ -17,6 +17,8 @@ module Legion
           enabled:              true,
           autonomous_build:     false,
           base_path:            nil,
+          canary:               nil,
+          canary_limits:        { max_files: 6, max_edits: 16, input_bytes: 131_072, output_bytes: 65_536, output_tokens: 8192 },
           growth_cycle_seconds: 3600,
           tick_budget_ms:       5000,
           benchmark_iterations: 5,

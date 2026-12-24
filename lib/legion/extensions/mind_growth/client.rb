@@ -48,6 +48,7 @@ module Legion
         # Orchestrator delegation
         def run_growth_cycle(**) = Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle(**)
         def growth_status(**)    = Legion::Extensions::MindGrowth::Runners::Orchestrator.growth_status(**)
+        def compare_candidate(reference:, **) = Legion::Extensions::MindGrowth::Helpers::Canary.new.compare(reference: reference)
 
         # Retrospective delegation
         def session_report(**)      = Legion::Extensions::MindGrowth::Runners::Retrospective.session_report(**)
@@ -69,6 +70,7 @@ module Legion
         # Monitor delegation
         def review_outcomes(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes(**)
         def review_workflow(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(**)
+        def review_changes(**)  = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(**)
         def health_check(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.health_check(**)
         def usage_stats(**)     = Legion::Extensions::MindGrowth::Runners::Monitor.usage_stats(**)
         def impact_score(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.impact_score(**)

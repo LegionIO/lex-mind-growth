@@ -6,6 +6,7 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/canary'
 require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
@@ -19,10 +20,24 @@ module Legion
 
           extend self
 
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :run_growth_cycle,
+                       desc: 'Review growth opportunities or prepare a locally scoped candidate.',
+                       remote_invocable: false, mcp_exposed: false,
+                       inputs: {
+                         existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
+                         max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false }
+                       },
+                       outputs: { success: { type: :boolean }, trace: { type: :object }, canary: { type: :object } }
+          end
+
           def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
             trace = { started_at: Time.now.utc, steps: [] }
             growth = settings
-            return failure(trace, :autonomous_build_disabled) unless growth[:autonomous_build] == true
+            return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
+            return run_canary(trace: trace) unless growth[:canary].nil?
 
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
@@ -47,13 +62,7 @@ module Legion
             result = execute_build_step(trace, base_path, force)
             return result if result
 
-            trace[:completed_at] = Time.now.utc
-            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
-
-            builds = trace[:steps].last
-            log.info "operation=run_growth_cycle status=completed proposed=#{proposals.size} attempted=#{builds[:attempted]} " \
-                     "built=#{builds[:succeeded]} failed=#{builds[:failed]} held=#{builds[:held]} duration_ms=#{trace[:duration_ms]}"
-            { success: true, trace: trace }
+            finish_cycle(trace: trace, proposed: proposals.size)
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :run_growth_cycle)
             { success: false, error: e.message, trace: trace }
@@ -90,10 +99,12 @@ module Legion
             profile = Legion::Extensions::MindGrowth::Runners::Analyzer.cognitive_profile
             log.debug { "operation=growth_status proposals=#{stats.dig(:stats, :total)} coverage=#{profile[:overall_coverage]}" }
 
-            { success:        true,
-              proposals:      stats[:stats],
-              coverage:       profile[:overall_coverage],
-              model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
+            report = { success:        true,
+                       proposals:      stats[:stats],
+                       coverage:       profile[:overall_coverage],
+                       model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
+            report[:canary] = Legion::Extensions::MindGrowth::Helpers::Canary.new.run(generate: false) unless settings[:canary].nil?
+            report
           end
 
           def build_autonomous_proposals(proposal_ids:, base_path: nil, force: false, **)
@@ -166,6 +177,25 @@ module Legion
           end
 
           private
+
+          def finish_cycle(trace:, proposed:)
+            trace[:completed_at] = Time.now.utc
+            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            builds = trace[:steps].last
+            log.info "operation=run_growth_cycle status=completed proposed=#{proposed} attempted=#{builds[:attempted]} " \
+                     "built=#{builds[:succeeded]} failed=#{builds[:failed]} held=#{builds[:held]} duration_ms=#{trace[:duration_ms]}"
+            { success: true, trace: trace }
+          end
+
+          def run_canary(trace:)
+            result = Legion::Extensions::MindGrowth::Helpers::Canary.new.run
+            trace[:steps] << result.merge(step: :canary)
+            trace[:completed_at] = Time.now.utc
+            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            return failure(trace, result[:reason]).merge(canary: result) unless result[:success]
+
+            { success: true, canary: result, trace: trace }
+          end
 
           def record_activation(proposal:, target:, result:, **)
             test = result[:integration_test]
@@ -300,7 +330,9 @@ module Legion
           end
 
           def autonomous_build_path(base_path)
-            return { success: false, error: :autonomous_build_disabled } unless settings[:autonomous_build] == true
+            growth = settings
+            return { success: false, error: :autonomous_build_disabled } unless growth[:enabled] == true && growth[:autonomous_build] == true
+            return { success: false, error: :canary_only } unless growth[:canary].nil?
 
             Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve(base_path: base_path)
           end

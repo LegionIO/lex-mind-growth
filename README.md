@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.8
+**Version**: 0.3.9
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -126,6 +126,22 @@ no shared workflow reads on the synchronous conversation path.
 The report describes delivery behavior. It cannot set a personal preference,
 grant permission for a build, or change the route. When the source is
 unavailable, disabled or empty, the result contains `measured: false`.
+
+### Independent repository findings
+
+On a host with the GitHub-to-Eval relationship configured, `client.review_changes`
+reads confirmed results from the optional Eval 0.3.16 client. A full dream
+can ask what would reproduce an open issue, or which independent test to run
+after a measured failure on a pull request head. A merge alone awards no credit.
+The reader observes the configured tenant, time window and check limit.
+It does no network requests. Supplying an explicit inventory or requesting
+`technical_only: true` keeps this shared read off the conversation path.
+
+With Synapse 0.4.44, a route shared across repositories keeps each repository’s
+measurements separate. A tracked failure already cited by a workflow check is
+attached to that question once. A passing change in a different repository
+cannot close it. A later passing change in the same one describes route health,
+without establishing that a previous defect was corrected.
 
 ## Personal practice goals
 
@@ -613,6 +629,79 @@ or registers it. The public validation runner still checks metadata only.
 On Exec 0.1.11, an approved build uses the same verifier after implementation.
 Older Exec versions retain their original install and test stages. They cannot
 provide the separate local verification operation.
+
+### Scope an unattended correction
+
+The optional `extensions.mind_growth.canary` restricts unattended work to
+one approved case. The default is `nil`, which preserves the ordinary growth
+cycle. A configured but invalid scope holds work. Governance and swarm
+callbacks cannot start unrelated automatic builds while a scope is present.
+
+Use a directory outside the daemon's Git working tree. Place the reviewed
+Ruby files under its `source/` subtree, at their original relative paths.
+Confirm the exact bytes against the approved base revision before authorizing
+their digests. Keep any reference solution entirely outside the snapshot.
+
+The following example prepares a settings object for a reviewed fixture.
+
+```ruby
+require 'digest/sha2'
+
+base = '/srv/legion-review'
+paths = ['spec/report_spec.rb']
+files = paths.map do |path|
+  { path: path, sha256: Digest::SHA256.file(File.join(base, 'source', path)).hexdigest }
+end
+scope = {
+  source: 'operator',
+  repository: 'example/reports',
+  base_revision: reviewed_revision,
+  objective: 'Correct the fixture that starts a real timer. Keep all assertions.',
+  files: files
+}
+growth = { autonomous_build: true, base_path: base, canary: scope }
+```
+
+Use a full 40-character commit ID for `reviewed_revision`. Set
+`extensions.mind_growth` to the resulting `growth` object at startup.
+The existing `mind_growth` service needs permission to call the model.
+Codegen 0.2.15 supplies the local edit validator.
+
+| Source | Additional scope fields | Evidence checked before saving |
+| --- | --- | --- |
+| `operator` | None | Reviewed objective, paths and file digests |
+| `github` | `evidence_id` from `client.review_changes[:checks]` | Matching repository and Eval finding. For a measured failure, the approved revision must match the pull request head. |
+| `synapse` | `relationship_id` and ordered `task_ids` from `client.review_workflow[:checks]` | The selected episode must still be open. A repository-specific report must match the approved repository. |
+
+The timer enters Legion’s normal runner without starting another task chain.
+For immediate local use, `client.run_growth_cycle` returns the same
+`result[:canary]`. Passing a different path, objective or claimed measurement
+to the runner cannot expand the approval. The generation request contains the
+objective, matching technical context and approved source. Normal model
+routing applies, with tools disabled.
+
+`canary_limits` defaults to six files, sixteen edits, 131,072 input bytes,
+65,536 output bytes and 8,192 output tokens. Before inference a local
+`attempt-<case>.json` records admission. The same case gets one attempt
+across restarts. If the attempt fails, inspect the error before authorizing
+another case. A valid proposal is stored in `candidate-<case>.json` as
+literal replacement edits. The source files stay unchanged.
+
+```ruby
+client = Legion::Extensions::MindGrowth::Client.new
+proposal = client.growth_status[:canary]
+p proposal.slice(:status, :reason, :candidate_id, :artifact, :files)
+```
+
+`status: :proposed` means the scoped edits applied in memory and passed syntax
+validation. The host never installs, loads, tests, registers or activates this
+generated text. After generation, a separate local caller can use
+`client.compare_candidate(reference: reviewed_files)`. Eval 0.3.16 accepts
+a map of relative paths to reviewed source text for its timer and YAML
+fixture comparison. Its `assessment[:verified]` checks whether the original
+and known fix separate. Inspect `assessment[:candidate][:checks]` and
+`assessment[:candidate][:passed]` for the candidate’s static result.
+No static result grants a behavioral pass or closes a workflow failure.
 
 ## Optional Swarm review
 

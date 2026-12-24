@@ -8,20 +8,31 @@ module Legion
       module Helpers
         # Pure constraints. Callers own the native settings read for each operation.
         module Validation
+          CHANGE_CHECK = %w[Legion::Extensions::Eval::Canary::Runners::Technical evaluate_change].freeze
           REVIEW_OPERATIONS = [
             %w[Legion::Extensions::MindGrowth::Runners::Monitor review_outcomes].freeze,
             %w[Legion::Extensions::MindGrowth::Runners::Monitor review_workflow].freeze,
+            %w[Legion::Extensions::MindGrowth::Runners::Monitor review_changes].freeze,
+            %w[Legion::Extensions::MindGrowth::Runners::Orchestrator run_growth_cycle].freeze,
+            CHANGE_CHECK,
             %w[Legion::Extensions::Synapse::Runners::GaiaReport review_workflow].freeze
           ].freeze
 
           private
 
           # A review cannot become its own evidence.
-          def reviewable_operation?(runner:, function:)
+          def reviewable_operation?(runner:, function:, repository: nil)
             return false unless runner.is_a?(String) && runner.ascii_only? && runner.match?(/\A(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/)
             return false unless function.is_a?(String) && function.ascii_only? && function.match?(/\A[A-Za-z_]\w*[?!]?\z/)
 
-            !Legion::Extensions::MindGrowth::Helpers::Validation::REVIEW_OPERATIONS.include?([runner.delete_prefix('::'), function])
+            operation = [runner.delete_prefix('::'), function]
+            if operation == Legion::Extensions::MindGrowth::Helpers::Validation::CHANGE_CHECK
+              # Only Synapse confirms a repository-specific delivery. A local
+              # review job by itself has no repository evidence.
+              return repository.is_a?(String) && repository.match?(%r{\A[\w.-]+/[\w.-]+\z})
+            end
+
+            repository.nil? && !Legion::Extensions::MindGrowth::Helpers::Validation::REVIEW_OPERATIONS.include?(operation)
           end
 
           def validate_counts!(section:, values:, keys:)

@@ -17,7 +17,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
   let(:evidence) { { success: true, rspec: suite, rubocop: lint } }
 
   around do |example|
-    Dir.mktmpdir('approved-workspace-') do |root|
+    Dir.mktmpdir('approved-workspace-', Etc.systmpdir) do |root|
       @root = File.realpath(root)
       Dir.mkdir(project)
       Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: @root, autonomous_build: false } }) do

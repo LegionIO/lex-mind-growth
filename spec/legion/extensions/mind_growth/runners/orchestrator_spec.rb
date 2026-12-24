@@ -17,7 +17,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   let(:growth) { { autonomous_build: true, base_path: @build_root } }
 
   around do |example|
-    Dir.mktmpdir('mind-growth-build') do |directory|
+    Dir.mktmpdir('mind-growth-build', Etc.systmpdir) do |directory|
       @build_root = File.realpath(directory)
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
@@ -263,7 +263,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
 
     it 'rejects symlinks escaping the configured build root' do
       proposal = approved_proposal(category: :communication)
-      Dir.mktmpdir('mind-growth-other') do |other|
+      Dir.mktmpdir('mind-growth-other', Etc.systmpdir) do |other|
         link = File.join(@build_root, 'outside')
         File.symlink(other, link)
         result = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], base_path: link, force: true)

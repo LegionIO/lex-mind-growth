@@ -24,9 +24,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
     end
   end
 
-  describe '#runner_function' do
+  describe '#function' do
     it 'returns run_growth_cycle' do
-      expect(actor.runner_function).to eq('run_growth_cycle')
+      expect(actor.function).to eq(:run_growth_cycle)
     end
   end
 
@@ -84,14 +84,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
   end
 
   describe '#use_runner?' do
-    it 'returns false' do
-      expect(actor.use_runner?).to be false
+    it 'runs through the host runner' do
+      expect(actor.use_runner?).to be true
     end
   end
 
   describe '#check_subtask?' do
-    it 'returns true' do
-      expect(actor.check_subtask?).to be true
+    it 'does not start a recursive task chain' do
+      expect(actor.check_subtask?).to be false
     end
   end
 

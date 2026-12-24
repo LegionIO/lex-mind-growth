@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.14', 'lex-eval' => '0.3.15', 'lex-synapse' => '0.4.43',
+    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.15', 'lex-eval' => '0.3.16', 'lex-synapse' => '0.4.44',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -34,6 +34,17 @@ RSpec.describe 'Mind Growth with companion extensions' do
       raise 'unexpected evidence without local Apollo' unless approval.review_outcomes[:reason] == :unavailable
       raise 'model must be inactive' if Legion::LLM.started?
       raise 'unexpected build opt-in' unless check.settings[:autonomous_build] == false
+      raise 'unexpected scope' unless check.settings[:canary].nil?
+      raise 'unexpected repository claim' unless approval.review_changes[:checks].empty?
+      raise 'change review is remotely exposed' unless check.definition_for(:review_changes).slice(:remote_invocable, :mcp_exposed) == { remote_invocable: false, mcp_exposed: false }
+      editor = Legion::Extensions::Codegen::Client.new
+      sources = { 'target.rb' => "def state = :pending\n" }
+      edit = { path: 'target.rb', before: ':pending', after: ':ready' }
+      applied = editor.apply_proposal(sources: sources, edits: [edit])
+      raise 'proposal was not applied as data' unless applied[:success] && applied[:sources].fetch('target.rb') == "def state = :ready\n"
+      raise 'source was changed' unless sources.fetch('target.rb') == "def state = :pending\n"
+      invalid = editor.apply_proposal(sources: sources, edits: [edit.merge(after: 'bad(')])
+      raise 'invalid candidate accepted' unless invalid[:reason] == :invalid_syntax
 
       validate = Legion::Extensions::Codegen::Runners::Validate
       raise 'invalid source structure' unless validate.validate_structure(path: Dir.pwd)[:valid]
@@ -61,7 +72,7 @@ RSpec.describe 'Mind Growth with companion extensions' do
       end
     RUBY
 
-    Dir.mktmpdir('mind-growth-validation') do |dir|
+    Dir.mktmpdir('mind-growth-validation', Etc.systmpdir) do |dir|
       environment = { 'HOME' => dir, 'LEGION_DNS_BOOTSTRAP' => 'false', 'RACK_ENV' => 'test' }
       _, error, status = Open3.capture3(environment, RbConfig.ruby, '-rbundler/setup', '-Ilib', '-e', probe, dir)
       expect(status).to be_success, error

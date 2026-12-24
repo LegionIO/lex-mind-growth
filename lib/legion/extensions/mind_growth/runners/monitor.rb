@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'time'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
@@ -90,6 +91,43 @@ module Legion
                 "checks=#{result[:checks].size} recovered=#{result[:recoveries].size}"
             end
             result
+          end
+
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            definition :review_changes,
+                       desc: 'Read independent checks for tracked repository changes on this installation.',
+                       remote_invocable: false, mcp_exposed: false,
+                       inputs: {},
+                       outputs: {
+                         success: { type: :boolean }, measured: { type: :boolean }, reason: { type: :symbol },
+                         checks: { type: :array }, recoveries: { type: :array }
+                       }
+          end
+
+          def review_changes(**)
+            growth = settings
+            policy = growth[:workflow_review]
+            return unmeasured(reason: :disabled, operation: :review_changes) unless growth[:enabled] == true && policy[:enabled] == true
+
+            tenant = Legion::Settings.dig(:data, :tenant_id)
+            return unmeasured(reason: :tenant_mismatch, operation: :review_changes) if !policy[:tenant_id].nil? && policy[:tenant_id] != tenant
+
+            # Optional Eval 0.3.16 owns the Tasker lineage and receipt checks.
+            return unmeasured(reason: :eval_unavailable, operation: :review_changes) unless defined?(Legion::Extensions::Eval::Client)
+
+            client = Legion::Extensions::Eval::Client.new
+            return unmeasured(reason: :eval_unavailable, operation: :review_changes) unless client.respond_to?(:technical_findings)
+
+            limits = growth[:technical_review]
+            validate_counts!(section: :technical_review, values: limits, keys: %i[max_checks window_seconds])
+            report = client.technical_findings(tenant_id: tenant, limit: limits[:max_checks], since: Time.now.utc - limits[:window_seconds])
+            return unmeasured(reason: report[:reason], operation: :review_changes) unless report[:success] == true
+
+            rows = report.fetch(:findings).first(limits[:max_checks]).uniq { |finding| finding.fetch(:source_id) }
+            checks = rows.select { |row| actionable_change?(row: row, rows: rows) }
+            measured = rows.any? { |row| row[:verified] == true }
+            log.debug { "operation=review_changes received=#{rows.size} actionable=#{checks.size} measured=#{measured}" }
+            { success: true, measured: measured, checks: checks, recoveries: [], reason: rows.empty? ? :insufficient_evidence : :observed }
           end
 
           def health_check(extension:, **)
@@ -186,6 +224,17 @@ module Legion
           end
 
           private
+
+          def actionable_change?(row:, rows:)
+            return row[:verified] == true && row[:score] == 0.0 && row.dig(:checks, :failed).to_i.positive? if row[:kind] == 'merged_pull_request'
+            return false unless row[:kind] == 'open_issue' && row[:verified] == false && row[:score].nil?
+
+            # A later merge may close an issue, but that is not a verified recovery.
+            rows.none? do |change|
+              change[:kind] == 'merged_pull_request' && change[:repository] == row[:repository] &&
+                Array(change[:closes]).include?(row[:number]) && Time.iso8601(change[:occurred_at]) > Time.iso8601(row[:occurred_at])
+            end
+          end
 
           def unmeasured(reason:, operation: :review_outcomes)
             log.debug { "operation=#{operation} measured=false reason=#{reason}" }
