@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.15
+**Version** 0.3.16
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -172,6 +172,12 @@ failed and first passing revisions. A change to the checking policy can make
 the same code pass. `research[:repair]` stays `:unassessed`. A separate
 evaluation must establish what changed. A withdrawn reference removes the
 comparison from the next review.
+
+For a confirmed comparison or recurring failure, the question includes a
+short reference derived from the workflow ID and check name. Known Ruby lint,
+test and version checks have fixed descriptions. Other jobs use “required
+check” with their reference. The original labels stay in the local evidence.
+The display reference does not affect eligibility or journal identity.
 
 The local summary defaults to `technical_review.max_checks` per view.
 `client.review_changes(limit: 20)` requests more records within
@@ -845,9 +851,12 @@ the public declarations from the approved revision. Keep those bytes identical
 in the independent reference map and leave the trusted solution out of the
 manifest. Omit the extra file if no such context is available.
 
-Codegen locates the statement in the approved source. Both the default
-literal edit and a statement replacement must reproduce a change to only
-that line in the original block. The prompt contains the current statement,
+Codegen locates the statement in the approved source. A literal edit or a
+statement replacement must leave exactly one Ruby statement on that line
+and preserve the surrounding control flow. The selected Eval contract
+supplies the additional requirements. A public call must keep its receiver
+and arguments. Fixture work must preserve examples, assertions, inputs and
+unrelated settings reads. The prompt contains the current statement,
 location, public criteria and objective. The reviewed solution, trusted
 method and previous source text are excluded.
 

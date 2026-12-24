@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.16] - 2026-12-24
+### Fixed
+- Distinguish recurring required checks in technical questions with a bounded reference to the workflow and check. Keep external labels out of the question and preserve existing review receipts.
+- Require exactly one Ruby statement after either kind of location edit. Follow the selected Eval criteria for fixture and public interface work while preserving surrounding control flow.
+
 ## [0.3.15] - 2026-12-24
 ### Added
 - Add a local client operation for an approved build. Require explicit owner approval or a passing supplied or model evaluation, the configured workspace and a local-only verifier. Keep the original direct builder available to existing callers.

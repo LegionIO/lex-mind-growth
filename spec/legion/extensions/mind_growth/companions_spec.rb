@@ -78,6 +78,9 @@ RSpec.describe 'Mind Growth with companion extensions' do
       location = { path: 'target.rb', line: 2 }
       target = editor.statement_at(sources: before, **location)
       raise 'wrong location' unless target.dig(:statement, :text) == 'printer.unknown(item)'
+      joined = editor.edit_statement(sources: before, region: target[:region], statement_id: target[:statement][:id],
+                                     operation: 'replace', code: 'printer.first(item); printer.second(item)')
+      raise 'joined statements accepted' if joined[:success]
       changed = editor.edit_statement(sources: before, region: target[:region], statement_id: target[:statement][:id],
                                       operation: 'replace', code: 'printer.publish(item)')
       proposed = editor.apply_proposal(sources: before, edits: [changed.fetch(:edit)]).fetch(:sources)

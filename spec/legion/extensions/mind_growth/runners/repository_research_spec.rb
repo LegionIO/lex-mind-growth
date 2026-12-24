@@ -62,6 +62,7 @@ RSpec.describe 'Read-only research on independent changes' do
     expect(agenda[:items].size).to eq(2)
     content = agenda.dig(:items, 0, :content)
     expect(content[:question]).to include('cccccccc', 'dddddddd', 'fixed tests')
+    expect(content[:question]).to match(/required check [a-f0-9]{12}/)
     expect(content.values_at(:description, :question).join).not_to include(label)
     expect(content.dig(:evidence, :comparison)).not_to have_key(:task_id)
     expect(dream.dream_agenda_items(technical_only: true)[:items]).to be_empty

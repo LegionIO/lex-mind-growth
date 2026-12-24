@@ -175,7 +175,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     record = decision.fetch(:practice)
     expect(record).to include(cases: 2, attempts: 2, failures: 2, target: 'literal', focus: 'public_interface', experimental: true)
     expect(record[:sources].map { |row| row[:candidate_id] }).to eq(ids)
-    expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, **|
+    expect(Legion::LLM).to have_received(:structured).twice do |schema:, messages:, system:, **|
+      expect(system).to include('exactly one Ruby statement', 'Do not join statements with semicolons')
+      expect(Legion::JSON.load(messages.last[:content])[:requirements]).to eq(contract[:requirements].values)
       fields = schema.dig(:schema, :properties, :edits, :items, :properties)
       next unless fields.key?(:statement_id)
 
@@ -193,6 +195,30 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     expect(cold.growth_status[:canary]).to include(assessment_status: :passed, generated: false, decision: decision)
     expect(cold.run_growth_cycle).to include(status: 'task.skipped')
     expect(Legion::LLM).to have_received(:structured).twice
+  end
+
+  it 'uses the fixture criteria without imposing a public method substitution on a selected line' do
+    fixture = Legion::Extensions::MindGrowth::Helpers::CandidateReview::LEGACY
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary: { comparison: fixture[:method] } } }) do
+      expect(client.run_growth_cycle.dig(:canary, :decision, :strategy)).to eq('literal')
+      expect(Legion::LLM).to have_received(:structured).once do |messages:, system:, **|
+        expect(system).to include('exactly one Ruby statement', 'Do not join statements with semicolons')
+        expect(system).not_to include('Preserve its arguments, receiver')
+        input = Legion::JSON.load(messages.last[:content])
+        expect(input[:requirements]).to eq(fixture[:requirements].values)
+        expect(input.to_s).not_to include(answer, reference.fetch(path))
+      end
+    end
+  end
+
+  it 'keeps an out-of-scope location attempt ungraded and closed on the next poll' do
+    allow(editor).to receive(:edit_statement).and_return(success: false, reason: :invalid_statement)
+    expect(client.run_growth_cycle).to include(error: :outside_scope)
+    cold = Legion::Extensions::MindGrowth::Client.new
+    expect(cold.growth_status[:canary]).to include(reason: :already_attempted, attempt_reason: 'outside_scope')
+    expect(cold.run_growth_cycle).to include(error: :already_attempted)
+    expect(Legion::LLM).to have_received(:structured).once
+    expect(Dir.glob('{candidate,assessment,revision}-*.json', base: @root)).to be_empty
   end
 
   it 'preserves the ordinary operation when there is no relevant history' do

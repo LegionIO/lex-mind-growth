@@ -188,14 +188,27 @@ module Legion
             content[:question] = recurring_question(advice: advice)
           end
 
-          # Check names are external data. Use only the measured conclusion
-          # to choose the next question and keep the names with the receipts.
+          # External labels stay in the receipt. The question can distinguish
+          # jobs with the same result without turning their text into instructions.
+          def check_subject(check:, **)
+            kind = case check[:check_name]
+                   when %r{\A(?:ci / )?RuboCop\z}i then 'Ruby lint check'
+                   when %r{\A(?:ci / )?RSpec(?: \(Ruby \d{1,2}\.\d{1,2}\))?\z}i then 'Ruby test suite'
+                   when %r{\A(?:version-changelog / )?Version Bump Check\z}i then 'version check'
+                   else 'required check'
+                   end
+            id = Digest::SHA256.hexdigest(json_dump(check.values_at(:workflow_id, :check_name)))[0, 12]
+            "#{kind} #{id}"
+          end
+
           def recurring_question(advice:)
-            if advice[:checks].all? { |check| check[:conclusion] == 'TIMED_OUT' }
-              return 'Which step exceeded its time limit on each pull request head, and can the same check finish in time on the next change?'
+            checks = advice.fetch(:checks)
+            subject = checks.map { |check| check_subject(check: check) }.join(', ')
+            if checks.all? { |check| check[:conclusion] == 'TIMED_OUT' }
+              return "Which step exceeded its time limit for #{subject} on each pull request head, and can it finish in time on the next change?"
             end
 
-            'What minimal test can reproduce the same required check failure on each pull request head, and does it pass on the next independent change?'
+            "What minimal test can reproduce the failure of #{subject} on each pull request head, and does it pass on the next independent change?"
           end
 
           def operational_agenda(dream:)
@@ -259,8 +272,9 @@ module Legion
             content[:evidence] = content[:evidence].merge(comparison: other.except(:parent_id, :task_id))
             content[:description] = "One required check failed on #{sample[:failures]} commits in #{content[:gap_name]} and " \
                                     "#{other[:failures]} commits in ##{other[:number]} in the same workflow. Both later passed."
+            subject = check_subject(check: research.fetch(:check))
             content[:question] = "For #{content[:gap_name]}, compare #{sample[:failed_revision][0, 8]} with #{sample[:recovered_revision][0, 8]}. " \
-                                 'Would the failure recur under fixed tests and policy, or did the checks change?'
+                                 "Would the failure of #{subject} recur under fixed tests and policy, or did the checks change?"
           end
 
           def workflow_item(row:, dream:)
