@@ -7,7 +7,9 @@ module Legion
   module Extensions
     module MindGrowth
       class Client
-        def initialize(**); end
+        def initialize(fixture_measurements: nil, **)
+          @fixture_measurements = fixture_measurements
+        end
 
         # Proposer delegation
         def analyze_gaps(**)       = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(**)
@@ -49,7 +51,10 @@ module Legion
         # Orchestrator delegation
         def run_growth_cycle(**) = Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle(**)
         def growth_status(**)    = Legion::Extensions::MindGrowth::Runners::Orchestrator.growth_status(**)
-        def compare_candidate(reference:, **) = Legion::Extensions::MindGrowth::Helpers::Canary.new.compare(reference: reference)
+
+        def compare_candidate(reference:, **)
+          Legion::Extensions::MindGrowth::Helpers::Canary.new(fixture_measurements: @fixture_measurements).compare(reference: reference)
+        end
 
         # Retrospective delegation
         def session_report(**)      = Legion::Extensions::MindGrowth::Runners::Retrospective.session_report(**)

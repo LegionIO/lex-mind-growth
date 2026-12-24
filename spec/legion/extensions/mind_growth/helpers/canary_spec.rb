@@ -322,6 +322,108 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
       expect(Dir.glob('revision-*.json', base: @root).grep(/\Arevision-[0-9a-f]{64}\.json\z/)).to be_empty
     end
 
+    context 'with a scoped diagnostic and independent operator measurements' do
+      let(:readings) { [{ observed_count: 0 }, { observed_count: 1 }] }
+      let(:operator) { Legion::Extensions::MindGrowth::Client.new(fixture_measurements: readings) }
+      let(:context_text) { "def caller_behavior = :ambient\n" }
+      let(:observation) do
+        { source: 'trusted_host_control', measured: true, criterion: 'isolated_settings', control: 'isolated_default',
+          observed_input: { configured_directory: nil, definitions: 1 }, baseline_count: 0, observed_count: 1, expected_count: 0,
+          evidence_id: 'verified:1', note: 'unapproved explanation' }
+      end
+      let(:intervention) { [{ path: path, before: 'eq(2 * 2)', after: 'eq(1 + 3)' }] }
+      let(:third) { "expect(2 + 2).to eq(1 + 3)\n" }
+
+      before do
+        @first = client.run_growth_cycle.fetch(:canary)
+        compare(text: revised, failed: [:isolated_settings])
+        @revision = client.run_growth_cycle.fetch(:canary)
+        compare(text: second, failed: [:isolated_settings], counterexample: observation)
+        Dir.mkdir(File.join(@root, 'context'))
+        File.write(File.join(@root, 'context', 'caller.rb'), context_text)
+        scope[:diagnostic] = {
+          candidate_id: @revision.fetch(:candidate_id), editable: [path],
+          context: [{ path: 'caller.rb', sha256: Digest::SHA256.hexdigest(context_text) }]
+        }
+        allow(editor).to receive(:apply_proposal).with(sources: { path => second }, edits: intervention)
+                                                 .and_return(success: true, sources: { path => third })
+        allow(Legion::LLM).to receive(:structured).and_return(response.merge(data: { edits: intervention }))
+      end
+
+      it 'keeps the caller read-only and measures one intervention without retaining evaluation text' do
+        old = Dir.glob(File.join(@root, '*.json')).to_h { |name| [name, File.read(name)] }
+        expect(client.compare_candidate(reference: reference, fixture_measurements: readings)).to include(diagnostic_status: :awaiting_measurement)
+        expect(client.run_growth_cycle).to include(status: 'task.skipped')
+        ready = operator.compare_candidate(reference: reference)
+        expect(ready).to include(success: false, diagnostic_status: :ready)
+        expect(Legion::Extensions::Eval::Client).to have_received(:new).with(fixture_measurements: readings).once
+        expect(operator.compare_candidate(reference: reference)[:counterexample_id]).to eq(ready[:counterexample_id])
+        expect(Legion::LLM).to have_received(:structured).twice
+        result = client.run_growth_cycle.fetch(:canary)
+        expect(result).to include(generated: true, activated: false, verified: false, files: [path],
+                                  original_candidate_id: @first[:candidate_id], revision_candidate_id: @revision[:candidate_id])
+        expect(Legion::LLM).to have_received(:structured).exactly(3).times do |**opts|
+          prompt = opts[:messages].last[:content]
+          data = Legion::JSON.load(prompt)
+          next unless data[:counterexample]
+
+          expect(data[:files]).to eq(path.to_sym => second)
+          expect(data[:caller_context]).to eq('caller.rb': context_text)
+          expect(data[:counterexample]).to eq(observation.except(:evidence_id, :source, :measured, :note))
+          expect(opts.dig(:schema, :schema, :properties, :edits, :items, :properties, :path, :enum)).to eq([path])
+          expect(prompt).not_to include('unapproved explanation', 'sealed independent control')
+        end
+        old.each { |name, bytes| expect(File.read(name)).to eq(bytes) }
+        expect(compare(text: third, failed: [])).to include(effect: :resolved, success: true, activated: false)
+        expect(client.run_growth_cycle).to include(status: 'task.skipped')
+        expect(client.review_changes).not_to have_key(:canary_question)
+        expect(Legion::LLM).to have_received(:structured).exactly(3).times
+      end
+
+      it 'rejects an unmatched selector or a drifted context before a new request' do
+        operator.compare_candidate(reference: reference)
+        scope[:diagnostic][:candidate_id] = @first.fetch(:candidate_id)
+        expect(client.run_growth_cycle).to include(error: :invalid_diagnostic)
+        scope[:diagnostic][:candidate_id] = @revision.fetch(:candidate_id)
+        scope[:diagnostic][:editable] = ['caller.rb']
+        expect(client.run_growth_cycle).to include(error: :invalid_diagnostic)
+        scope[:diagnostic][:editable] = [path]
+        File.write(File.join(@root, 'context', 'caller.rb'), "changed\n")
+        expect(client.run_growth_cycle).to include(error: :invalid_context)
+        expect(Legion::LLM).to have_received(:structured).twice
+      end
+
+      it 'requires the failed criterion and a measured discrepancy' do
+        [{ measured: false }, { criterion: 'inert_actors' }, { observed_count: 0 },
+         { baseline_count: 4 }, { observed_input: { extra: 'review text' } }].each do |invalid|
+          compare(text: second, failed: [:isolated_settings], counterexample: observation.merge(invalid))
+          expect(operator.compare_candidate(reference: reference)).to include(diagnostic_status: :awaiting_measurement)
+        end
+        expect(client.run_growth_cycle).to include(status: 'task.skipped')
+        expect(Legion::LLM).to have_received(:structured).twice
+      end
+
+      it 'does not publish an intervention when its reviewed predecessor changes during inference' do
+        operator.compare_candidate(reference: reference)
+        allow(Legion::LLM).to receive(:structured) do
+          File.write(File.join(@root, @revision[:artifact]), '{}')
+          response.merge(data: { edits: intervention })
+        end
+        expect(client.run_growth_cycle).to include(error: :stale_scope)
+        expect(Dir.glob('intervention-*.json', base: @root)).to contain_exactly(a_string_starting_with('intervention-attempt-'))
+      end
+
+      it 'does not treat a new observation ID or an empty response as another opportunity' do
+        key = operator.compare_candidate(reference: reference)[:counterexample_id]
+        compare(text: second, failed: [:isolated_settings], counterexample: observation.merge(evidence_id: 'verified:2'))
+        expect(operator.compare_candidate(reference: reference)[:counterexample_id]).to eq(key)
+        allow(Legion::LLM).to receive(:structured).and_return(response.merge(raw: '', data: nil))
+        expect(client.run_growth_cycle).to include(error: :empty_response)
+        expect(client.run_growth_cycle).to include(status: 'task.skipped')
+        expect(Legion::LLM).to have_received(:structured).exactly(3).times
+      end
+    end
+
     it 'does not permit an expanded budget' do
       Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_recovery_attempts: 2 } } }) do
         expect { client.run_growth_cycle }.to raise_error(ArgumentError, /max_recovery_attempts/)

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version**: 0.3.10
+**Version**: 0.3.11
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -771,6 +771,49 @@ revision for the case. A failed recovery remains visible after restart.
 
 Run the independent comparison again for a newly saved revision. A successful
 generation alone provides no evidence that a failed check improved.
+
+### Investigate a measured discrepancy
+
+The optional `canary.diagnostic` scope is for a specific, already rejected
+revision. It needs both an independently failed criterion and a measured
+counterexample. A failed label alone cannot start another inference. The
+operator keeps the original approval and budgets, then adds a scope like this
+to the canary settings.
+
+```ruby
+scope[:diagnostic] = {
+  candidate_id: reviewed_revision_id,
+  editable: ['spec/report_spec.rb'],
+  context: [{ path: 'lib/reader.rb', sha256: approved_excerpt_digest }]
+}
+```
+
+Place the reviewed caller excerpt at `<base_path>/context/lib/reader.rb`.
+Use the SHA-256 of those exact bytes. Editable paths must be drawn from the
+original approval. Context paths must be disjoint from that approval.
+The input size bound includes the excerpt and the measured observation.
+
+Measure the trusted, unmodified host separately, in two disposable homes with
+and without a populated default directory. Keep all proposed source away
+from that probe. Eval 0.3.18 accepts the paired readings on its local client.
+Mind Growth forwards them only from the operator's client constructor.
+
+```ruby
+operator = Legion::Extensions::MindGrowth::Client.new(fixture_measurements: readings)
+review = operator.compare_candidate(reference: reviewed_files)
+p review.slice(:diagnostic_status, :counterexample_id)
+```
+
+Once `diagnostic_status` is `:ready`, the next growth cycle may request one
+edit set against the selected revision. The model receives only the selected
+files, the approved caller context, the objective and the measured discrepancy.
+The edit schema excludes all context paths. Replaying a measurement with a new
+timestamp, host version or wording does not renew its budget.
+
+The intervention has a separate ID and files. The original and revised
+proposals remain intact. Repeat the independent comparison without the
+measurement pair to inspect the static effect. No intervention is installed,
+executed, or automatically retried.
 
 ## Optional Swarm review
 

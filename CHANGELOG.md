@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.11] - 2026-12-24
+### Added
+- Allow one explicitly scoped diagnostic intervention after an independently measured counterexample on a rejected revision. Eval supplies typed observations from the local operator's paired host controls. The model can read only the approved caller excerpt and target files. Context paths stay outside the edit schema.
+- Keep all prior artifacts and candidate IDs intact, verify their contents before saving, and assess the intervention separately. Replayed observations cannot authorize another attempt.
+
 ## [0.3.10] - 2026-12-24
 ### Added
 - Check Eval’s required head results and issue timeline against the independently challenged Synapse relationship. An unverified closure, unresolved checks or a later reopening cannot supply a reference. Historical intake retains its backfill marker.
