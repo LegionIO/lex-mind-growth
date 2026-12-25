@@ -89,6 +89,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     before = Dir.children(File.dirname(first[:selected_manifest_path])).sort
     second = adopter.select(verification_id: verification_id)
     expect(first).to include(status: :selected, parent_generation_id: nil, rollback_target: nil)
+    expect(first[:worker_store_path]).to eq(@root)
+    expect(Legion::JSON.load(File.read(first[:selection_path]))[:selection_id]).to eq(first[:selection_id])
     expect(second).to include(first.except(:status).merge(status: :already_selected))
     expect(Dir.children(File.dirname(first[:selected_manifest_path])).sort).to eq(before)
     expect(File.read(receipt)).to eq(bytes)
@@ -104,7 +106,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     first = invoke
     restarted = invoke
     expect(first).to include(loaded: true, status: 'loaded', generation_id: selected[:generation_id], members: %w[second first],
-                             method_sha256: Digest::SHA256.hexdigest(candidate))
+                             method_sha256: Digest::SHA256.hexdigest(candidate), selection_id: selected[:selection_id], worker_store_path: @root)
     expect(first[:method_path]).to eq(first[:loaded_path])
     expect(restarted.except(:pid)).to eq(first.except(:pid))
     expect(invoke(probe_scope: { source: 'operator', objective: 'A distinct next task.' })).to include(
@@ -112,7 +114,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     )
     expect([before[:pid], first[:pid], restarted[:pid]].uniq.size).to eq(3)
     expect(invoke(worker_id: 'baseline')).to include(loaded: false, members: %w[first second])
-    expect(adopter.rollback).to include(status: :rolled_back, generation_id: nil)
+    expect(adopter.rollback(expected_generation_id: selected[:generation_id])).to include(status: :rolled_back, generation_id: nil)
     expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second],
                               method_sha256: Digest::SHA256.hexdigest(original))
     expect(File.read(baseline_path)).to eq(original)
@@ -124,6 +126,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     expect { adopter.select(verification_id: verification_id) }.to raise_error(Errno::EIO)
     expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second])
     expect(Dir.glob(File.join(@root, 'local-adoption/successor/generation-*.json')).size).to eq(1)
+  end
+
+  it 'guards scheduled rollback by its expected generation and keeps duplicate delivery inert' do
+    selected = adopter.select(verification_id: verification_id)
+    directory = File.dirname(selected[:selected_manifest_path])
+    pointer = File.join(directory, 'selected.json')
+    before = File.read(pointer)
+    expect(adopter.rollback).to include(success: false, status: :held)
+    expect(adopter.rollback(expected_generation_id: 'e' * 64)).to include(success: false, status: :held)
+    expect(File.read(pointer)).to eq(before)
+
+    rolled_back = adopter.rollback(expected_generation_id: selected[:generation_id], generation_id: 'e' * 64, target: 'e' * 64)
+    expect(rolled_back).to include(success: true, status: :rolled_back, generation_id: nil, rolled_back_from: selected[:generation_id])
+    before = File.read(pointer)
+    files = Dir.children(directory).sort
+    expect(adopter.rollback(expected_generation_id: selected[:generation_id])).to include(
+      success: true, status: :already_rolled_back, generation_id: nil, rolled_back_from: selected[:generation_id]
+    )
+    expect(File.read(pointer)).to eq(before)
+    expect(Dir.children(directory).sort).to eq(files)
   end
 
   it 'holds missing approval, regressions and stale source bindings before selection' do

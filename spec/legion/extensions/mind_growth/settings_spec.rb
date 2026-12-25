@@ -15,9 +15,13 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
   end
 
   it 'keeps local candidate verification disabled without an operator request' do
-    expect(described_class.default_settings[:local_verification]).to eq(enabled: false, request: nil)
+    expect(described_class.default_settings[:local_verification]).to eq(
+      enabled: false, request: nil,
+      repair: { enabled: false, scope: nil, provider: nil, instance: nil, model: nil, seed: nil, temperature: 0.0, top_p: 1.0 }
+    )
     expect(described_class.default_settings[:local_adoption]).to eq(enabled: false, worker_id: nil, mode: 'explicit',
-                                                                    verification_id: nil, scope_sha256: nil)
+                                                                    verification_id: nil, scope_sha256: nil,
+                                                                    rollback: { enabled: false, expected_generation_id: nil })
   end
 
   it 'reads partial policy updates without mutating the caller or previous snapshots' do

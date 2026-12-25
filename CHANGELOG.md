@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.30] - 2026-12-25
+### Added
+- Record a default-disabled, no-model baseline evaluation through the normal Growth cycle using pinned source, prelude, suite and typed execution evidence. A repeat tick reuses the immutable record; failed baseline evidence remains ineligible for adoption.
+
+### Fixed
+- Make local rollback require the selected generation ID and preserve durable selection and stable-store identity evidence. Replayed rollback does not write a second selection.
+
 ## [0.3.29] - 2026-12-25
 ### Added
 - Add default-disabled local verification for an exact, independently assessed canary candidate. It binds the approved source, proposal, fixtures and review result into a content-addressed local record without executing the candidate.

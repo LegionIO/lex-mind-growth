@@ -1,0 +1,86 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/mind_growth/helpers/execution_record_custody'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # Typed, read-only custody of native execution records. A baseline
+        # evaluation is never presented as a historical candidate or admission.
+        module ExecutionEvidence
+          def execution_evidence(kind:, id:, **)
+            return unless %w[verification evaluation].include?(kind) && checksum?(value: id)
+
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return unless workspace[:success]
+
+            @limits = Legion::Extensions::MindGrowth.default_settings[:canary_limits]
+            bytes = read(path: File.join(workspace[:path], "#{kind}-record-#{id}.json"), limit: @limits[:input_bytes] * 8)
+            return unless bytes
+
+            record = json_load(bytes)
+            key = :"#{kind}_id"
+            return unless record.is_a?(Hash) && record[key] == id && digest(value: record.except(key)) == id
+            return unless execution_source_binding?(record: record, kind: kind)
+
+            project_execution(record: record, kind: kind, id: id, bytes: bytes)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_execution_evidence)
+            nil
+          end
+
+          private
+
+          def execution_source_binding?(record:, kind:)
+            binding = record[:binding]
+            return false unless binding.is_a?(Hash) && valid_request?(request: binding[:request])
+            return false unless consumed_inputs?(binding: binding)
+
+            if kind == 'verification'
+              consumed_source_binding?(record: record)
+            else
+              record[:classification] == 'independent_baseline' && record[:input_sources].is_a?(Hash) &&
+                record[:input_sources].values.all?(String) &&
+                digest(value: source_digests(sources: record[:input_sources])) == digest(value: binding[:source_digests])
+            end
+          end
+
+          def project_execution(record:, kind:, id:, bytes:)
+            execution = kind == 'evaluation' ? record[:evaluation] : record[:candidate]
+            return unless execution.is_a?(Hash)
+
+            stage = execution.dig(:stages, :specs)
+            counts = suite_counts(stage: stage)
+            return unless counts && counts[:examples].positive? && stage.is_a?(Hash)
+            return unless stage[:passed] == true ? stage[:exit_code].zero? : stage[:passed] == false && stage[:exit_code] == 1
+            return if kind == 'evaluation' && !native_execution_custody?(record: record, kind: kind)
+
+            { kind: kind, id: id, record_sha256: Digest::SHA256.hexdigest(bytes),
+              sources: kind == 'evaluation' ? record[:input_sources] : record[:candidate_sources], execution: execution, counts: counts,
+              request: record[:binding][:request], scope: record[:binding][:scope], limits: record[:binding][:limits],
+              repair: record[:binding][:repair], approved: execution[:passed] == true && execution[:verdict] == 'approve',
+              classification: record[:classification] }
+          end
+
+          def native_execution_custody?(record:, kind:)
+            request = record.dig(:binding, :request)
+            runner = record.dig(:binding, :verifier, :runner)
+            return false unless request.is_a?(Hash) && runner in { path: String, sha256: String }
+
+            paths = request.values_at(:prelude_path, :spec_path, :suite_path) + [runner[:path]]
+            return false unless paths.all?(String)
+
+            prelude, spec, mapping, runner_bytes = paths.map { |path| read(path: path, limit: @limits[:input_bytes]) }
+            return false unless prelude && spec && mapping && runner_bytes
+
+            Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody.new.valid?(
+              record: record, kind: kind, prelude: prelude, spec: spec, mapping: mapping,
+              runner_sha256: Digest::SHA256.hexdigest(runner_bytes)
+            )
+          end
+        end
+      end
+    end
+  end
+end

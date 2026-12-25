@@ -32,14 +32,17 @@ module Legion
                          existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
                          max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false }
                        },
-                       outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object } }
+                       outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
+                                  verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object } }
           end
 
           def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
             trace = { started_at: Time.now.utc, steps: [] }
             growth = settings
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
-            return failure(trace, :verification_scope_required) if local_verification_enabled? && growth[:canary].nil?
+
+            local_result = run_local_growth_request(trace: trace, growth: growth)
+            return local_result if local_result
 
             return run_canary(trace: trace) unless growth[:canary].nil?
 
@@ -191,6 +194,14 @@ module Legion
             { success: true, trace: trace }
           end
 
+          def run_local_growth_request(trace:, growth:)
+            return run_local_rollback(trace: trace) if local_rollback_requested?
+            return run_baseline_verification(trace: trace) if baseline_verification?
+            return failure(trace, :verification_scope_required) if local_verification_enabled? && growth[:canary].nil?
+
+            nil
+          end
+
           def run_canary(trace:)
             canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
             result = (local_verification_enabled? ? canary.run(generate: false) : canary.run).except(:technical_question)
@@ -198,16 +209,7 @@ module Legion
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
             verification = verify_local_candidate(canary: result)
-            if verification
-              trace[:steps] << verification.merge(step: :local_verification)
-              adoption = select_verified_candidate(verification: verification)
-              trace[:steps] << adoption.merge(step: :local_adoption) if adoption
-              trace[:completed_at] = Time.now.utc
-              trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
-              response = { success: verification[:success] == true && (!adoption || adoption[:success] == true),
-                           canary: result, verification: verification, trace: trace }
-              return adoption ? response.merge(adoption: adoption) : response
-            end
+            return verification_response(trace: trace, verification: verification, canary: result) if verification
             if %i[already_attempted no_matching_evidence shutting_down assessment_busy].include?(result[:reason])
               return { success: false, status: 'task.skipped', error: result[:reason], canary: result, trace: trace }
             end
@@ -217,11 +219,40 @@ module Legion
             { success: true, canary: result, trace: trace }
           end
 
-          def operator_verification?
+          def verification_response(trace:, verification:, canary: nil)
+            trace[:steps] << verification.merge(step: :local_verification)
+            adoption = select_verified_candidate(verification: verification)
+            trace[:steps] << adoption.merge(step: :local_adoption) if adoption
+            trace[:completed_at] = Time.now.utc
+            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            response = { success: verification[:success] == true && (!adoption || adoption[:success] == true),
+                         verification: verification, trace: trace }
+            response[:canary] = canary if canary
+            response[:adoption] = adoption if adoption
+            response
+          end
+
+          def baseline_verification?
             policy = settings[:local_verification]
             raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
 
-            policy[:enabled] == true && policy[:request].is_a?(Hash) && policy[:request][:mode] == 'operator_control'
+            policy[:enabled] == true && policy[:request].is_a?(Hash) && policy[:request][:mode] == 'baseline'
+          end
+
+          def run_baseline_verification(trace:)
+            return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
+
+            verification = verify_local_candidate(canary: nil)
+            return failure(trace, :verification_disabled) unless verification
+
+            verification_response(trace: trace, verification: verification)
+          end
+
+          def external_verification?
+            policy = settings[:local_verification]
+            raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
+
+            policy[:enabled] == true && policy[:request].is_a?(Hash) && %w[operator_control baseline].include?(policy[:request][:mode])
           end
 
           def local_verification_enabled?
@@ -229,6 +260,29 @@ module Legion
             raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
 
             policy[:enabled] == true
+          end
+
+          def local_rollback_requested?
+            policy = settings[:local_adoption]
+            raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)
+            raise ArgumentError, 'local_adoption.rollback must be a Hash' unless policy[:rollback].is_a?(Hash)
+
+            policy[:rollback][:enabled] == true
+          end
+
+          def run_local_rollback(trace:)
+            return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
+
+            growth = settings
+            return failure(trace, :rollback_scope_required) unless growth[:canary].is_a?(Hash) && !growth[:canary].empty?
+            return failure(trace, :local_adoption_disabled) unless growth[:local_adoption][:enabled] == true
+
+            expected = growth[:local_adoption][:rollback][:expected_generation_id]
+            result = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.rollback(expected_generation_id: expected)
+            trace[:steps] << result.merge(step: :local_rollback, requested_generation_id: expected)
+            trace[:completed_at] = Time.now.utc
+            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            { success: result[:success] == true, rollback: result, trace: trace }
           end
 
           def verify_local_candidate(canary:)
@@ -239,7 +293,7 @@ module Legion
             policy = growth[:local_verification]
             raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
             return unless policy[:enabled] == true
-            return unless canary[:success] || operator_verification?
+            return unless canary&.[](:success) || external_verification?
 
             result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(request: policy[:request], canary: canary)
             unless result.is_a?(Hash) && [true, false].include?(result[:success])
@@ -250,6 +304,8 @@ module Legion
           end
 
           def select_verified_candidate(verification:)
+            return if %w[baseline_recorded revision_generated revision_ready].include?(verification[:status].to_s)
+
             policy = settings[:local_adoption]
             raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)
             return unless policy[:enabled] == true

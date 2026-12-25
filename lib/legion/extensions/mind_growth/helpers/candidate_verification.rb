@@ -3,6 +3,8 @@
 require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/execution_evidence'
+require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
 
 module Legion
   module Extensions
@@ -14,9 +16,12 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::JSON::Helper
+          include Legion::Extensions::MindGrowth::Helpers::ExecutionEvidence
+          include Legion::Extensions::MindGrowth::Helpers::BaselineEvaluation
 
           REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
                               path spec_path spec_sha256 prelude_path prelude_sha256].freeze
+          BASELINE_FIELDS = (REQUEST_FIELDS - %i[proposal_path proposal_sha256] + %i[suite_path suite_sha256]).freeze
 
           def verify(request:, canary:, **)
             return refused(reason: :invalid_verification_request) unless valid_request?(request: request)
@@ -27,6 +32,8 @@ module Legion
 
             @request = json_load(json_dump(request))
             @runner_scope = json_dump(settings[:canary])
+            @repair_policy = json_load(json_dump(settings[:local_verification][:repair]))
+            @candidate = @admission = @case_id = @candidate_id = nil
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return refused(reason: workspace[:error]) unless workspace[:success]
 
@@ -46,13 +53,18 @@ module Legion
           end
 
           def locked_verification(binding:)
-            name = "verification-#{digest(value: binding)}"
+            name = "#{baseline_seed? ? 'evaluation' : 'verification'}-#{digest(value: binding)}"
             path = File.join(@root, "#{name}.json")
             File.open(File.join(@root, "#{name}.lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
               return refused(reason: :verification_busy) unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
-              return restore_published(path: path, binding: binding) if File.exist?(path)
 
-              assess(path: path, binding: binding)
+              if File.exist?(path)
+                return restore_baseline(path: path, binding: binding) if baseline_seed?
+
+                return restore_published(path: path, binding: binding)
+              end
+
+              baseline_seed? ? assess_baseline(path: path, binding: binding) : assess(path: path, binding: binding)
             end
           end
           private :locked_verification
@@ -110,15 +122,29 @@ module Legion
           private
 
           def valid_request?(request:)
-            return false unless request.is_a?(Hash) && request.size == REQUEST_FIELDS.size && request.keys.all? { |key| REQUEST_FIELDS.include?(key) }
-            return false unless %w[operator_control generated].include?(request[:mode])
-            return false unless %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
-            return false unless %i[scope_sha256 proposal_sha256 spec_sha256 prelude_sha256].all? { |key| checksum?(value: request[key]) }
-            return false unless %i[scope_path source_root proposal_path spec_path prelude_path].all? do |key|
-              request[key].is_a?(String) && request[key].start_with?('/')
-            end
+            return false unless request.is_a?(Hash)
+
+            fields = request[:mode] == 'baseline' ? BASELINE_FIELDS : REQUEST_FIELDS
+            return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
+            return false unless %w[operator_control generated baseline].include?(request[:mode])
+            return false unless request_identity?(request: request) && request_checksums?(request: request, fields: fields)
+            return false unless request_paths?(request: request, fields: fields)
 
             source_path?(path: request[:path])
+          end
+
+          def request_identity?(request:)
+            %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
+          end
+
+          def request_checksums?(request:, fields:)
+            fields.select { |key| key.to_s.end_with?('_sha256') }.all? { |key| checksum?(value: request[key]) }
+          end
+
+          def request_paths?(request:, fields:)
+            (fields.select { |key| key.to_s.end_with?('_path') } + [:source_root]).all? do |key|
+              request[key].is_a?(String) && request[key].start_with?('/')
+            end
           end
 
           def prepare(canary:, restoring: false)
@@ -134,6 +160,24 @@ module Legion
             return refused(reason: :invalid_verification_source) unless @sources.values.all?(String)
             return refused(reason: :verification_input_too_large) if @sources.values.sum(&:bytesize) > @limits[:input_bytes]
 
+            result = prepare_candidate_identity(canary: canary, restoring: restoring)
+            return result unless result[:success]
+
+            @spec = pinned(path: @request[:spec_path], expected: @request[:spec_sha256])
+            @prelude = pinned(path: @request[:prelude_path], expected: @request[:prelude_sha256])
+            return refused(reason: :invalid_verification_fixture) unless @spec.is_a?(String) && !@spec.strip.empty? && @prelude.is_a?(String)
+
+            if @request[:mode] == 'baseline'
+              @suite = pinned(path: @request[:suite_path], expected: @request[:suite_sha256])
+              return refused(reason: :invalid_verification_suite) unless @suite
+            end
+
+            { success: true }
+          end
+
+          def prepare_candidate_identity(canary:, restoring:)
+            return { success: true } if @request[:mode] == 'baseline'
+
             result = prepare_candidate
             return result unless result[:success]
 
@@ -143,10 +187,6 @@ module Legion
             if @request[:mode] == 'generated' && !generated_admission?(canary: canary, restoring: restoring)
               return refused(reason: :invalid_generated_admission)
             end
-
-            @spec = pinned(path: @request[:spec_path], expected: @request[:spec_sha256])
-            @prelude = pinned(path: @request[:prelude_path], expected: @request[:prelude_sha256])
-            return refused(reason: :invalid_verification_fixture) unless @spec.is_a?(String) && !@spec.strip.empty? && @prelude.is_a?(String)
 
             { success: true }
           end
@@ -183,11 +223,23 @@ module Legion
 
           def scope_identity?
             return false unless @scope.is_a?(Hash) && @scope[:source] == 'operator'
+            return false unless @scope[:objective].is_a?(String) && !@scope[:objective].strip.empty?
+            return fixture_identity? if @request[:mode] == 'baseline' && @scope.key?(:asset)
+
             return false unless @scope[:repository].is_a?(String) && @scope[:repository].match?(%r{\A[\w.-]+/[\w.-]+\z})
             return false unless @scope[:base_revision].is_a?(String) && @scope[:base_revision].match?(/\A[a-f0-9]{40}\z/)
-            return false unless @scope[:objective].is_a?(String) && !@scope[:objective].strip.empty?
 
             true
+          end
+
+          def fixture_identity?
+            asset = @scope[:asset]
+            return false unless asset.is_a?(Hash) && asset.keys.sort == %i[id kind sha256]
+            return false unless %w[qualification_fixture behavioral_fixture].include?(asset[:kind]) && checksum?(value: asset[:sha256])
+            return false unless asset[:id].is_a?(String) && asset[:id].match?(/\A[\w.-]{1,128}\z/)
+            return false if @scope.key?(:repository) || @scope.key?(:base_revision)
+
+            @scope[:files].is_a?(Array) && @scope[:files].any? { |row| row.is_a?(Hash) && row[:path] == @request[:path] && row[:sha256] == asset[:sha256] }
           end
 
           def manifest_entry?(entry:)
@@ -227,10 +279,13 @@ module Legion
           end
 
           def binding_record
+            return baseline_binding if baseline_seed?
+
             { request: @request, scope: @scope, runner_scope_sha256: Digest::SHA256.hexdigest(@runner_scope),
               case_id: @case_id, candidate_id: @candidate_id, source_digests: source_digests(sources: @sources),
               candidate_digests: source_digests(sources: @candidate), admission: @admission, policy: @policy,
               limits: @limits,
+              repair: @repair_policy,
               verifier: { name:          'Legion::Extensions::Eval::Client#review_generated',
                           source_sha256: Digest::SHA256.file(__FILE__).hexdigest } }
           end
@@ -286,8 +341,8 @@ module Legion
             result(record: record, path: path)
           end
 
-          def publish_record(record:)
-            path = File.join(@root, "verification-record-#{record[:verification_id]}.json")
+          def publish_record(record:, kind: 'verification')
+            path = File.join(@root, "#{kind}-record-#{record[:"#{kind}_id"]}.json")
             bytes = json_dump(record)
             if File.exist?(path)
               raise IOError, 'A verification identity changed' unless read(path: path, limit: @limits[:input_bytes] * 8) == bytes
@@ -314,6 +369,10 @@ module Legion
           end
 
           def consumed_binding?(record:)
+            consumed_source_binding?(record: record) && consumed_qualification?(record: record)
+          end
+
+          def consumed_source_binding?(record:)
             binding = record[:binding]
             return false unless binding.is_a?(Hash) && valid_request?(request: binding[:request])
             return false unless record[:candidate_sources].is_a?(Hash) && record[:candidate_sources].values.all?(String)
@@ -321,7 +380,7 @@ module Legion
             return false unless digest(value: [binding[:case_id], record[:candidate_sources]]) == binding[:candidate_id]
             return false unless consumed_inputs?(binding: binding)
 
-            consumed_qualification?(record: record)
+            true
           end
 
           def consumed_qualification?(record:)
@@ -336,7 +395,8 @@ module Legion
 
           def consumed_inputs?(binding:)
             request = binding[:request]
-            %i[scope proposal spec prelude].each do |name|
+            names = request[:mode] == 'baseline' ? %i[scope spec prelude suite] : %i[scope proposal spec prelude]
+            names.each do |name|
               bytes = read(path: request[:"#{name}_path"], limit: @limits[:input_bytes])
               return false unless bytes && Digest::SHA256.hexdigest(bytes) == request[:"#{name}_sha256"]
               return false if name == :scope && digest(value: json_load(bytes)) != digest(value: binding[:scope])
@@ -353,7 +413,18 @@ module Legion
 
           def result(record:, path:)
             passed = record[:qualified] == true && record[:approved] == true
-            { success: passed, status: passed ? :verified : :rejected, reason: passed ? :independent_verification : :verification_failed,
+            review_held = record[:qualified] == true && record[:approved] == false
+            status = if passed
+                       :verified
+                     else
+                       (review_held ? :review_held : :rejected)
+                     end
+            reason = if passed
+                       :independent_verification
+                     else
+                       (review_held ? :independent_review_not_approved : :verification_failed)
+                     end
+            { success: passed, status: status, reason: reason,
               candidate_id: @candidate_id, verification_id: record[:verification_id], artifact: File.basename(path),
               qualified: record[:qualified], approved: record[:approved] }
           end
@@ -363,6 +434,7 @@ module Legion
             return false unless settings[:local_verification][:enabled] == true && json_dump(settings[:local_verification][:request]) == json_dump(@request)
             return false unless json_dump(settings[:canary]) == @runner_scope && review_policy == @policy
             return false unless settings[:canary_limits] == @limits
+            return false unless json_dump(settings[:local_verification][:repair]) == json_dump(@repair_policy)
             return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root
 
             @watched.all? do |path, checksum|

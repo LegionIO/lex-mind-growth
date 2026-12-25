@@ -76,6 +76,38 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local can
     expect(described_class.run_growth_cycle).to include(success: false, canary: state, verification: verification)
   end
 
+  it 'admits a baseline without a fictitious proposal, canary receipt or legacy Git scope' do
+    policy[:enabled] = true
+    request[:mode] = 'baseline'
+    growth[:canary] = nil
+    growth[:local_adoption] = { enabled: true, worker_id: 'trial-worker', verification_id: 'e' * 64 }
+    evaluation = { success: true, status: :baseline_recorded, assessment_status: :failed, evaluation_id: 'd' * 64,
+                   qualified: false, approved: false }
+    expect(Legion::Extensions::MindGrowth::Helpers::Canary).not_to receive(:new)
+    expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
+    expect(Legion::Extensions::MindGrowth::Runners::Proposer).not_to receive(:propose_concept)
+    allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
+    expect(verifier).to receive(:verify).with(request: request, canary: nil).and_return(evaluation)
+
+    result = described_class.run_growth_cycle
+
+    expect(result).to include(success: true, verification: evaluation)
+    expect(result[:trace][:steps]).to contain_exactly(evaluation.merge(step: :local_verification))
+    expect(result).not_to have_key(:canary)
+    expect(request).not_to have_key(:proposal_path)
+    expect(request).not_to have_key(:proposal_sha256)
+    expect(result).not_to have_key(:adoption)
+  end
+
+  it 'does not admit an unknown external mode through a held canary' do
+    policy[:enabled] = true
+    request[:mode] = 'unexpected'
+    state.replace(success: false, status: :held, reason: :not_started, generated: false)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).not_to receive(:new)
+
+    expect(described_class.run_growth_cycle).to include(success: false, error: :not_started, canary: state)
+  end
+
   it 'does not substitute generated-candidate verification for a busy canary' do
     policy[:enabled] = true
     state.replace(success: false, reason: :assessment_busy)
@@ -147,5 +179,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local can
     expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
 
     expect(described_class.run_growth_cycle).to include(success: false, adoption: include(success: false, reason: :candidate_not_approved))
+  end
+
+  it 'keeps ungraded repair stages separate from adoption even when adoption is enabled' do
+    policy[:enabled] = true
+    growth[:local_adoption] = { enabled: true, worker_id: 'trial-worker', verification_id: 'd' * 64 }
+    allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
+    expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
+
+    %i[revision_generated revision_ready].each do |status|
+      verification = { success: true, status: status, qualified: false, approved: false, generation_id: 'e' * 64 }
+      allow(verifier).to receive(:verify).and_return(verification)
+
+      result = described_class.run_growth_cycle
+
+      expect(result).to include(success: true, verification: verification, canary: state)
+      expect(result).not_to have_key(:adoption)
+    end
   end
 end

@@ -53,7 +53,7 @@ module Legion
               bytes = json_dump(manifest)
               write_once(path: manifest_path(id: id), bytes: bytes)
               pointer = { generation_id: id, verification_id: verification_id, manifest_sha256: Digest::SHA256.hexdigest(bytes), rollback_target: parent }
-              publish(pointer: pointer)
+              pointer = publish(pointer: pointer)
               evidence(pointer: pointer, status: :selected)
             end
           rescue Rejected => e
@@ -61,24 +61,33 @@ module Legion
             { success: false, status: :held, reason: :adoption_rejected, error: e.message }
           end
 
-          def rollback(**)
+          def rollback(expected_generation_id: nil, **)
             prepare!
             locked do
               previous = selection
+              raise Rejected, 'An expected generation identity is required' unless checksum?(value: expected_generation_id)
+
+              if previous && previous[:rolled_back_from] == expected_generation_id
+                authorize!(verification_id: previous[:verification_id])
+                verified!(verification_id: previous[:verification_id])
+                return evidence(pointer: previous, status: :already_rolled_back)
+              end
               raise Rejected, 'No selected generation to roll back' unless previous && previous[:generation_id]
+              raise Rejected, 'The selected generation changed' unless previous[:generation_id] == expected_generation_id
 
               authorize!(verification_id: previous[:verification_id])
               verified!(verification_id: previous[:verification_id])
 
               target = generation(pointer: previous)[:rollback_target]
-              pointer = { generation_id: target, verification_id: previous[:verification_id], rollback_target: nil }
+              pointer = { generation_id: target, verification_id: previous[:verification_id], rollback_target: nil,
+                          rolled_back_from: expected_generation_id }
               if target
                 bytes = read!(path: manifest_path(id: target))
                 pointer[:manifest_sha256] = Digest::SHA256.hexdigest(bytes)
                 pointer[:rollback_target] = json_load(bytes).fetch(:rollback_target)
                 generation(pointer: pointer)
               end
-              publish(pointer: pointer)
+              pointer = publish(pointer: pointer)
               evidence(pointer: pointer, status: :rolled_back)
             end
           rescue Rejected => e
@@ -197,7 +206,7 @@ module Legion
           end
 
           def selection
-            path = File.join(@directory, 'selected.json')
+            path = selection_path
             return unless File.exist?(path)
 
             row = json_load(read!(path: path))
@@ -235,19 +244,23 @@ module Legion
               file.flush
               file.fsync
             end
-            File.rename(temporary, File.join(@directory, 'selected.json'))
+            File.rename(temporary, selection_path)
             File.open(@directory, File::RDONLY, &:fsync)
+            row
           end
 
           def evidence(pointer:, status:)
-            id = pointer&.fetch(:generation_id)
-            manifest = id && generation(pointer: pointer)
+            selected = pointer || {}
+            id = selected[:generation_id]
+            manifest = id ? generation(pointer: selected) : {}
             { success: true, status: status, worker_id: @policy[:worker_id], generation_id: id,
-              parent_generation_id: manifest && manifest[:parent_generation_id], rollback_target: pointer&.fetch(:rollback_target),
-              verification_id: pointer ? pointer[:verification_id] : @policy[:verification_id], candidate_id: manifest && manifest[:candidate_id],
-              source_sha256: manifest ? manifest[:source_sha256] : Digest::SHA256.file(baseline_path).hexdigest,
-              candidate_sha256: manifest && manifest[:candidate_sha256], selected_manifest_path: id && manifest_path(id: id),
-              selected_manifest_sha256: pointer && pointer[:manifest_sha256] }
+              worker_store_path: @root, selection_path: selection_path, selection_id: selected[:selection_id],
+              parent_generation_id: manifest[:parent_generation_id], rollback_target: selected[:rollback_target],
+              rolled_back_from: selected[:rolled_back_from],
+              verification_id: selected.fetch(:verification_id, @policy[:verification_id]), candidate_id: manifest[:candidate_id],
+              source_sha256: manifest.fetch(:source_sha256) { Digest::SHA256.file(baseline_path).hexdigest },
+              candidate_sha256: manifest[:candidate_sha256], selected_manifest_path: id && manifest_path(id: id),
+              selected_manifest_sha256: selected[:manifest_sha256] }
           end
 
           def read!(path:)
@@ -281,6 +294,7 @@ module Legion
           def baseline_path = File.expand_path('canary_practice.rb', __dir__)
           def source_path(id:) = File.join(@directory, "generation-#{id}.rb")
           def manifest_path(id:) = File.join(@directory, "generation-#{id}.json")
+          def selection_path = File.join(@directory, 'selected.json')
         end
       end
     end
