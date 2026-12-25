@@ -12,7 +12,7 @@ module Legion
           def verification_reviews(binding:)
             return canonical_reviews(binding: binding, review_candidate: true) if canonical_baseline_request?(request: @request)
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true, measured_review_context: true)
+            evaluator = spec_evaluator(measured_review_context: true)
             before = review(evaluator: evaluator, sources: @sources, arm: :baseline)
             return refused(reason: :stale_verification) unless current?
 
@@ -56,8 +56,7 @@ module Legion
           end
 
           def canonical_evaluator(packet:)
-            Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true, measured_review_context: true,
-                                                 source_snapshot: packet[:source_snapshot])
+            spec_evaluator(source_snapshot: packet[:source_snapshot], measured_review_context: true)
           end
 
           def verification_code(sources:)

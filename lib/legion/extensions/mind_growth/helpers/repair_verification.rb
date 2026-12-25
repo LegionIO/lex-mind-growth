@@ -161,7 +161,7 @@ module Legion
           def fixture_repair_reviews(binding:)
             return canonical_reviews(binding: binding, review_candidate: false) if canonical_baseline_request?(request: @request)
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true)
+            evaluator = spec_evaluator
             before = evaluate_repair_behavior(evaluator: evaluator, sources: @sources)
             return refused(reason: :stale_verification) unless current?
 

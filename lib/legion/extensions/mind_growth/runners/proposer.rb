@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'ripper'
 require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
@@ -37,23 +38,26 @@ module Legion
             profile.merge(success: true, recommendations: recommendations.first(limit))
           end
 
-          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, **)
+          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, helpers: nil, runner_methods: nil, **)
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
+            declaration = declared_interface(helpers: helpers, runner_methods: runner_methods, enrich: enrich)
+            return { success: false, error: :invalid_declaration } if declaration == false
+
             enrich = proposals[:enrich] if enrich.nil?
             cat          = category&.to_sym || suggest_category(targets: proposals[:target_distribution])
             gem_name     = name || "lex-#{SecureRandom.hex(4)}"
             mod_name     = derive_module_name(gem_name)
             desc         = description || "Proposed #{cat} extension"
 
-            redundancy = check_redundancy(gem_name, desc)
+            redundancy = check_redundancy(gem_name, desc, semantic: declaration.nil?)
             if redundancy[:redundant]
               log.info "[mind_growth:proposer] rejected redundant: #{gem_name} (#{redundancy[:score]})"
               return { success: false, error: :redundant, similar_to: redundancy[:similar_to],
                        score: redundancy[:score] }
             end
 
-            enrichment = enrich ? enrich_proposal(gem_name, cat, desc) : {}
+            enrichment = declaration || (enrich ? enrich_proposal(gem_name, cat, desc) : {})
 
             proposal = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
               name:           gem_name,
@@ -120,6 +124,67 @@ module Legion
           end
 
           private
+
+          def declared_interface(helpers:, runner_methods:, enrich:)
+            return if helpers.nil? && runner_methods.nil?
+            return false unless enrich == false
+
+            helper_rows = declared_helpers(values: helpers.nil? ? [] : helpers)
+            runner_rows = declared_methods(values: runner_methods.nil? ? [] : runner_methods)
+            return false unless helper_rows && runner_rows && (helper_rows.any? || runner_rows.any?)
+
+            { helpers: helper_rows, runner_methods: runner_rows }
+          end
+
+          def declared_helpers(values:)
+            return unless values.is_a?(Array)
+
+            rows = values.map do |value|
+              item = declaration_fields(value: value, allowed: %i[name methods])
+              next unless item && declaration_name?(value: item[:name])
+
+              methods = declared_methods(values: item.fetch(:methods, []))
+              { name: item[:name].dup, methods: methods } if methods
+            end
+            rows if unique_declaration?(rows: rows)
+          end
+
+          def declared_methods(values:)
+            return unless values.is_a?(Array)
+
+            rows = values.map do |value|
+              item = declaration_fields(value: value, allowed: %i[name params])
+              next unless item && declaration_name?(value: item[:name])
+
+              params = item.fetch(:params, [])
+              next unless params.is_a?(Array) && params.uniq == params && params.all? { |name| declaration_parameter?(value: name) }
+
+              { name: item[:name].dup, params: params.map(&:dup) }
+            end
+            rows if unique_declaration?(rows: rows)
+          end
+
+          def declaration_fields(value:, allowed:)
+            return unless value.is_a?(Hash) && value.keys.all? { |key| key.is_a?(String) || key.is_a?(Symbol) }
+
+            keys = value.keys.map(&:to_sym)
+            return unless keys.uniq.size == keys.size && keys.include?(:name) && (keys - allowed).empty?
+
+            value.transform_keys(&:to_sym)
+          end
+
+          def unique_declaration?(rows:)
+            rows.none?(nil) && rows.map { |row| row[:name] }.uniq.size == rows.size
+          end
+
+          def declaration_name?(value:)
+            value.is_a?(String) && value.ascii_only? && value.match?(/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/) &&
+              Ripper.lex(value).dig(0, 1) == :on_ident
+          end
+
+          def declaration_parameter?(value:)
+            value.is_a?(String) && value.ascii_only? && value.match?(/\A[a-z_][a-z0-9_]*\z/) && Ripper.lex(value).dig(0, 1) == :on_ident
+          end
 
           def proposal_store
             current = @proposal_store.get
@@ -233,12 +298,13 @@ module Legion
             PROMPT
           end
 
-          def check_redundancy(name, description)
+          def check_redundancy(name, description, semantic: true)
             existing = proposal_store.all
             return { redundant: false } if existing.empty?
 
             exact = existing.find { |p| p.name == name }
             return { redundant: true, similar_to: exact.name, score: 1.0 } if exact
+            return { redundant: false } unless semantic
 
             check_redundancy_with_llm(name, description, existing) || { redundant: false }
           end

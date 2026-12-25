@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'tmpdir'
+require 'fileutils'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
   let(:client) { Legion::Extensions::MindGrowth::Client.new }
@@ -29,8 +30,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
   before do
     proposer.instance_variable_get(:@proposal_store).set(nil)
     stub_const('Legion::Extensions::Exec', Module.new do
-      def self.remote_invocable? = false
-      def self.mcp_tools? = false
+      def self.remote_invocable? = true
+      def self.mcp_tools? = true
       def self.settings = { enabled: true }
     end)
     stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
@@ -126,23 +127,33 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
     expect(client.build_status(proposal_id: proposal_id)).to include(status: :approved)
   end
 
-  it 'uses the configured destination for the local build and rejects stale permission before writing a model response' do
+  it 'uses the configured destination and honors withdrawn operation approval before writing a model response' do
     client.approve_proposal(proposal_id: proposal_id)
-    Dir.mkdir(File.join(project, 'lib'))
-    Dir.mkdir(File.join(project, 'lib', 'runners'))
     target = File.join(project, 'lib', 'runners', 'test.rb')
     previous = "def review = :waiting\n"
-    File.write(target, previous)
     builder = Legion::Extensions::MindGrowth::Runners::Builder
+    allow(builder).to receive(:scaffold_stage) do
+      FileUtils.mkdir_p(File.dirname(target))
+      File.write(target, previous)
+      File.write(File.join(project, 'Gemfile'), "source 'https://rubygems.org'\n")
+      File.write(File.join(project, 'Gemfile.lock'), "unit dependency fixture\n")
+      { success: true, stage: :scaffold, path: project }
+    end
+    allow(verifier).to receive(:prepare_project) do
+      { success: true, created_lock: false,
+        gemfile_sha256: Digest::SHA256.file(File.join(project, 'Gemfile')).hexdigest,
+        lock_sha256: Digest::SHA256.file(File.join(project, 'Gemfile.lock')).hexdigest }
+    end
     allow(builder).to receive(:llm_connected?).and_return(true)
     allow(builder).to receive(:model_text) do
-      allow(Legion::Extensions::Exec).to receive(:mcp_tools?).and_return(true)
+      client.reject_proposal(proposal_id: proposal_id)
       'def review = :changed'
     end
     expect(verifier).not_to receive(:verify_project)
     result = client.build_approved_extension(proposal_id: proposal_id, base_path: Dir.pwd)
-    expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :stale_workspace))
-    expect(result[:proposal]).to include(status: :build_failed, unavailable_stage: { stage: :implement, reason: :stale_workspace })
+    expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :not_approved))
+    expect(result).to include(success: false, error: :not_approved)
+    expect(result[:proposal]).to include(status: :rejected)
     expect(File.read(target)).to eq(previous)
   end
 
@@ -155,14 +166,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
     expect(Dir.children(project)).to be_empty
   end
 
-  it 'requires local-only execution and disabled MCP exposure' do
-    approve
-    allow(Legion::Extensions::Exec).to receive(:remote_invocable?).and_return(true)
-    expect(inspect_project[:project]).to include(error: :local_only)
-    allow(Legion::Extensions::Exec).to receive(:remote_invocable?).and_return(false)
-    allow(Legion::Extensions::Exec).to receive(:mcp_tools?).and_return(true)
-    expect(inspect_project[:project]).to include(error: :local_only)
+  it 'uses the approved operation and project scope when both fleet exposure settings are enabled' do
+    expect(inspect_project[:project]).to include(success: false, error: :not_approved)
     expect(verifier).not_to have_received(:verify_project)
+    approve
+    expect(inspect_project[:project]).to include(success: true, path: project)
+    expect(verifier).to have_received(:verify_project).once.with(path: project)
   end
 
   it 'honors Exec being disabled on a local host' do

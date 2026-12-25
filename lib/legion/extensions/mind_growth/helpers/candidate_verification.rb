@@ -51,7 +51,7 @@ module Legion
             return prepared unless prepared[:success]
 
             @policy = review_policy
-            return refused(reason: :trusted_specs_required) unless @policy[:validation].is_a?(Hash) && @policy[:validation][:run_specs] == true
+            return refused(reason: :spec_execution_required) unless @policy[:validation].is_a?(Hash) && @policy[:validation][:run_specs] == true
 
             binding = binding_record
             return preview_baseline(binding: binding) if read_only

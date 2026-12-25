@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.39
+**Version** 0.3.40
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -614,6 +614,13 @@ client.validate_fitness(extensions: [
 # => { success: true, ranked: [...], prune_candidates: 0, improvement_candidates: 1 }
 ```
 
+With `enrich: false`, `propose_concept` accepts explicit `helpers` and
+`runner_methods` declarations for ordinary Codegen scaffolding. A helper has
+`name` and optional `methods`; each method has `name` and optional `params` containing
+bare parameter names. For example, `runner_methods: [{ name: 'observe', params:
+['value'] }]` declares a target without supplying source or granting approval.
+Omitting both fields keeps the existing proposal behavior.
+
 ## Autonomous Build Policy
 
 Unattended builds are disabled by default. Move both settings from the former
@@ -717,6 +724,18 @@ and a loaded local-only Exec verifier. It never falls back to the current
 directory, the legacy installation path or a caller-supplied base path.
 Codegen supplies scaffolding and structural validation.
 
+The strict build path requires optional Eval 0.3.35 project review and Exec 0.1.15
+project preparation. It collects the complete candidate batch, reviews it in a
+private project snapshot with the approved project checks, and verifies exact
+source, test, and project digests before publishing implementation bytes. Native
+Exec checks then precede structural validation and registration.
+
+An operator-supplied implementation needs an explicit `implementation` grant
+containing `mode: 'operator_supplied'`, the actual `proposal_id`, the complete
+`files_sha256` inventory, and its `project_sha256`. The grant refers to the
+configured project and requires owner approval. Existing source stays intact
+through independent review; the builder rechecks the grant and project inputs.
+
 An approved build cannot target the running checkout, even when its parent
 is the configured root. The builder rechecks the workspace between stages
 and before writing an implementation. A preflight refusal leaves the proposal
@@ -736,14 +755,169 @@ When a required component is missing, `success` is false. Inspect
 failures still use the configured retry budget. A failed preflight leaves the
 proposal untouched. A failure after the build starts sets `:build_failed`.
 
+### Run a reviewed operator scaffold and build
+
+`extensions.mind_growth.approved_build` defaults to `{ enabled: false, request:
+nil }`. Its two intents use the existing Growth cycle and native Runner. They
+accept declarations and pinned input identities, not source text, caller-selected
+project paths, supplied test results or an approval receipt. The implementation
+for this workflow is supplied by the operator; Codegen creates its scaffold.
+
+Use an initialized local LegionIO host with Codegen, Eval project review, local
+Exec verification and the Self registry available as described above. Create an
+owner-controlled workspace outside the host checkout and working directory.
+Run the host from its normal directory, not from the generated project. Keep
+`canary: nil` and `local_verification.enabled: false` for this workflow.
+Configure the normal independent Eval review route as well. Owner approval does
+not replace that review or its configured model calls.
+
+First review the complete declaration. Set the local Ruby variable
+`owner_decision` to the actual decision, the string `"approved"` or `"rejected"`;
+the example deliberately supplies no decision. These snippets prepare input
+identities and do not perform a review or prove that a build ran. Hash keys are
+sorted recursively by their string form; array order and explicit `nil` values
+are retained. The review scope covers exactly `intent`, `declaration`,
+`implementation` and `scaffold_ref`.
+
+```ruby
+require 'digest/sha2'
+require 'legion/json'
+require 'legion/extensions/mind_growth/helpers/verified_build'
+
+canonical = lambda do |value|
+  case value
+  when Hash
+    value.sort_by { |key, _| key.to_s }.to_h.transform_values { |item| canonical.call(item) }
+  when Array then value.map { |item| canonical.call(item) }
+  else value
+  end
+end
+digest = ->(value) { Digest::SHA256.hexdigest(Legion::JSON.dump(canonical.call(value))) }
+review_scope = ->(request) { request.slice(:intent, :declaration, :implementation, :scaffold_ref) }
+
+declaration = {
+  name: 'lex-label-tools', category: 'communication',
+  description: 'Utilities for user-supplied labels.', helpers: [],
+  runner_methods: [{ name: 'normalize', params: ['value'] }]
+}
+scaffold_request = {
+  request_id: 'labels-scaffold-1', intent: 'scaffold_operator_project',
+  declaration: declaration, implementation: nil, scaffold_ref: nil
+}
+scaffold_request[:review] = {
+  decision: owner_decision, scope_sha256: digest.call(review_scope.call(scaffold_request))
+}
+```
+
+Merge the following subtree into the host's normal startup settings, retaining
+its other configuration. Both build opt-ins must be true. Exec's remote and MCP
+execution controls must be false. The request has exactly six keys, including
+the two explicit `nil` inputs above.
+
+```ruby
+workspace_root = File.realpath('/srv/legion-generated')
+configuration = {
+  extensions: {
+    mind_growth: {
+      enabled: true, autonomous_build: true, base_path: workspace_root,
+      canary: nil, local_verification: { enabled: false },
+      approved_build: { enabled: true, request: scaffold_request }
+    }
+  }
+}
+puts Legion::JSON.dump(configuration)
+```
+
+Start or restart the host through its existing startup interface. Confirm its
+effective `Legion::Settings[:extensions][:mind_growth]` contains the intended
+workspace, opt-ins and request ID. The normal Growth timer consumes that request;
+an authorized local operator can also dispatch its existing runner in the
+initialized host:
+
+```ruby
+reply = Legion::Runner.run(
+  runner_class: Legion::Extensions::MindGrowth::Runners::Orchestrator,
+  function: :run_approved_build, args: {}
+)
+scaffold_result = reply.fetch(:result)
+```
+
+Retain the real successful scaffold result: `request_id`, `record_sha256`,
+`proposal_id`, `project_path`, and inventories. Its project directory must have
+been empty. A scaffold completion is not a tested build. Choose the accurate
+category and all required helper/runner declarations before scaffolding; the
+second intent must retain that exact declaration and actual proposal UUID.
+
+Implement only the scaffold's eligible `lib/.../runners/*.rb` and
+`lib/.../helpers/*.rb` files, excluding `client.rb` and `version.rb`. Additional
+Ruby specs under `spec/` are allowed. Preserve every other scaffold file and
+existing spec; keep the declared signatures and runner return contract. Add
+behavioral tests rather than replacing the generated interface checks. Do not
+remove files, change dependencies or add other files.
+Review that complete implementation and its tests, then set `owner_decision`
+from this separate review and prepare a new request ID:
+
+```ruby
+project = File.realpath(scaffold_result.fetch(:project_path))
+files = Legion::Extensions::MindGrowth::Helpers::VerifiedBuild.inventory(path: project)
+build_request = {
+  request_id: 'labels-build-1', intent: 'build_operator_supplied',
+  declaration: declaration,
+  scaffold_ref: scaffold_result.slice(:request_id, :record_sha256),
+  implementation: {
+    mode: 'operator_supplied', files_sha256: files, project_sha256: digest.call(files)
+  }
+}
+build_request[:review] = {
+  decision: owner_decision, scope_sha256: digest.call(review_scope.call(build_request))
+}
+configuration[:extensions][:mind_growth][:approved_build][:request] = build_request
+puts Legion::JSON.dump(configuration)
+```
+
+Load this second request through the same startup settings and consume it through
+the same timer or Runner. `implementation` here has exactly three keys: the host
+restores the scaffold's UUID and adds it for the strict Builder. Use the returned
+scaffold record digest unchanged; hashing the displayed reply is not equivalent.
+
+Dependencies must already be installed in the Ruby/Gem environment used by the
+host. Development path entries in another bundle do not install those gems.
+When the scaffold has no `Gemfile.lock`, leave it absent during input enrollment:
+BUILD invokes Exec's offline `bundle lock --local`, then frozen `bundle check`.
+Do not create a new project lock in an earlier manual test or preparation step.
+Preparation fetches no packages. Only that inventoried lockfile addition is
+permitted during preparation; an existing recorded lock must remain unchanged.
+Missing gems, source/configuration drift or unexpected inventoried files stop
+the operation. Build completion requires independent Eval review, nonempty
+RSpec, clean lint, structural validation, then registry registration.
+
+Owner review does not bypass risk or governance. Blocked or human-required risk
+fails this command; governance-required risk returns `task.delayed` until real
+ballots satisfy quorum. Replaying the unchanged request retains its actual UUID.
+No votes or independent approval are inferred from `review.decision`.
+
+| Runtime status | Meaning |
+| --- | --- |
+| `task.completed` | The requested intent completed. For a build, inspect the pipeline and `:passing` proposal; scaffold-only completion does not establish this. |
+| `task.delayed` | The current intent awaits real governance; no new scaffold/build stage starts. |
+| `task.failed` | Inspect `error` and any pipeline stage/error data. A failed build does not qualify for registration or activation. |
+| `task.skipped` | A consumed request replayed its saved result; `original_status` retains the original outcome. |
+
+A consumed request ID cannot be reused with changed inputs
+(`operator_request_drift`). Replays do not start another build or model call;
+an incomplete claimed operation remains held rather than silently restarting.
+While `approved_build.enabled` is true, this command owns the Growth cycle and
+does not fall through to ordinary autonomous work. Completion does not authorize
+deployment or phase activation.
+
 ### Verify an existing approved project
 
-On a trusted local verification host, set `extensions.mind_growth.base_path`
-to the workspace containing the approved project outside the daemon working
-tree. Exec 0.1.11 requires `extensions.exec.remote_invocable` and
-`extensions.exec.mcp_tools` both set to `false`. These are execution controls.
-Review the project's contents, configuration and installed dependencies
-before authorizing the check.
+Set `extensions.mind_growth.base_path` to the workspace containing the approved
+project outside the daemon working tree. Local verification uses the current
+operation's approved proposal, project scope, and execution policy. Ordinary
+remote/MCP availability settings remain unchanged; restricted verification
+methods retain their method-specific exposure rules. Review the project's
+contents, configuration, and installed dependencies before authorizing the check.
 
 ```ruby
 result = client.validate_proposal(proposal_id: proposal_id, verify_project: true)
@@ -758,9 +932,9 @@ errors outside examples and a clean lint report qualifies. Missing or partial
 reports do not count. The check never advances the proposal to `:passing`
 or registers it. The public validation runner still checks metadata only.
 
-On Exec 0.1.11, an approved build uses the same verifier after implementation.
-Older Exec versions retain their original install and test stages. They cannot
-provide the separate local verification operation.
+An owner-approved build uses the same scoped verifier after implementation.
+Strict builds also require the project-review and preparation APIs above.
+Manual `build_extension` calls retain their existing workflow.
 
 ### Scope an unattended correction
 

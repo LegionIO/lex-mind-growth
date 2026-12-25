@@ -3,6 +3,7 @@
 require 'legion/extensions/mind_growth/helpers/model_response'
 require 'legion/extensions/mind_growth/helpers/build_pipeline'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/verified_build'
 require 'legion/extensions/mind_growth/runners/proposer'
 
 module Legion
@@ -14,7 +15,9 @@ module Legion
 
           extend self
 
-          def build_extension(proposal_id:, base_path: nil, require_verifier: false, **)
+          def build_extension(proposal_id:, base_path: nil, require_verifier: false, implementation: nil, **)
+            return { success: false, error: :verified_build_required } if implementation && !require_verifier
+
             proposal = find_proposal(proposal_id)
             unless proposal
               log.warn "operation=build_extension proposal_id=#{proposal_id} reason=not_found"
@@ -35,7 +38,12 @@ module Legion
             log.debug { "operation=build_extension proposal_id=#{proposal_id} extension=#{proposal.name} stage=#{pipeline.stage}" }
             proposal.transition!(:building)
             persist_proposal(proposal)
-            run_stages(pipeline: pipeline, workspace: workspace, proposal: proposal, base_path: target.fetch(:path))
+            verified = if require_verifier
+                         Legion::Extensions::MindGrowth::Helpers::VerifiedBuild.new(
+                           proposal: proposal, path: ext_path(proposal, target.fetch(:path)), implementation: implementation
+                         )
+                       end
+            run_stages(pipeline: pipeline, workspace: workspace, proposal: proposal, base_path: target.fetch(:path), verified: verified)
 
             return rejected_build(proposal: proposal, pipeline: pipeline) if proposal.status == :rejected
 
@@ -64,17 +72,28 @@ module Legion
             { success: true, path: path }
           end
 
-          def run_stages(pipeline:, workspace:, proposal:, base_path:)
+          def run_stages(pipeline:, workspace:, proposal:, base_path:, verified: nil)
             current = lambda do
               next workspace.writable? if workspace
 
               proposal.status == :building && !Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.working_project?(path: ext_path(proposal, base_path))
             end
-            pipeline.run_stage!(stage: :scaffold, current: current) { scaffold_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :implement, current: current) { implement_stage(proposal, base_path, &current) }
-            pipeline.run_stage!(stage: :test, current: current) { workspace ? workspace.verify(status: :building) : test_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :validate, current: current) { validate_stage(proposal, base_path) }
-            pipeline.run_stage!(stage: :register, current: current) { register_stage(proposal) }
+            pipeline.run_stage!(stage: :scaffold, current: current) do
+              verified ? verified.scaffold { scaffold_stage(proposal, base_path) } : scaffold_stage(proposal, base_path)
+            end
+            pipeline.run_stage!(stage: :implement, current: current) do
+              if verified
+                verified.implement(targets: implementation_targets(ext_path(proposal, base_path)), current: current) do |file|
+                  implementation_source(file_path: file, proposal: proposal)
+                end
+              else
+                implement_stage(proposal, base_path, &current)
+              end
+            end
+            checked = -> { current.call && (!verified || verified.current?) }
+            pipeline.run_stage!(stage: :test, current: checked) { workspace ? workspace.verify(status: :building) : test_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :validate, current: checked) { validate_stage(proposal, base_path) }
+            pipeline.run_stage!(stage: :register, current: checked) { register_stage(proposal) }
           end
 
           def finish_build(proposal:, pipeline:)
@@ -258,6 +277,19 @@ module Legion
             runners = ::Dir.glob(::File.join(path, 'lib/**/runners/*.rb'))
             helpers = ::Dir.glob(::File.join(path, 'lib/**/helpers/*.rb'))
             (runners + helpers).reject { |f| f.end_with?('version.rb', 'client.rb') }
+          end
+
+          def implementation_source(file_path:, proposal:)
+            if codegen_from_gap_available?
+              return Legion::Extensions::Codegen::Runners::FromGap.implement_stub(file_path: file_path, context: proposal_context(proposal))
+            end
+            return { success: false, error: :llm_unavailable } unless llm_connected?
+
+            content = model_text(prompt: file_implementation_prompt(::File.read(file_path), proposal),
+                                 system: implementation_instructions, intent: { capability: :reasoning },
+                                 caller: { extension: 'lex-mind-growth', operation: 'build', phase: 'implement', class: name },
+                                 operation: :implement_with_model, proposal_id: proposal.id)
+            { success: true, code: extract_ruby_code(content) }
           end
 
           def implement_file(file_path, proposal, &)

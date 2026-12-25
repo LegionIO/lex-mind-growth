@@ -3,6 +3,7 @@
 require 'tmpdir'
 require 'fileutils'
 require 'legion/extensions/codegen/helpers/proposal'
+require 'legion/extensions/eval/helpers/spec_runner'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
@@ -43,8 +44,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
     stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::Proposal })
     stub_const('Legion::Extensions::Eval::Client', Class.new)
     allow(Legion::Extensions::Eval).to receive(:settings).and_return(review: { minimum_confidence: 0.5 })
-    allow(Legion::Extensions::Eval::Client).to receive(:new).with(trusted_specs: true, spec_evidence: true,
-                                                                  measured_review_context: true).and_return(evaluator)
+    allow(Legion::Extensions::Eval::Client).to receive(:new)
+      .with(spec_runner: instance_of(Legion::Extensions::Eval::Helpers::SpecRunner), measured_review_context: true).and_return(evaluator)
     allow(evaluator).to receive(:review_generated).and_return(baseline_review, candidate_review)
   end
 
@@ -54,6 +55,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
 
   def record_for(result)
     Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+  end
+
+  it 'requires the approved spec execution policy before review' do
+    Legion::Settings.with_overlay(codegen: { self_generate: { validation: { run_specs: false } } }) do
+      expect(verify).to include(success: false, reason: :spec_execution_required)
+    end
+    expect(evaluator).not_to have_received(:review_generated)
   end
 
   it 'uses identical frozen specs on exact original and Codegen-materialized bytes' do

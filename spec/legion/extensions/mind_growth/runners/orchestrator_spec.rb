@@ -119,11 +119,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       expect(eval_step[:evaluated]).to be > 0
     end
 
-    it 'builds low-risk approved proposals when forced' do
+    it 'does not let force bypass mandatory build verification for low-risk proposals' do
       result = orchestrator.run_growth_cycle(existing_extensions: low_risk_inventory, force: true)
       build_step = result[:trace][:steps].find { |s| s[:step] == :build }
       expect(build_step[:attempted]).to eq(1)
-      expect(File.read(File.join(@build_root, 'generated.rb'))).to eq('# generated scaffold')
+      expect(result[:success]).to be(false)
+      expect(build_step[:failed]).to eq(1)
+      expect(File.exist?(File.join(@build_root, 'generated.rb'))).to be(false)
     end
 
     it 'respects max_proposals parameter' do
@@ -274,15 +276,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       expect(proposal.status).to eq(:approved)
     end
 
-    it 'holds low scores unless forced, then writes only in the configured root' do
+    it 'holds low scores and still requires strict owner verification after force' do
       proposal = approved_proposal(category: :communication, score: 0.7)
       held = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id])
       expect(held[:held]).to contain_exactly(include(proposal_id: proposal.id, reason: :score_threshold))
       expect(Dir.children(@build_root)).to be_empty
 
       built = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id], force: true)
-      expect(built[:builds].first[:proposal][:status]).to eq(:build_failed)
-      expect(File.read(File.join(@build_root, 'generated.rb'))).to eq('# generated scaffold')
+      expect(built[:success]).to be(false)
+      expect(built[:builds].first[:proposal][:status]).to eq(:approved)
+      expect(File.exist?(File.join(@build_root, 'generated.rb'))).to be(false)
     end
 
     it 'requires governance quorum for medium risk even at high scores and with force' do
@@ -293,8 +296,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
 
       3.times { |index| governance.vote_on_proposal(proposal_id: proposal.id, vote: :approve, agent_id: "agent-#{index}") }
       built = orchestrator.build_autonomous_proposals(proposal_ids: [proposal.id])
-      expect(built[:builds].first[:proposal][:status]).to eq(:build_failed)
-      expect(File.exist?(File.join(@build_root, 'generated.rb'))).to be true
+      expect(built[:success]).to be(false)
+      expect(built[:builds].first[:proposal][:status]).to eq(:approved)
+      expect(File.exist?(File.join(@build_root, 'generated.rb'))).to be(false)
     end
 
     it 'honors rejected governance votes even for low-risk proposals' do

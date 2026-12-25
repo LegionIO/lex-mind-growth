@@ -55,7 +55,6 @@ module Legion
             return { success: false, error: :owner_approval_required } unless reviewed?(proposal: proposal)
             return { success: false, error: :exec_unavailable } unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.verifier_available?
             return { success: false, error: :disabled } if Legion::Extensions::Exec.settings[:enabled] == false
-            return { success: false, error: :local_only } if Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
 
             name = proposal.name.to_s.delete_prefix('lex-')
             return { success: false, error: :invalid_project } unless name.match?(/\A[a-z0-9][a-z0-9_-]*\z/)
@@ -132,9 +131,7 @@ module Legion
             return false unless reviewed?(proposal: @proposal)
             return false unless self.class.verifier_available?
             return false if @writing && self.class.working_project?(path: @path)
-            if Legion::Extensions::Exec.settings[:enabled] == false || Legion::Extensions::Exec.remote_invocable? || Legion::Extensions::Exec.mcp_tools?
-              return false
-            end
+            return false if Legion::Extensions::Exec.settings[:enabled] == false
             return false unless @proposal.equal?(Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(@proposal.id))
 
             directory = File.dirname(@path)

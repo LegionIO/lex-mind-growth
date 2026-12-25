@@ -6,7 +6,7 @@ require 'tmpdir'
 
 RSpec.describe 'Mind Growth with companion extensions' do
   it 'uses the installed verification, review and workflow contracts without enabling external work' do
-    versions = { 'lex-exec' => '0.1.11', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.20', 'lex-synapse' => '0.4.48',
+    versions = { 'lex-exec' => '0.1.15', 'lex-codegen' => '0.2.16', 'lex-eval' => '0.3.20', 'lex-synapse' => '0.4.48',
                  'lex-agentic-learning' => '0.1.17' }
     missing = versions.reject { |name, version| Gem.loaded_specs.key?(name) && Gem.loaded_specs.fetch(name).version >= Gem::Version.new(version) }
     if missing.any?
@@ -153,15 +153,21 @@ RSpec.describe 'Mind Growth with companion extensions' do
       Dir.mkdir(File.join(root, 'lex-unprepared'))
       proposal = approval.propose_concept(name: 'lex-unprepared', category: :communication, enrich: false)
       id = proposal.fetch(:proposal).fetch(:id)
-      raise 'unreviewed build admitted' unless approval.build_approved_extension(proposal_id: id)[:error] == :not_approved
-      approval.approve_proposal(proposal_id: id)
-      raise 'remote verifier admitted' unless approval.build_approved_extension(proposal_id: id)[:error] == :local_only
-      raise 'preflight wrote a scaffold' unless Dir.empty?(File.join(root, 'lex-unprepared'))
-      local = { mind_growth: { base_path: root }, exec: { remote_invocable: false, mcp_tools: false } }
+      local = { mind_growth: { base_path: root }, exec: { remote_invocable: true, mcp_tools: true } }
       Legion::Settings.with_overlay(extensions: local) do
+        raise 'ordinary fleet availability changed' unless Legion::Extensions::Exec.remote_invocable? && Legion::Extensions::Exec.mcp_tools?
+        raise 'unreviewed build admitted' unless approval.build_approved_extension(proposal_id: id)[:error] == :not_approved
+        approval.approve_proposal(proposal_id: id)
+        item = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(id)
+        workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace
+        allowed = workspace.new.prepare(proposal: item, writing: true, require_review: true)
+        raise 'approved local scope refused' unless allowed[:success] && allowed[:path] == File.realpath(root)
+        denied = workspace.new.prepare(proposal: item, base_path: File.dirname(root), writing: true, require_review: true)
+        raise 'outside local scope admitted' unless denied[:success] == false && denied[:error] == :invalid_base_path
         result = approval.validate_proposal(proposal_id: id, verify_project: true)
         raise "unprepared project accepted #{result.inspect}" unless result.dig(:project, :error) == :invalid_project
         raise 'verification promoted a proposal' unless approval.build_status(proposal_id: id)[:status] == :approved
+        raise 'preflight wrote a scaffold' unless Dir.empty?(File.join(root, 'lex-unprepared'))
       end
     RUBY
 

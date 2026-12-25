@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+
 RSpec.describe Legion::Extensions::MindGrowth::Client do
   subject(:client) { described_class.new }
 
@@ -95,12 +97,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Client do
     end
 
     it 'keeps a proposal with only a registry available out of the passing catalog' do
+      hide_const('Legion::Extensions::Codegen')
+      hide_const('Legion::Extensions::Exec')
       registry = Module.new
       stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', registry)
       allow(registry).to receive(:register_extension).and_return(success: true)
       propose_result = client.propose_concept(name: 'lex-build-e2e', category: :safety, description: 'build e2e')
       proposal_id    = propose_result[:proposal][:id]
-      build_result   = client.build_extension(proposal_id: proposal_id)
+      build_result = Dir.mktmpdir('client-build-', Etc.systmpdir) do |directory|
+        client.build_extension(proposal_id: proposal_id, base_path: File.realpath(directory))
+      end
       expect(build_result[:success]).to be false
       expect(build_result[:pipeline][:errors]).to contain_exactly(include(reason: :codegen_unavailable))
       expect(client.build_status(proposal_id: proposal_id)).to include(status: :build_failed)

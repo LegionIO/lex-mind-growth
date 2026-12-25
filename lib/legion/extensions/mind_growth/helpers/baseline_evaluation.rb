@@ -94,9 +94,14 @@ module Legion
           end
 
           def baseline_evaluator
-            return Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true) unless canonical_baseline_request?(request: @request)
+            return spec_evaluator unless canonical_baseline_request?(request: @request)
 
-            Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true, source_snapshot: @baseline_snapshot)
+            spec_evaluator(source_snapshot: @baseline_snapshot)
+          end
+
+          def spec_evaluator(source_snapshot: nil, measured_review_context: false)
+            runner = Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: source_snapshot)
+            Legion::Extensions::Eval::Client.new(spec_runner: runner, measured_review_context: measured_review_context)
           end
 
           def preview_baseline(binding:)

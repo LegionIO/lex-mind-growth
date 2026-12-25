@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.40] - 2026-12-25
+### Added
+- Carry explicit helper and runner declarations through ordinary proposal scaffolding, and require independent project review plus native build checks on the strict approved build path before registration. Support explicitly pinned existing implementation input without overwriting it or changing legacy manual defaults.
+- Add a default-off, one-use owner command on the existing growth cycle, retaining native proposal/scaffold identity across restarts and ordinary risk, governance, and owner-review requirements.
+
+### Fixed
+- Keep approved local verification available with normal remote/MCP capability settings while retaining operation, proposal, workload, root, and review checks. Bind identified operator requests and replay to independently obtained execution context, and use actual verifier services instead of host-trust switches.
+
 ## [0.3.39] - 2026-12-25
 ### Added
 - Allow explicitly enrolled task input to include the original enclosing method from the approved target. Verify the source, statement selector, method span, and excerpt digest before the existing input builder; retain the original edit scope and unchanged behavior when context is absent.

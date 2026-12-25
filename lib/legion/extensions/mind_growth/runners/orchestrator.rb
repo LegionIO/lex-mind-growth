@@ -10,6 +10,7 @@ require 'legion/extensions/mind_growth/helpers/canary'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
+require 'legion/extensions/mind_growth/helpers/operator_build_command'
 require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
@@ -35,6 +36,11 @@ module Legion
                        },
                        outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
                                   verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object } }
+            definition :run_approved_build,
+                       desc: 'Consume one explicitly reviewed local operator build request.',
+                       remote_invocable: false, mcp_exposed: false, inputs: {},
+                       outputs: { success: { type: :boolean }, status: { type: :string }, proposal_id: { type: :string },
+                                  request_id: { type: :string } }
           end
 
           def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
@@ -115,6 +121,15 @@ module Legion
             report
           end
 
+          def run_approved_build(**)
+            Legion::Extensions::MindGrowth::Helpers::OperatorBuildCommand.new.run
+          end
+
+          def build_approved_proposal(proposal_id:, implementation: nil, **)
+            options = implementation.nil? ? {} : { implementation: implementation }
+            Legion::Extensions::MindGrowth::Runners::Builder.build_extension(proposal_id: proposal_id, require_verifier: true, **options)
+          end
+
           def build_autonomous_proposals(proposal_ids:, base_path: nil, force: false, **)
             configuration = autonomous_build_path(base_path)
             unless configuration[:success]
@@ -129,7 +144,8 @@ module Legion
                 "reasons=#{held.map { |entry| entry[:reason] }.tally}"
             end
             builds = build_proposals(buildable, configuration[:path])
-            { success: true, builds: builds, held: held, base_path: configuration[:path] }
+            success = builds.all? { |build| build[:success] == true }
+            { success: success, builds: builds, held: held, base_path: configuration[:path], error: success ? nil : :build_failed }
           end
 
           def post_build_pipeline(proposal_id:, expected_phase: nil, **)
@@ -197,10 +213,27 @@ module Legion
 
           def run_local_growth_request(trace:, growth:)
             return run_local_rollback(trace: trace) if local_rollback_requested?
+            return approved_build_response(trace: trace) if approved_build_requested?
             return run_baseline_verification(trace: trace) if baseline_verification?
             return failure(trace, :verification_scope_required) if local_verification_enabled? && growth[:canary].nil?
 
             nil
+          end
+
+          def approved_build_requested?
+            policy = settings[:approved_build]
+            raise ArgumentError, 'approved_build must be a Hash' unless policy.is_a?(Hash)
+            raise ArgumentError, 'approved_build.enabled must be boolean' unless [true, false].include?(policy[:enabled])
+
+            policy[:enabled] == true
+          end
+
+          def approved_build_response(trace:)
+            result = run_approved_build
+            trace[:steps] << result.merge(step: :approved_build)
+            trace[:completed_at] = Time.now.utc
+            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            result.merge(trace: trace)
           end
 
           def run_canary(trace:)
@@ -528,11 +561,18 @@ module Legion
           end
 
           def build_proposals(proposals, base_path)
+            outcomes = [true, false]
             proposals.map do |a|
-              Legion::Extensions::MindGrowth::Runners::Builder.build_extension(
-                proposal_id: a[:proposal][:id],
-                base_path:   base_path
+              result = Legion::Extensions::MindGrowth::Runners::Builder.build_extension(
+                proposal_id:      a[:proposal][:id],
+                base_path:        base_path,
+                require_verifier: true
               )
+              if result.is_a?(Hash) && outcomes.include?(result[:success])
+                result
+              else
+                { success: false, error: :invalid_build_result, proposal_id: a[:proposal][:id] }
+              end
             end
           end
 

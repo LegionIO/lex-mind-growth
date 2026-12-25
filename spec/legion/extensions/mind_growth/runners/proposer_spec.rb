@@ -1,5 +1,10 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+require 'ripper'
+require 'open3'
+require 'rbconfig'
+
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
   subject(:proposer) { described_class }
 
@@ -76,6 +81,130 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
   end
 
   describe '.propose_concept' do
+    context 'with an operator declaration and enrichment disabled' do
+      let(:helpers) { [{ name: 'state', methods: [{ name: 'remember', params: %w[key value] }] }] }
+      let(:runners) { [{ name: 'observe', params: ['value'] }] }
+      let(:declaration) { { helpers: helpers, runner_methods: runners } }
+
+      it 'retains declarative interfaces without invoking enrichment or granting approval' do
+        expect(proposer).not_to receive(:enrich_proposal)
+        expect(proposer).not_to receive(:model_json)
+        result = proposer.propose_concept(name: 'lex-declared', category: :cognition, enrich: false, **declaration)
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: helpers, runner_methods: runners, status: :proposed, manual_decision: nil, scores: {})
+        helpers.first[:methods].first[:params] << 'later'
+        runners.first[:params] << 'later'
+        stored = proposer.get_proposal_object(result[:proposal][:id])
+        expect(stored.helpers.first[:methods].first[:params]).to eq(%w[key value])
+        expect(stored.runner_methods.first[:params]).to eq(['value'])
+      end
+
+      it 'supplies actual implementation targets to the ordinary Codegen scaffold' do
+        result = proposer.propose_concept(name: 'lex-declared', category: :cognition, enrich: false, **declaration)
+        expect(result).to include(success: true)
+        proposal = result.fetch(:proposal)
+        Dir.mktmpdir('declared-scaffold', Etc.systmpdir) do |directory|
+          request = proposal.slice(:module_name, :description, :category, :helpers, :runner_methods).merge(
+            name: proposal[:name].delete_prefix('lex-'), base_path: directory
+          )
+          child = <<~RUBY
+            require 'legion/json'
+            require 'legion/extensions/codegen/runners/generate'
+            result = Legion::Extensions::Codegen::Runners::Generate.scaffold_extension(**Legion::JSON.load(STDIN.read))
+            abort(result[:error].to_s) unless result[:success] == true
+          RUBY
+          _output, error, status = Open3.capture3(RbConfig.ruby, '-rbundler/setup', '-e', child, stdin_data: Legion::JSON.dump(request))
+          expect(status.success?).to be(true), error
+          root = File.join(directory, 'lex-declared')
+          helper = File.read(File.join(root, 'lib/legion/extensions/declared/helpers/state.rb'))
+          runner = File.read(File.join(root, 'lib/legion/extensions/declared/runners/observe.rb'))
+          expect(helper).to include('def remember(key:, value:, **)')
+          expect(runner).to include('def observe(value:, **)')
+          expect(Ripper.sexp(helper)).not_to be_nil
+          expect(Ripper.sexp(runner)).not_to be_nil
+          expect(proposal[:status]).to eq(:proposed)
+        end
+      end
+
+      it 'requires an explicit enrichment-off choice and a nonempty declaration' do
+        expect(proposer).not_to receive(:enrich_proposal)
+        [nil, true].each do |enrich|
+          expect(proposer.propose_concept(name: 'lex-undeclared-control', enrich: enrich, **declaration)).to include(
+            success: false, error: :invalid_declaration
+          )
+        end
+        expect(proposer.propose_concept(name: 'lex-empty', enrich: false, helpers: [], runner_methods: [])).to include(
+          success: false, error: :invalid_declaration
+        )
+        expect(proposer.list_proposals[:count]).to eq(0)
+      end
+
+      it 'accepts JSON-style keys and optional empty parameter and helper-method lists' do
+        result = proposer.propose_concept(name: 'lex-json-shape', enrich: false,
+                                          helpers: [{ 'name' => 'state' }], runner_methods: [{ 'name' => 'observe' }])
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: [{ name: 'state', methods: [] }], runner_methods: [{ name: 'observe', params: [] }])
+      end
+
+      it 'rejects unsupported source, permission, path and parameter syntax before recording a proposal' do
+        invalid = [
+          { runner_methods: [{ name: 'observe', params: ['value: nil'] }] },
+          { runner_methods: [{ name: 'observe', params: ['value = 1'] }] },
+          { runner_methods: [{ name: 'observe', params: ['**options'] }] },
+          { runner_methods: [{ name: 'observe', params: ['class'] }] },
+          { runner_methods: [{ name: 'observe', params: %w[value value] }] },
+          { runner_methods: [{ name: '../observe', params: [] }] },
+          { runner_methods: [{ name: 'observe', code: 'untrusted source' }] },
+          { runner_methods: [{ name: 'observe', remote_invocable: true }] },
+          { helpers: [{ name: 'state', path: '/other/project' }] },
+          { helpers: [{ name: 'state', methods: [{ name: 'read', source: 'untrusted source' }] }] },
+          { helpers: [{ name: 'state' }, { name: 'state' }] },
+          { runner_methods: [{ name: 'observe' }, { name: 'observe' }] },
+          { helpers: [{ name: 'state', methods: [{ name: 'read' }, { name: 'read' }] }] },
+          { runner_methods: {} }
+        ]
+        expect(proposer).not_to receive(:enrich_proposal)
+        invalid.each do |change|
+          expect(proposer.propose_concept(name: 'lex-invalid-declaration', enrich: false, **declaration.merge(change))).to include(
+            success: false, error: :invalid_declaration
+          )
+        end
+        expect(proposer.list_proposals[:count]).to eq(0)
+      end
+
+      it 'retains the existing empty declaration behavior when neither field is supplied' do
+        result = proposer.propose_concept(name: 'lex-legacy-declaration', enrich: false)
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: [], runner_methods: [], status: :proposed)
+      end
+
+      it 'makes no semantic model call on a populated store while retaining exact-name rejection and invalid-input refusal' do
+        expect(proposer).not_to receive(:check_redundancy_with_llm)
+        expect(proposer).not_to receive(:model_json)
+        first = proposer.propose_concept(name: 'lex-declared-first', enrich: false, **declaration)
+        expect(first).to include(success: true)
+        expect(proposer.propose_concept(name: 'lex-declared-second', enrich: false, **declaration)).to include(success: true)
+        expect(proposer.propose_concept(name: 'lex-declared-first', enrich: false, **declaration)).to include(
+          success: false, error: :redundant, similar_to: 'lex-declared-first', score: 1.0
+        )
+        expect(proposer.propose_concept(name: 'lex-declared-invalid', enrich: true, **declaration)).to include(
+          success: false, error: :invalid_declaration
+        )
+        expect(proposer.list_proposals[:count]).to eq(2)
+      end
+
+      it 'preserves semantic redundancy screening for legacy non-declarative enrichment-off calls' do
+        expect(proposer.propose_concept(name: 'lex-legacy-first', enrich: false)).to include(success: true)
+        expect(proposer).to receive(:check_redundancy_with_llm).with('lex-legacy-second', 'Legacy behavior.', an_instance_of(Array)).and_return(
+          { redundant: true, similar_to: 'lex-legacy-first', score: 0.95 }
+        )
+        expect(proposer.propose_concept(name: 'lex-legacy-second', description: 'Legacy behavior.', enrich: false)).to include(
+          success: false, error: :redundant, similar_to: 'lex-legacy-first', score: 0.95
+        )
+        expect(proposer.list_proposals[:count]).to eq(1)
+      end
+    end
+
     it 'returns success: true' do
       result = proposer.propose_concept(name: 'lex-test', category: :cognition, description: 'test')
       expect(result[:success]).to be true

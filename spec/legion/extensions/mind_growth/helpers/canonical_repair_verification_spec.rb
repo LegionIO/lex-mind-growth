@@ -319,6 +319,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     end
   end
 
+  context 'when Exec also exposes unrelated remote and MCP operations' do
+    let(:review_recommendation) { 'approve' }
+
+    before do
+      stub_const('Legion::Extensions::Exec', Module.new do
+        def self.remote_invocable? = true
+        def self.mcp_tools? = true
+      end)
+    end
+
+    it 'runs the granted operation with actual spec services and refuses another request under the same exposure' do
+      services = []
+      allow(Legion::Extensions::Eval::Client).to receive(:new).and_wrap_original do |constructor, **options|
+        expect(options[:spec_runner]).to be_a(Legion::Extensions::Eval::Helpers::SpecRunner)
+        expect(options).not_to have_key(:trusted_specs)
+        services << options[:spec_runner]
+        constructor.call(**options)
+      end
+      parent, child = generated_child
+      result = verify_child(parent, child)
+      expect(result).to include(qualified: true, approved: true)
+      expect(described_class.new.verified(verification_id: result[:verification_id])).not_to be_nil
+      expect(services.map(&:object_id).uniq.size).to eq(services.size)
+      expect(Legion::Extensions::Exec.remote_invocable?).to be(true)
+      expect(Legion::Extensions::Exec.mcp_tools?).to be(true)
+      refused = described_class.new.verify(request: @request.merge(run_id: 'not-operator-approved'), canary: nil)
+      expect(refused).to include(success: false, reason: :unapproved_verification_request)
+      expect(@calls.size).to eq(2)
+    end
+  end
+
   def alter_policy(binding, field)
     case field
     when :request then binding[:request][:run_id] = 'different-parent-request'
