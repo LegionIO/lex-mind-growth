@@ -38,10 +38,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     Digest::SHA256.hexdigest(Legion::JSON.dump(value))
   end
 
-  def invoke(worker_id: 'successor', probe_scope: scope)
+  def invoke(worker_id: 'successor', probe_scope: scope, adoption_policy: policy)
     profile = File.join(@root, "#{worker_id}.json")
     evidence = File.join(@root, 'synthetic-verification.json')
-    worker = growth.merge(canary: probe_scope, local_verification: { enabled: false }, local_adoption: policy.merge(worker_id: worker_id))
+    worker = growth.merge(canary: probe_scope, local_verification: { enabled: false }, local_adoption: adoption_policy.merge(worker_id: worker_id))
     File.write(profile, Legion::JSON.dump({ extensions: { mind_growth: worker } }))
     File.write(evidence, Legion::JSON.dump(record))
     script = <<~RUBY
@@ -78,6 +78,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
       expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
     end
     expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'resolves only the fixed native context source features' do
+    expect(described_class.source_for(path: target)).to eq('legion/extensions/mind_growth/helpers/canary_practice')
+    expect(described_class.source_for(path: described_class::FEEDBACK_TARGET)).to eq('legion/extensions/mind_growth/helpers/revision_feedback')
+    expect { described_class.source_for(path: 'lib/unapproved.rb') }.to raise_error(ArgumentError, /Unsupported/)
   end
 
   it 'selects immutable exact bytes once while preserving bound code and receipts' do
@@ -173,6 +179,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     end
   end
 
+  it 'requires authenticated repair lineage in the enrolled scope rather than a model-generated label' do
+    record[:classification] = 'model_generated_repair'
+    record[:binding][:admission] = { generation_id: 'd' * 64, artifact_sha256: 'e' * 64,
+                                     parent: { kind: 'verification', id: 'f' * 64 } }
+    expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+
+    enrolled = { enabled: true, worker_id: 'successor', mode: 'verified_scope', scope_sha256: 'c' * 64, verification_id: nil }
+    Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: enrolled } }) do
+      record[:binding][:admission][:parent][:kind] = 'supplied'
+      expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+      record[:binding][:admission][:parent][:kind] = 'evaluation'
+      selected = adopter.select(verification_id: verification_id)
+      expect(selected).to include(success: true, status: :selected, producer_generation_id: 'd' * 64,
+                                  producer_parent: { kind: 'evaluation', id: 'f' * 64 }, producer_artifact_sha256: 'e' * 64)
+      manifest = Legion::JSON.load(File.read(selected[:selected_manifest_path]))
+      expect(manifest[:provenance]).to eq(record[:binding][:admission].merge(classification: 'model_generated_repair'))
+      first = invoke(adoption_policy: enrolled)
+      restarted = invoke(adoption_policy: enrolled)
+      expect(first).to include(loaded: true, generation_id: selected[:generation_id], producer_generation_id: 'd' * 64,
+                               producer_parent: { kind: 'evaluation', id: 'f' * 64 }, producer_artifact_sha256: 'e' * 64)
+      expect(restarted.except(:pid)).to eq(first.except(:pid))
+      expect(restarted[:pid]).not_to eq(first[:pid])
+    end
+  end
+
   it 'refuses corrupted selected bytes without replacing the durable pointer' do
     selected = adopter.select(verification_id: verification_id)
     source = File.join(File.dirname(selected[:selected_manifest_path]), "generation-#{selected[:generation_id]}.rb")
@@ -182,5 +213,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     File.write(source, "#{candidate}\n# altered\n")
     expect { adopter.load_selected }.to raise_error(SecurityError, /generation/)
     expect(File.read(pointer)).to eq(before)
+  end
+  it 'keeps compatible assisted manifests readable without adding provenance to their bytes' do
+    selected = adopter.select(verification_id: verification_id)
+    directory = File.dirname(selected[:selected_manifest_path])
+    legacy = Legion::JSON.load(File.read(selected[:selected_manifest_path])).except(:provenance, :generation_id)
+    legacy[:generation_id] = checksum(legacy)
+    bytes = Legion::JSON.dump(legacy)
+    manifest = File.join(directory, "generation-#{legacy[:generation_id]}.json")
+    File.write(manifest, bytes)
+    File.write(File.join(directory, "generation-#{legacy[:generation_id]}.rb"), candidate)
+    pointer_path = File.join(directory, 'selected.json')
+    pointer = Legion::JSON.load(File.read(pointer_path)).except(:selection_id)
+    pointer[:generation_id] = legacy[:generation_id]
+    pointer[:manifest_sha256] = Digest::SHA256.hexdigest(bytes)
+    pointer[:selection_id] = checksum(pointer)
+    File.write(pointer_path, Legion::JSON.dump(pointer))
+    expect(invoke).to include(loaded: true, generation_id: legacy[:generation_id], members: %w[second first])
+    expect(File.read(manifest)).to eq(bytes)
   end
 end

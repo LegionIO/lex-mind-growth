@@ -20,14 +20,25 @@ module Legion
           include Legion::JSON::Helper
 
           TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
+          FEEDBACK_TARGET = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
+          SOURCE_FEATURES = {
+            TARGET          => 'legion/extensions/mind_growth/helpers/canary_practice',
+            FEEDBACK_TARGET => 'legion/extensions/mind_growth/helpers/revision_feedback'
+          }.freeze
           class Rejected < StandardError
           end
           LOADED = Concurrent::AtomicReference.new
+          SOURCES = Concurrent::AtomicReference.new({}.freeze)
 
           def self.loaded(**) = LOADED.get&.dup
 
           def self.record_loaded(result:, **)
             LOADED.set(result.freeze)
+          end
+
+          def self.source_for(path:, **)
+            feature = SOURCE_FEATURES.fetch(path) { raise ArgumentError, 'Unsupported local adoption source' }
+            SOURCES.get.fetch(path, feature)
           end
 
           def select(verification_id:, **)
@@ -46,7 +57,8 @@ module Legion
               manifest = { worker_id: @policy[:worker_id], parent_generation_id: parent, rollback_target: parent,
                            verification_id: verification_id, candidate_id: binding[:candidate_id],
                            scope_sha256: binding[:request][:scope_sha256], path: TARGET,
-                           source_sha256: binding[:source_digests].fetch(TARGET), candidate_sha256: binding[:candidate_digests].fetch(TARGET) }
+                           source_sha256: binding[:source_digests].fetch(TARGET), candidate_sha256: binding[:candidate_digests].fetch(TARGET),
+                           provenance: record_provenance }
               manifest[:generation_id] = digest(value: manifest)
               id = manifest[:generation_id]
               write_once(path: source_path(id: id), bytes: @record[:candidate_sources].fetch(TARGET))
@@ -108,7 +120,8 @@ module Legion
               raise SecurityError, 'Growth source is already bound' if Legion::Extensions::MindGrowth::Helpers.const_defined?(:CanaryPractice, false)
 
               path = source_path(id: manifest[:generation_id])
-              require path
+              SOURCES.set({ TARGET => path }.freeze)
+              require self.class.source_for(path: TARGET)
               result = evidence(pointer: pointer, status: :loaded).merge(loaded: true, loaded_path: path,
                                                                          loaded_sha256: manifest[:candidate_sha256], pid: ::Process.pid)
             else
@@ -188,8 +201,34 @@ module Legion
               raise Rejected, 'The generated verification must match the preapproved scope'
             end
 
-            expected = @policy[:mode] == 'explicit' ? 'assisted_mechanics_only' : 'generated'
-            raise Rejected, 'The verification provenance does not match this adoption policy' unless record[:classification] == expected
+            raise Rejected, 'The verification provenance does not match this adoption policy' unless eligible_provenance?(record: record)
+          end
+
+          def eligible_provenance?(record:)
+            # CandidateVerification authenticates the complete producer chain;
+            # this additional gate limits which earned provenance is enrolled.
+            return record[:classification] == 'assisted_mechanics_only' if @policy[:mode] == 'explicit'
+            return true if record[:classification] == 'generated'
+            return false unless record[:classification] == 'model_generated_repair'
+
+            admission = record.dig(:binding, :admission)
+            return false unless admission in { generation_id: String => generated, artifact_sha256: String => artifact,
+                                              parent: { kind: String => kind, id: String => parent, **nil }, **nil }
+
+            %w[verification evaluation].include?(kind) && [generated, artifact, parent].all? { |id| checksum?(value: id) }
+          end
+
+          def record_provenance
+            detail = { classification: @record[:classification] }
+            return detail unless @record[:classification] == 'model_generated_repair'
+
+            detail.merge(@record[:binding].fetch(:admission))
+          end
+
+          def current_provenance?(manifest:)
+            return manifest[:provenance] == record_provenance if manifest.key?(:provenance)
+
+            @record[:classification] != 'model_generated_repair'
           end
 
           def locked
@@ -226,6 +265,7 @@ module Legion
                    Digest::SHA256.hexdigest(bytes) == pointer[:manifest_sha256] && row[:worker_id] == @policy[:worker_id] &&
                    row[:verification_id] == @record[:verification_id] && row[:path] == TARGET &&
                    row[:candidate_id] == @record[:binding][:candidate_id] && row[:scope_sha256] == @record[:binding][:request][:scope_sha256] &&
+                   current_provenance?(manifest: row) &&
                    row[:source_sha256] == @record[:binding][:source_digests][TARGET] &&
                    row[:candidate_sha256] == @record[:binding][:candidate_digests][TARGET] &&
                    Digest::SHA256.hexdigest(read!(path: source_path(id: id))) == row[:candidate_sha256]
@@ -253,10 +293,12 @@ module Legion
             selected = pointer || {}
             id = selected[:generation_id]
             manifest = id ? generation(pointer: selected) : {}
+            provenance = manifest.fetch(:provenance, {})
             { success: true, status: status, worker_id: @policy[:worker_id], generation_id: id,
               worker_store_path: @root, selection_path: selection_path, selection_id: selected[:selection_id],
               parent_generation_id: manifest[:parent_generation_id], rollback_target: selected[:rollback_target],
-              rolled_back_from: selected[:rolled_back_from],
+              rolled_back_from: selected[:rolled_back_from], classification: provenance[:classification],
+              producer_generation_id: provenance[:generation_id], producer_parent: provenance[:parent], producer_artifact_sha256: provenance[:artifact_sha256],
               verification_id: selected.fetch(:verification_id, @policy[:verification_id]), candidate_id: manifest[:candidate_id],
               source_sha256: manifest.fetch(:source_sha256) { Digest::SHA256.file(baseline_path).hexdigest },
               candidate_sha256: manifest[:candidate_sha256], selected_manifest_path: id && manifest_path(id: id),

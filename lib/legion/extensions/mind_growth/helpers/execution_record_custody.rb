@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/spec_execution_custody'
+require 'legion/extensions/mind_growth/helpers/canonical_snapshot_custody'
 
 module Legion
   module Extensions
@@ -13,7 +14,9 @@ module Legion
         class ExecutionRecordCustody
           include Legion::JSON::Helper
 
-          def valid?(record:, kind:, prelude:, spec:, runner_sha256:, mapping: nil, **)
+          def valid?(record:, kind:, prelude:, spec:, runner_sha256:, mapping: nil,
+                     verification_dependencies: nil, **options)
+            snapshot_helper_sha256 = options[:snapshot_helper_sha256]
             return false unless record?(record: record, kind: kind)
 
             binding = record[:binding]
@@ -21,19 +24,23 @@ module Legion
             operation = operation(record: record, kind: kind)
             return false unless operation && inputs?(binding: binding, operation: operation, prelude: prelude, spec: spec, runner_sha256: runner_sha256)
 
-            sources = string_keys(value: kind == 'evaluation' ? record[:input_sources] : record[:candidate_sources])
-            digests = string_keys(value: kind == 'evaluation' ? binding[:source_digests] : binding[:candidate_digests])
+            measured = measurement(record: record, kind: kind)
+            sources = string_keys(value: measured[:sources])
+            digests = string_keys(value: measured[:digests])
             return false unless source_record?(record: record, kind: kind, sources: sources, digests: digests)
 
-            execution = kind == 'evaluation' ? record[:evaluation] : record[:candidate]
+            execution = measured[:execution]
             return false unless stages?(execution: execution)
 
             stage = execution[:stages][:specs]
-            code = "#{prelude}\n#{sources.fetch(request[:path])}"
+            return false unless snapshot_custody?(record: record, kind: kind, sources: sources, setup: prelude, stage: stage,
+                                                  dependencies: verification_dependencies, helper_sha256: snapshot_helper_sha256)
+
+            code = assembled_code(request: request, setup: prelude, source: sources.fetch(request[:path]))
             return false unless Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new.valid?(
               stage: stage, code_sha256: Digest::SHA256.hexdigest(code), spec_sha256: request[:spec_sha256]
             )
-            return false unless summary?(stage: stage, counts: kind == 'evaluation' ? record[:counts] : nil)
+            return false unless summary?(stage: stage, counts: measured[:counts])
             return false unless before_execution?(record: record, kind: kind, prelude: prelude, mapping: mapping)
 
             required = kind == 'evaluation' || record[:classification] == 'behavioral_revision'
@@ -41,6 +48,34 @@ module Legion
           end
 
           private
+
+          def measurement(record:, kind:)
+            if kind == 'evaluation'
+              { sources: record[:input_sources], digests: record[:binding][:source_digests], execution: record[:evaluation], counts: record[:counts] }
+            else
+              { sources: record[:candidate_sources], digests: record[:binding][:candidate_digests], execution: record[:candidate], counts: nil }
+            end
+          end
+
+          def snapshot_custody?(record:, kind:, sources:, setup:, stage:, dependencies:, helper_sha256:)
+            request = record[:binding][:request]
+            if request[:source_layout] == 'canonical'
+              return Legion::Extensions::MindGrowth::Helpers::CanonicalSnapshotCustody.new.valid?(
+                record: record, kind: kind, sources: sources, setup: setup,
+                verification_dependencies: dependencies, snapshot_helper_sha256: helper_sha256
+              )
+            end
+
+            return false if request.keys.intersect?(%i[source_layout verification_dependencies_path verification_dependencies_sha256])
+            return false if record[:binding].key?(:source_snapshot)
+            return false if stage.is_a?(Hash) && stage[:evidence].is_a?(Hash) && stage[:evidence].key?(:source_snapshot)
+
+            dependencies.nil? && helper_sha256.nil?
+          end
+
+          def assembled_code(request:, setup:, source:)
+            request[:source_layout] == 'canonical' ? source : "#{setup}\n#{source}"
+          end
 
           def record?(record:, kind:)
             %w[evaluation verification].include?(kind) && record.is_a?(Hash) && record[:binding].is_a?(Hash) && record[:binding][:request].is_a?(Hash)

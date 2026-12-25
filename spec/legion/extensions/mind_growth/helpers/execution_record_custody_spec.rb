@@ -160,6 +160,39 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody d
     expect(valid(kind: 'verification')).to be(true)
   end
 
+  context 'with a canonical raw baseline' do
+    let(:dependencies) { Legion::JSON.dump({ schema_version: 1, readonly_sources: [] }) }
+    let(:snapshot_helper_sha) { sha('canonical snapshot helper') }
+
+    before do
+      path = 'lib/example/target.rb'
+      record[:binding][:request].merge!(path: path, source_layout: 'canonical', verification_dependencies_path: '/private/dependencies.json',
+                                        verification_dependencies_sha256: sha(dependencies))
+      record[:input_sources] = { path => source }
+      record[:binding][:source_digests] = { path => sha(source) }
+      record[:binding][:verifier][:source_snapshot] = { path: '/private/source_snapshot.rb', sha256: snapshot_helper_sha }
+      record[:binding][:source_snapshot] = { target_path: path, raw_target_sha256: sha(source), raw_target_bytes: source.bytesize,
+                                            source_digests: { path => sha(source) }, setup_sha256: sha(prelude) }
+      evidence = record[:evaluation][:stages][:specs][:evidence]
+      evidence[:code_sha256] = sha(source)
+      evidence[:source_snapshot] = { target_path: path, source_digests: { path => sha(source) },
+                                     setup_sha256: sha(prelude), loader_sha256: sha('native loader') }
+      reseal_evidence
+    end
+
+    def raw_valid
+      described_class.new.valid?(record: record, kind: 'evaluation', prelude: prelude, spec: spec, mapping: Legion::JSON.dump(mapping),
+                                 runner_sha256: runner_sha, verification_dependencies: dependencies, snapshot_helper_sha256: snapshot_helper_sha)
+    end
+
+    it 'accepts the raw native code identity and rejects a flat wrapper mislabeled as raw' do
+      expect(raw_valid).to be(true)
+      record[:evaluation][:stages][:specs][:evidence][:code_sha256] = sha("#{prelude}\n#{source}")
+      reseal_evidence
+      expect(raw_valid).to be(false)
+    end
+  end
+
   context 'with an actual nonpromotable behavioral revision' do
     let(:seed) { source.sub('false', 'nil') }
     let(:corrected) { source.sub('false', 'true') }

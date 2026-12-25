@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.34] - 2026-12-25
+### Added
+- Bind a minimal authenticated prebind for a model-generated repair to its approved source scope and typed verification identity. Add baseline-only canonical target enrollment with exact byte pins for a later native repair trial. Neither path selects new code; adoption still requires independent approval and the scoped worker policy.
+
 ## [0.3.33] - 2026-12-25
 ### Added
 - Let a later scheduled Growth cycle consume an authenticated failed baseline and create one preauthorized, scoped model correction under the existing revision and output limits. The first baseline publication never generates, and replay does not renew the model budget.

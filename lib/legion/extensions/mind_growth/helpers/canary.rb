@@ -8,7 +8,11 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
-require 'legion/extensions/mind_growth/helpers/canary_practice' unless Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.load_selected[:loaded]
+unless Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.load_selected[:loaded]
+  require Legion::Extensions::MindGrowth::Helpers::LocalAdoption.source_for(
+    path: Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET
+  )
+end
 require 'legion/extensions/mind_growth/helpers/scheduled_assessment'
 require 'legion/extensions/mind_growth/helpers/diagnostic'
 require 'legion/extensions/mind_growth/helpers/region_correction'

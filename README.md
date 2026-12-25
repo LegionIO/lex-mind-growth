@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.32
+**Version** 0.3.34
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1342,6 +1342,17 @@ independent review remains `review_held` and is not a repairable test failure.
 This uses the existing Growth timer and Runner, with no new queue, remote API,
 or automatic deployment. See [native setup and custody](NATIVE_INTEGRATION.md#bounded-native-correction)
 for the closed request, statement scope, limits and artifact contract.
+
+For a self-change enrollment, retain the complete approved operator scope in
+`mind_growth.canary`, parsed from the same pinned scope file as the baseline
+request. Keep its exact scope digest in the adoption policy across fresh starts
+and guarded rollback. Fixture-only baselines remain non-adopting.
+
+Canonical enrollment records the raw target identity separately from pinned
+read-only sources and setup. The snapshot helper does not serialize these facts
+into model input or grant approval; a compatible native producer must supply
+matching execution custody. Standalone snapshots are not a live single-load or
+adoption proof.
 
 ## Optional Swarm review
 
