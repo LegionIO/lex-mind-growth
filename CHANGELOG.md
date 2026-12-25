@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.32] - 2026-12-25
+### Added
+- Add an explicit opt-in native host integration support lane that uses a supplied host path and existing bundle, private worker state, Lite transport, and dynamic loopback. It proves one no-model baseline evaluation and durable replay while recording actual loaded-source hashes.
+
 ## [0.3.31] - 2026-12-25
 ### Added
 - Let an explicit local verification request attach opaque measured review context only from listed, authenticated execution records. Every record must retain its own matching source, prelude, suite and runner binding; an unresolved or mismatched record visibly holds the review.
