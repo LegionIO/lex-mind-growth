@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.27
+**Version** 0.3.28
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1123,9 +1123,13 @@ is derived on read and leaves receipts, permissions and budgets intact.
 Growth can suggest preserving working requirements when an operator
 approves a new measured member choice. The eligible evidence is a linked
 failure and passing correction in the same private operator workspace
-and repository. The measured public declarations must match. The
-new caller, location, source fingerprint, revision and evidence must
-differ. Keep unrelated owners and tenants in separate workspaces.
+and repository. The correction must preserve at least one passing count.
+If the first attempt matched none, a passing correction leaves the
+evidence for this approach unchanged.
+
+The measured public declarations must match. The new caller, location,
+source fingerprint, revision and evidence must differ. Keep unrelated
+owners and tenants in separate workspaces.
 
 The existing practice limits apply. The default `min_failures` is two,
 so one prior recovery does not select the tactic under defaults. Each

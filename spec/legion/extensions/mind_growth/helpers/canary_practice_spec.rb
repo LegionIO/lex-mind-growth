@@ -532,8 +532,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
           allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'notify' }))
         end
 
-        def measured_repair
-          movements.merge!(retained: ['copies'], regressed: [])
+        def measured_repair(retained: ['copies'])
+          movements.merge!(retained: retained, regressed: [])
           allow(evaluator).to receive(:compare_fixtures).and_return(initial_report, member_report(true).merge(measures: complete))
           allow(Legion::LLM).to receive(:structured).and_return(reply({ member: 'show' }), reply({ member: 'display' }))
           first = client.run_growth_cycle.fetch(:canary)
@@ -565,6 +565,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
             expect(probe.send(:current?)).to be(true)
             probe.instance_variable_get(:@decision)[:practice]
           end
+        end
+
+        def preview_with_earlier_recoveries
+          approve_new_caller
+          observer = Legion::Extensions::MindGrowth::Helpers::Canary.new
+          expect(observer.send(:prepare)).to include(success: true)
+          earlier = [1, 2].map do |id|
+            { at: Time.now.utc.to_i - 60 - id, preserved: true, revision_id: id, fingerprint: id, id: id, citation: { case_id: id } }
+          end
+          allow(observer).to(receive(:measured_trials).and_wrap_original { |read, **args| read.call(**args) + earlier })
+          expect(observer.send(:prepare_decision)).to be_nil
+          observer.instance_variable_get(:@decision)[:practice]
+        end
+
+        it 'neither credits nor suppresses preservation when the correction fixes every count from zero matches' do
+          preserved.merge!(retain: {}, repair: preserved[:repair].merge(changed[:repair]))
+          movements[:resolved] = %w[copies records]
+          measured_repair(retained: [])
+          expect(client.growth_status[:canary]).to include(assessment_status: :passed, measurement_effect: :resolved)
+          expect(preview_with_earlier_recoveries).to include(cases: 2)
+        end
+
+        it 'stops reuse when a correction loses both passing counts and leaves the third unresolved' do
+          preserved[:retain][:pages] = 1
+          changed.merge!(retain: {}, repair: changed[:repair].merge(preserved[:repair]).merge(pages: { expected: 1, observed: 2 }))
+          movements.merge!(resolved: [], regressed: %w[copies pages], unresolved: ['records'])
+          client.run_growth_cycle
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed)
+          client.run_growth_cycle
+          expect(reader.compare_candidate(reference: reference)).to include(assessment_status: :failed, measurement_effect: :regressed)
+          expect(preview_with_earlier_recoveries).to be_nil
         end
 
         it 'selects only a general approach on a new call and restores the cited result after restart' do

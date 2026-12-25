@@ -76,6 +76,8 @@ module Legion
 
             changes = Legion::Extensions::Eval::Helpers::InterfaceEvidence.measure_changes(before: parent[:counts], after: grade[:measures])
             return unless changes
+            # A full repair from zero matches says nothing about preserving a passing count.
+            return if grade[:assessment_status] == 'passed' && changes[:retained].empty?
 
             success = changes[:retained].any? && changes[:resolved].any? && changes[:regressed].empty? && changes[:unresolved].empty?
             row.merge(preserved: success, citation: row[:citation].merge(parent: parent[:citation][:provenance]))

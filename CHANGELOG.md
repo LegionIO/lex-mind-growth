@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.28] - 2026-12-24
+### Fixed
+- Keep earlier evidence for preserving passing counts when a correction fixes every count from zero matches. That correction adds no support of its own. A failed correction still stops reuse.
+
 ## [0.3.27] - 2026-12-24
 ### Added
 - Show the previous, observed and expected counts in the local review question for a verified failed revision. Include the passing counts to preserve.
