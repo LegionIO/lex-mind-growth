@@ -109,7 +109,61 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
       result = canary.verification_request_input(parent: identity, scope: scope)
       expect(result).to include(success: true, input: original)
       expect(result[:mechanism]).not_to have_key(:rejected_history)
+      expect(result[:mechanism]).not_to have_key(:task_context)
       expect(history_reader).not_to have_received(:read)
+    end
+
+    context 'with an explicit canonical public method grant' do
+      let(:context_grant) do
+        { path: path, source_sha256: scope[:source_sha256], selector: scope[:statements].first,
+          span: scope[:local_context][:span], excerpt_sha256: Digest::SHA256.hexdigest(point[:region][:before]) }
+      end
+      let(:request) { super().merge(source_layout: 'canonical', task_context: context_grant) }
+      let(:method_projection) { context_grant.merge(excerpt: point[:region][:before]) }
+
+      it 'passes only the exact verified original method through the builder with immutable tuple identity' do
+        result = canary.verification_request_input(parent: identity, scope: scope)
+        expect(result[:success]).to be(true)
+        document = Legion::JSON.load(result[:input])
+        expect(document.dig(:evidence, :task_context)).to eq(method_projection)
+        expect(document.dig(:counterexample, :parent)).to eq(identity)
+        expect(canary.instance_variable_get(:@sources)).to eq(path => source)
+        expected = context_grant.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(method_projection)))
+        expect(result[:mechanism][:task_context]).to eq(expected)
+        expect(history_reader).not_to have_received(:read)
+      end
+
+      context 'with a false excerpt pin' do
+        let(:context_grant) { super().merge(excerpt_sha256: '9' * 64) }
+
+        it 'refuses the grant without falling back to other source bytes' do
+          expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :invalid_task_context)
+        end
+      end
+
+      it 'holds when the excerpt would displace required current feedback' do
+        original = Legion::JSON.load(canary.send(:request_input))
+        fallback = original.except(:counterexample, :retained_checks, :revision_requirement)
+        fallback[:evidence] = fallback[:evidence].merge(task_context: method_projection)
+        limit = Legion::JSON.dump(fallback).bytesize
+        Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: limit } } }) do
+          expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :task_context_displaces_feedback)
+        end
+      end
+
+      context 'with the existing pinned rejected attempt' do
+        let(:request) { super().merge(rejected_history: reference) }
+
+        it 'keeps that history unchanged and separate from the new original-source context' do
+          result = canary.verification_request_input(parent: identity, scope: scope)
+          expect(result[:success]).to be(true)
+          document = Legion::JSON.load(result[:input])
+          expect(document.dig(:evidence, :rejected_history)).to eq(projection)
+          expect(document.dig(:evidence, :task_context)).to eq(method_projection)
+          expected = Digest::SHA256.hexdigest(Legion::JSON.dump(projection))
+          expect(result[:mechanism].dig(:rejected_history, :projection_sha256)).to eq(expected)
+        end
+      end
     end
 
     context 'when the authorized request pins its prior rejection' do

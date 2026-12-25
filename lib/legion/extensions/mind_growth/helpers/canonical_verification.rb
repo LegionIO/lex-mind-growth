@@ -77,11 +77,17 @@ module Legion
             record[:execution_custody] = { passed: valid }
             history = !@request.key?(:rejected_history) || repair_history_join?(binding: record[:binding], parent: @repair_parent_execution)
             record[:rejected_history_custody] = { passed: history } if @request.key?(:rejected_history)
-            return if valid && history
+            context = !@request.key?(:task_context) || repair_task_context_join?(binding: record[:binding], parent: @repair_parent_execution)
+            record[:task_context_custody] = { passed: context } if @request.key?(:task_context)
+            return if valid && history && context
 
             record[:qualified] = record[:qualification][:passed] = record[:approved] = false
             record[:approval][:passed] = false
-            record[:approval][:reason] = valid ? 'invalid_rejected_history' : 'invalid_canonical_execution_custody'
+            record[:approval][:reason] = if valid
+                                           (history ? 'invalid_task_context' : 'invalid_rejected_history')
+                                         else
+                                           'invalid_canonical_execution_custody'
+                                         end
           end
 
           def restore_canonical_before_refusal(binding:)

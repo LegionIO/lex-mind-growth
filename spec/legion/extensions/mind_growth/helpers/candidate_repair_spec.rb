@@ -26,6 +26,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   let(:rejected_reference) { { kind: 'verification', id: 'e' * 64, record_sha256: 'f' * 64 } }
   let(:history_projection) { { source: 'independent_rejected_repair', reference: rejected_reference, outcome: { stage: 'specs', verdict: 'revise' } } }
   let(:history_metadata) { rejected_reference.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(history_projection))) }
+  let(:task_excerpt) { source.lines[1..4].join.chomp }
+  let(:task_grant) do
+    { path: path, source_sha256: Digest::SHA256.hexdigest(source), selector: scope[:statements].first,
+      span: { first_line: 2, last_line: 5 }, excerpt_sha256: Digest::SHA256.hexdigest(task_excerpt) }
+  end
+  let(:task_projection) { task_grant.merge(excerpt: task_excerpt) }
+  let(:task_metadata) { task_grant.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(task_projection))) }
   let(:reply) do
     { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
       metadata: { request_id: 'unit-native-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
@@ -71,6 +78,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     saved = Legion::JSON.load(File.read(File.join(@root, first[:artifact])))
     expect(saved[:binding][:instructions_sha256]).to eq(Digest::SHA256.hexdigest(seen[:system]))
     expect(saved[:binding]).not_to have_key(:rejected_history)
+    expect(saved[:binding]).not_to have_key(:task_context)
     expect(seen.keys & %i[provider instance model tier thinking seed temperature top_p]).to be_empty
     expect(Dir.glob(File.join(@root, '*.rb'))).to be_empty
 
@@ -165,6 +173,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     builder
   end
 
+  def task_context_input(metadata: task_metadata)
+    request[:source_layout] = 'canonical'
+    request[:task_context] = task_grant
+    { success: true, input: Legion::JSON.dump({ current_parent: identity, task_context: task_projection }),
+      mechanism: { request_input: { sha256: 'b' * 64 }, task_context: metadata } }
+  end
+
   it 'never publishes a repair failure from a failed read-only preview of a spent admission' do
     marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
     File.write(marker, 'preserved native admission')
@@ -242,6 +257,51 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     input = history_input
     builder = use_history_input(input)
     changed = input.merge(mechanism: input[:mechanism].merge(rejected_history: history_metadata.merge(projection_sha256: '0' * 64)))
+    allow(builder).to receive(:verification_request_input).and_return(input, changed)
+
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'binds explicit source visibility without changing edit authority' do
+    input = task_context_input
+    use_history_input(input)
+    result = repair.advance(parent: identity)
+
+    expect(result).to include(success: true, status: :revision_generated, parent: identity)
+    saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
+    expect(saved[:binding]).to include(task_context: task_metadata, policy: policy)
+    expect(saved[:binding][:request][:task_context]).to eq(task_grant)
+    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+  end
+
+  it 'previews authenticated task context without reserving or generating' do
+    use_history_input(task_context_input)
+    expect(repair).not_to receive(:llm_connected?)
+
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
+                                                                            parent: identity, task_context: task_metadata)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'refuses substituted context metadata and an implicit visibility opt-in' do
+    input = task_context_input(metadata: task_metadata.merge(excerpt_sha256: '0' * 64))
+    use_history_input(input)
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_task_context)
+    input[:mechanism][:task_context] = task_metadata
+    request.delete(:task_context)
+
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_task_context)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'refuses context projection drift before reserving a model call' do
+    input = task_context_input
+    builder = use_history_input(input)
+    changed = input.merge(mechanism: input[:mechanism].merge(task_context: task_metadata.merge(projection_sha256: '0' * 64)))
     allow(builder).to receive(:verification_request_input).and_return(input, changed)
 
     expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)

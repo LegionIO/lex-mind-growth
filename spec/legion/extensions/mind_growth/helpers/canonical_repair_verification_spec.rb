@@ -284,6 +284,41 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     end
   end
 
+  context 'with approved original engineering method context' do
+    let(:review_recommendation) { 'approve' }
+
+    def baseline_request
+      request = super
+      request.merge(task_context: { path: path, source_sha256: sha(source), selector: policy[:scope][:statements].first,
+                                    span: { first_line: 3, last_line: 6 }, excerpt_sha256: sha(source.lines[2..5].join.chomp) })
+    end
+
+    it 'binds final context and preview to the original grant through native verification and cold consumption' do
+      parent, child = generated_child
+      preview = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, inspect_only: true)
+      proposal = Legion::JSON.load(File.read(File.join(@root, child.fetch(:artifact))))
+      metadata = proposal.dig(:binding, :task_context)
+      expect(metadata.except(:projection_sha256)).to eq(@request[:task_context])
+      expect(preview[:task_context]).to eq(metadata)
+      expect(proposal.dig(:binding, :input_mechanism, :task_context)).to eq(metadata)
+      projection = Legion::JSON.load(@calls.first[:messages].last[:content]).dig(:evidence, :task_context)
+      expect(projection[:excerpt]).to eq(source.lines[2..5].join.chomp)
+      expect(sha(Legion::JSON.dump(projection))).to eq(metadata[:projection_sha256])
+      expect(Legion::JSON.dump(@calls)).not_to include(sentinel, 'unseen_policy', 'SEALED_SUITE_SENTINEL')
+      result = verify_child(parent, child)
+      expect(result).to include(qualified: true, approved: true)
+      current = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+      expect(current[:task_context_custody]).to include(passed: true)
+      expect(described_class.new.verified(verification_id: result[:verification_id])).not_to be_nil
+      current[:binding][:task_context][:projection_sha256] = sha('claimant supplied context')
+      current[:verification_id] = sha(Legion::JSON.dump(current.except(:verification_id)))
+      location = File.join(@root, "verification-record-#{current[:verification_id]}.json")
+      File.open(location, 'wx', 0o400) { |file| file.write(Legion::JSON.dump(current)) }
+      expect(described_class.new.verified(verification_id: current[:verification_id])).to be_nil
+      expect(@calls.size).to eq(2)
+    end
+  end
+
   def alter_policy(binding, field)
     case field
     when :request then binding[:request][:run_id] = 'different-parent-request'

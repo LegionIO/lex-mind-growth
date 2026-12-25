@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
 require 'legion/extensions/mind_growth/helpers/permitted_local_context'
 require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
+require 'legion/extensions/mind_growth/helpers/task_method_context'
 
 module Legion
   module Extensions
@@ -27,15 +28,15 @@ module Legion
             prepare_verification_input(proof: proof, scope: scope, sources: sources, points: points)
             return input_held(reason: :invalid_local_context) unless prepare_permitted_local_context(scope: scope, point: points.first)
 
-            history = prepare_rejected_history(parent: parent, proof: proof)
-            return history unless history[:success]
+            context = prepare_optional_context(parent: parent, proof: proof, scope: scope)
+            return context unless context[:success]
 
             bytes = request_input
             document = json_load(bytes)
             return input_held(reason: :invalid_request_input) unless document.is_a?(Hash)
             return input_held(reason: :repair_input_too_large) if bytes.bytesize > @limits[:input_bytes]
 
-            preserved = rejected_history_input_status(document: document)
+            preserved = verified_context_input_status(document: document)
             return preserved unless preserved[:success]
 
             { success: true, input: bytes, mechanism: verification_input_mechanism }
@@ -46,11 +47,48 @@ module Legion
 
           private
 
+          def prepare_optional_context(parent:, proof:, scope:)
+            history = prepare_rejected_history(parent: parent, proof: proof)
+            return history unless history[:success]
+
+            prepare_task_context(proof: proof, scope: scope)
+          end
+
+          def verified_context_input_status(document:)
+            if @task_context_projection
+              return input_held(reason: :task_context_displaces_feedback) unless @feedback_digest == @direct_grade
+              return input_held(reason: :task_context_not_preserved) unless document.dig(:evidence, :task_context) == @task_context_projection
+            end
+            rejected_history_input_status(document: document)
+          end
+
           def rejected_history_input_status(document:)
             return { success: true } unless @rejected_history_context
             return input_held(reason: :rejected_history_displaces_feedback) unless @feedback_digest == @direct_grade
             return input_held(reason: :rejected_history_not_preserved) unless document.dig(:evidence, :rejected_history) == @rejected_history_context
 
+            { success: true }
+          end
+
+          def prepare_task_context(proof:, scope:)
+            @task_context_projection = @task_context_metadata = nil
+            return { success: true } unless proof[:request].key?(:task_context)
+            return input_held(reason: :invalid_task_context) unless proof[:request][:mode] == 'baseline' &&
+                                                                    proof[:request][:source_layout] == 'canonical' &&
+                                                                    proof[:request][:path] == scope[:path]
+
+            projection = Legion::Extensions::MindGrowth::Helpers::TaskMethodContext.new.build(
+              sources: @sources, scope: scope, grant: proof[:request][:task_context]
+            )
+            return input_held(reason: :invalid_task_context) unless projection
+
+            encoded = json_dump(projection)
+            return input_held(reason: :task_context_too_large) if encoded.bytesize > @limits[:input_bytes]
+
+            @task_context_projection = projection
+            @task_context_metadata = projection.except(:excerpt).merge(projection_sha256: Digest::SHA256.hexdigest(encoded))
+            @evidence[:task_context] = projection
+            @feedback_digest = nil
             { success: true }
           end
 
@@ -119,6 +157,7 @@ module Legion
               [name, { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest }]
             end
             mechanism[:rejected_history] = @rejected_history_metadata if @rejected_history_metadata
+            mechanism[:task_context] = @task_context_metadata if @task_context_metadata
             return mechanism unless @permitted_local_context
 
             path, line = Legion::Extensions::MindGrowth::Helpers::PermittedLocalContext.instance_method(:build).source_location

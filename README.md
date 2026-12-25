@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.38
+**Version** 0.3.39
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1345,6 +1345,17 @@ then includes its exact scoped edit and opaque outcome deltas as information.
 The fresh baseline remains the sole repair parent. Historical input cannot grant
 another attempt, substitute a failed child source, or expose private test and
 dependency bodies. Omit the field to retain the existing input.
+
+An optional canonical-baseline `task_context` enrollment identifies the approved
+target source, an existing editable statement, its complete enclosing-method
+span, and the excerpt digest. The native builder verifies those identities and
+includes that original method as read-only task context before preparing input.
+It accepts no supplied source text or additional file path. The edit grant stays
+limited to the original statements; preview, generation, and later consumption
+must retain the same context identity. Without the option, input is unchanged.
+The closed shape is `{ path:, source_sha256:, selector: { method:, line:, sha256: },
+span: { first_line:, last_line: }, excerpt_sha256: }`. The path and selector must
+already belong to the repair scope; the span must identify the full method.
 
 The next cycle restores that exact proposal and independently grades it using
 the same frozen inputs. Replays reuse the records without another model call

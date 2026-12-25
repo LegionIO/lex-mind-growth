@@ -54,6 +54,7 @@ module Legion
             return refused(reason: :invalid_repair_custody) unless repair_chain_custody?(parent: parent, proof: proof, restored: restored)
             return refused(reason: :repair_policy_drift) unless repair_policy_join?(binding: repair_verification_binding, parent: proof)
             return refused(reason: :invalid_rejected_history) unless repair_history_join?(binding: repair_verification_binding, parent: proof)
+            return refused(reason: :invalid_task_context) unless repair_task_context_join?(binding: repair_verification_binding, parent: proof)
 
             @repair_candidate_digests = restored[:generation][:candidate_digests].transform_keys(&:to_s)
 
@@ -66,6 +67,7 @@ module Legion
             @candidate = restored[:generation][:candidate_sources].transform_keys(&:to_s)
             @repair_parent_execution = proof
             @repair_rejected_history = restored[:generation].dig(:binding, :rejected_history)
+            @repair_task_context = restored[:generation].dig(:binding, :task_context)
           end
 
           def repair_chain_custody?(parent:, proof:, restored:)
@@ -79,7 +81,7 @@ module Legion
 
             valid = Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
               proposal: json_load(artifact), admission: json_load(marker), parent: proof, sources: @candidate,
-              rejected_history: repair_history_projection(parent: proof)
+              rejected_history: repair_history_projection(parent: proof), task_context: repair_task_context_projection(parent: proof)
             )
             return false unless valid
 
@@ -120,6 +122,7 @@ module Legion
             value[:verifier] = { name: "Legion::Extensions::Eval::Client##{api}", source_sha256: Digest::SHA256.file(__FILE__).hexdigest,
                                  runner: { path: path, sha256: checksum } }
             value[:rejected_history] = @repair_rejected_history if @request.key?(:rejected_history)
+            value[:task_context] = @repair_task_context if @request.key?(:task_context)
             if canonical_baseline_request?(request: @request)
               helper = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
               @watched[helper] = Digest::SHA256.file(helper).hexdigest
@@ -226,6 +229,7 @@ module Legion
             return false unless proof && !%w[behavioral_revision model_generated_repair].include?(proof[:classification])
             return false unless repair_policy_join?(binding: record[:binding], parent: proof)
             return false unless repair_history_join?(binding: record[:binding], parent: proof)
+            return false unless repair_task_context_join?(binding: record[:binding], parent: proof)
             return false unless digest(value: record[:before_sources]) == digest(value: proof[:sources])
             return false unless digest(value: source_digests(sources: record[:before_sources])) == digest(value: record[:binding][:before_digests])
 
@@ -234,7 +238,7 @@ module Legion
 
             Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
               proposal: proposal, admission: marker, parent: proof, sources: record[:candidate_sources],
-              rejected_history: repair_history_projection(parent: proof)
+              rejected_history: repair_history_projection(parent: proof), task_context: repair_task_context_projection(parent: proof)
             )
           end
 
@@ -249,6 +253,22 @@ module Legion
           def repair_history_join?(binding:, parent:)
             Legion::Extensions::MindGrowth::Helpers::RejectedHistoryCustody.new.valid?(
               binding: binding, parent: parent, projection: repair_history_projection(parent: parent), require_mechanism: false
+            )
+          end
+
+          def repair_task_context_projection(parent:)
+            grant = parent.dig(:request, :task_context)
+            return unless grant
+
+            require 'legion/extensions/mind_growth/helpers/task_method_context'
+            Legion::Extensions::MindGrowth::Helpers::TaskMethodContext.new.build(
+              sources: parent[:sources].transform_keys(&:to_s), scope: parent.dig(:repair, :scope), grant: grant
+            )
+          end
+
+          def repair_task_context_join?(binding:, parent:)
+            Legion::Extensions::MindGrowth::Helpers::TaskContextCustody.new.valid?(
+              binding: binding, parent: parent, projection: repair_task_context_projection(parent: parent), require_mechanism: false
             )
           end
 

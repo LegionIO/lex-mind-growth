@@ -140,19 +140,22 @@ module Legion
 
               fields += %i[source_layout verification_dependencies_path verification_dependencies_sha256]
             end
-            fields += %i[prior_evaluation_ids rejected_history].select { |key| request.key?(key) }
+            fields += %i[prior_evaluation_ids rejected_history task_context].select { |key| request.key?(key) }
             return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
             return false unless %w[operator_control generated baseline].include?(request[:mode])
             return false unless request_identity?(request: request) && request_checksums?(request: request, fields: fields)
             return false unless request_paths?(request: request, fields: fields)
-            return false unless valid_prior_evaluations?(request: request)
-            return false unless valid_rejected_history?(request: request)
+            return false unless valid_supplemental_request?(request: request)
 
             source_path?(path: request[:path])
           end
 
           def request_identity?(request:)
             %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
+          end
+
+          def valid_supplemental_request?(request:)
+            valid_prior_evaluations?(request: request) && valid_rejected_history?(request: request) && valid_task_context?(request: request)
           end
 
           def valid_rejected_history?(request:)
@@ -162,6 +165,29 @@ module Legion
             reference = request[:rejected_history]
             reference.is_a?(Hash) && reference.keys.sort == %i[id kind record_sha256] && reference[:kind] == 'verification' &&
               checksum?(value: reference[:id]) && checksum?(value: reference[:record_sha256])
+          end
+
+          def valid_task_context?(request:)
+            return true unless request.key?(:task_context)
+            return false unless canonical_baseline_request?(request: request)
+
+            grant = request[:task_context]
+            return false unless grant.is_a?(Hash) && grant.keys.sort == %i[excerpt_sha256 path selector source_sha256 span]
+            return false unless grant[:path] == request[:path] && %i[source_sha256 excerpt_sha256].all? { |key| checksum?(value: grant[key]) }
+            return false unless task_context_selector?(selector: grant[:selector])
+
+            task_context_span?(span: grant[:span], line: grant[:selector][:line])
+          end
+
+          def task_context_selector?(selector:)
+            selector.is_a?(Hash) && selector.keys.sort == %i[line method sha256] &&
+              selector[:method].is_a?(String) && !selector[:method].strip.empty? &&
+              selector[:line].is_a?(Integer) && selector[:line].positive? && checksum?(value: selector[:sha256])
+          end
+
+          def task_context_span?(span:, line:)
+            span.is_a?(Hash) && span.keys.sort == %i[first_line last_line] && span.values.all?(Integer) &&
+              span[:first_line].positive? && span[:last_line] >= span[:first_line] && line.between?(span[:first_line], span[:last_line])
           end
 
           def valid_prior_evaluations?(request:)

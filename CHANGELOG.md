@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.39] - 2026-12-25
+### Added
+- Allow explicitly enrolled task input to include the original enclosing method from the approved target. Verify the source, statement selector, method span, and excerpt digest before the existing input builder; retain the original edit scope and unchanged behavior when context is absent.
+
 ## [0.3.38] - 2026-12-25
 ### Added
 - Let a fresh operator-scoped baseline attach one explicitly pinned rejected repair as authenticated informational history. Preserve exact prior output and opaque outcome deltas without promoting the rejected child to an active parent, renewing old grants, or exposing private evaluation/dependency bodies. Absent history retains existing behavior.
