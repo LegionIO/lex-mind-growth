@@ -107,6 +107,37 @@ module Legion
             changes[:unresolved].empty? ? :resolved : :improved
           end
 
+          # Reuse only the comparable primary counts behind this revision's
+          # verified effect. Keep the ordinary question if the full detail cannot fit.
+          def revision_question(result:, measures:)
+            identity = result.slice(:case_id, :candidate_id, :failed_checks)
+            requirements = @contract[:requirements].values_at(*result[:failed_checks])
+            ordinary = identity.merge(question: "Which independent test would expose the remaining discrepancy? #{requirements.join(' ')}")
+            return ordinary unless result[:measurement_effect] && measured_interface? && @scope[:source] == 'operator'
+            return ordinary unless @scope[:retain_checks] == true && @direct_grade && @feedback_digest == @direct_grade
+            return ordinary unless @limits[:max_revisions] == 1
+
+            detail = identity.merge(question: measured_question(before: @direct_record.fetch(:measures), after: measures))
+            json_dump(detail).bytesize <= @limits[:output_bytes] ? detail : ordinary
+          end
+
+          def measured_question(before:, after:)
+            prior = before.fetch(:retain).merge(before.fetch(:repair).transform_values { |pair| pair.fetch(:observed) }).transform_keys(&:to_s)
+            failed = after.fetch(:repair).map do |metric, pair|
+              previous = prior.fetch(metric.to_s)
+              observed = pair.fetch(:observed)
+              change = previous == observed ? "still #{observed}" : "#{previous} to #{observed}"
+              "#{metric} (#{change}, expected #{pair.fetch(:expected)})"
+            end
+            passing = after.fetch(:retain).map do |metric, value|
+              previous = prior.fetch(metric.to_s)
+              previous == value ? "#{metric} at #{value}" : "#{metric} at #{value} (previously #{previous})"
+            end
+            question = "Which independent test would catch #{failed.sort.join(', ')}"
+            question << " while keeping #{passing.sort.join(', ')}" if passing.any?
+            "#{question}?"
+          end
+
           def approve_feedback
             return !measured_interface? unless @scope.key?(:feedback_id)
             return false unless @scope[:source] == 'operator' && (measured_interface? || @scope[:comparison] == 'static_public_interface')

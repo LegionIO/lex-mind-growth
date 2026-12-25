@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.27] - 2026-12-24
+### Added
+- Show the previous, observed and expected counts in the local review question for a verified failed revision. Include the passing counts to preserve.
+
+### Fixed
+- Keep a forecast paused when only part of the triggering history has expired. Wait for the configured number of correct withheld predictions before suggesting it again.
+
 ## [0.3.26] - 2026-12-24
 ### Added
 - Include visible parameter names in a scoped static call request when they fit the existing budget. Keep the approved statement, comparison requirements and edit permissions unchanged.

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.26
+**Version** 0.3.27
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1166,6 +1166,13 @@ An unresolved revised proposal produces one stable local question at
 `client.review_changes[:canary_question]`. A passing assessment removes the
 question. It stays out of the personal journal, ordinary goals and delivery
 grades. No result automatically enables or installs code.
+
+For a measured operator revision with `retain_checks: true`, the local
+question shows how each failed count changed and which passing counts
+to preserve. A count can move even when the same check still fails.
+The question uses only the linked primary measurements. If the complete
+question exceeds `canary_limits.output_bytes`, the original rubric question
+remains. Shared dream inputs, model requests and receipts stay unchanged.
 
 ### Recover a revision with no candidate
 

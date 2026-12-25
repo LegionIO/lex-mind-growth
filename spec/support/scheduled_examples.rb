@@ -79,6 +79,10 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     expect(after).not_to have_key(:technical_question)
     restored = client.growth_status[:canary]
     expect(restored.dig(:technical_question, :candidate_id)).to eq(correction[:candidate_id])
+    question = 'Which independent test would catch copies (1 to 0, expected 1) while keeping records at 2 (previously 1)?'
+    expect(restored.dig(:technical_question, :question)).to eq(question)
+    expect(client.review_changes[:canary_question]).to eq(restored[:technical_question])
+    expect(Legion::Extensions::MindGrowth::Runners::Monitor.review_changes).not_to have_key(:canary_question)
     expect(restored.except(:technical_question)).to eq(after.except(:assessment_recorded))
     expect(client.run_growth_cycle).to include(status: 'task.skipped')
     expect(saved("assessment-#{original[:candidate_id]}")).to eq(receipt)
@@ -95,6 +99,8 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     result = grader.run
     summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :regressed, measurement_changes: movements }
     expect(result).to include(summary)
+    question = 'Which independent test would catch copies (1 to 0, expected 1), records (still 1, expected 2)?'
+    expect(result.dig(:technical_question, :question)).to eq(question)
     expect(saved("assessment-#{result[:candidate_id]}")).not_to have_key(:measurement_effect)
     expect(client.growth_status[:canary]).to include(summary)
     expect(grader.run).to include(summary)
@@ -111,6 +117,8 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :improved, measurement_changes: movements }
     expect(client.run_growth_cycle[:canary]).to include(summary)
     expect(client.growth_status[:canary]).to include(summary)
+    question = client.review_changes.dig(:canary_question, :question)
+    expect(question).to include('pending (still 0, expected 1)', 'copies at 1', 'records at 2 (previously 1)')
   end
 
   it 'keeps an unchanged measurement set distinct from new regressions' do
@@ -120,6 +128,7 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     summary = { assessment_status: :failed, effect: :unchanged, measurement_effect: :unchanged }
     expect(client.run_growth_cycle[:canary]).to include(summary)
     expect(client.growth_status[:canary]).to include(summary)
+    expect(client.review_changes.dig(:canary_question, :question)).to include('records (1 to 0, expected 2)', 'copies at 1')
   end
 
   it 'omits the measurement effect when the independent comparison loses verification' do
@@ -130,6 +139,7 @@ RSpec.shared_examples 'scheduled measured comparisons' do
     result = grader.run
     expect(result).to include(assessment_status: :unassessed, effect: :unassessed)
     expect(result).not_to have_key(:measurement_effect)
+    expect(client.review_changes).not_to have_key(:canary_question)
     expect(client.growth_status[:canary]).not_to have_key(:measurement_effect)
     expect(grader.log).not_to have_received(:info).with(a_string_including('measurement_effect='))
   end

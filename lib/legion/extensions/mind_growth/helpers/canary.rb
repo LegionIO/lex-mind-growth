@@ -356,12 +356,7 @@ module Legion
               end
             end
             result.delete(:technical_question) if assessment[:assessment_status] == :passed
-            if assessment[:assessment_status] == :failed
-              requirements = @contract[:requirements].values_at(*assessment[:failed_checks])
-              result[:technical_question] = result.slice(:case_id, :candidate_id, :failed_checks).merge(
-                question: "Which independent test would expose the remaining discrepancy? #{requirements.join(' ')}"
-              )
-            end
+            result[:technical_question] = revision_question(result: result, measures: measures) if assessment[:assessment_status] == :failed
             result.merge(difference)
           end
 
