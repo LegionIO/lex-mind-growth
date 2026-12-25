@@ -7,6 +7,8 @@ require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/canary'
+require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/validation'
 
 module Legion
@@ -37,6 +39,7 @@ module Legion
             trace = { started_at: Time.now.utc, steps: [] }
             growth = settings
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
+            return failure(trace, :verification_scope_required) if local_verification_enabled? && growth[:canary].nil?
 
             return run_canary(trace: trace) unless growth[:canary].nil?
 
@@ -189,10 +192,22 @@ module Legion
           end
 
           def run_canary(trace:)
-            result = Legion::Extensions::MindGrowth::Helpers::Canary.new.run.except(:technical_question)
+            canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
+            result = (local_verification_enabled? ? canary.run(generate: false) : canary.run).except(:technical_question)
             trace[:steps] << result.merge(step: :canary)
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+            verification = verify_local_candidate(canary: result)
+            if verification
+              trace[:steps] << verification.merge(step: :local_verification)
+              adoption = select_verified_candidate(verification: verification)
+              trace[:steps] << adoption.merge(step: :local_adoption) if adoption
+              trace[:completed_at] = Time.now.utc
+              trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
+              response = { success: verification[:success] == true && (!adoption || adoption[:success] == true),
+                           canary: result, verification: verification, trace: trace }
+              return adoption ? response.merge(adoption: adoption) : response
+            end
             if %i[already_attempted no_matching_evidence shutting_down assessment_busy].include?(result[:reason])
               return { success: false, status: 'task.skipped', error: result[:reason], canary: result, trace: trace }
             end
@@ -200,6 +215,49 @@ module Legion
             return { success: true, status: 'task.skipped', canary: result, trace: trace } unless result[:generated] || result[:assessment_recorded]
 
             { success: true, canary: result, trace: trace }
+          end
+
+          def operator_verification?
+            policy = settings[:local_verification]
+            raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
+
+            policy[:enabled] == true && policy[:request].is_a?(Hash) && policy[:request][:mode] == 'operator_control'
+          end
+
+          def local_verification_enabled?
+            policy = settings[:local_verification]
+            raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
+
+            policy[:enabled] == true
+          end
+
+          def verify_local_candidate(canary:)
+            growth = settings
+            return unless growth[:enabled] == true && growth[:autonomous_build] == true
+            return if Legion::Settings.dig(:client, :shutting_down)
+
+            policy = growth[:local_verification]
+            raise ArgumentError, 'local_verification must be a Hash' unless policy.is_a?(Hash)
+            return unless policy[:enabled] == true
+            return unless canary[:success] || operator_verification?
+
+            result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(request: policy[:request], canary: canary)
+            unless result.is_a?(Hash) && [true, false].include?(result[:success])
+              raise ArgumentError, 'local verification must return an explicit success result'
+            end
+
+            result
+          end
+
+          def select_verified_candidate(verification:)
+            policy = settings[:local_adoption]
+            raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)
+            return unless policy[:enabled] == true
+            unless verification[:success] == true && verification[:qualified] == true && verification[:approved] == true
+              return { success: false, status: :held, reason: :candidate_not_approved }
+            end
+
+            Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.select(verification_id: verification[:verification_id])
           end
 
           def record_activation(proposal:, target:, result:, **)

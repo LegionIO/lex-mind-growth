@@ -14,6 +14,12 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     Legion::Settings.with_overlay(extensions: { mind_growth: settings }) { example.run }
   end
 
+  it 'keeps local candidate verification disabled without an operator request' do
+    expect(described_class.default_settings[:local_verification]).to eq(enabled: false, request: nil)
+    expect(described_class.default_settings[:local_adoption]).to eq(enabled: false, worker_id: nil, mode: 'explicit',
+                                                                    verification_id: nil, scope_sha256: nil)
+  end
+
   it 'reads partial policy updates without mutating the caller or previous snapshots' do
     first = analyzer.settings[:proposals].freeze
     expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500, redundancy_candidate_limit: 20,

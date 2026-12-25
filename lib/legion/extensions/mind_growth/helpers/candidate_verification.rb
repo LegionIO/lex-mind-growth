@@ -1,0 +1,439 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'legion/json/helper'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # Startup-only local verification. Proposed Ruby is never loaded here.
+        # Eval owns child execution and the existing independent review policy.
+        class CandidateVerification
+          include Legion::Settings::Helper
+          include Legion::Logging::Helper
+          include Legion::JSON::Helper
+
+          REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
+                              path spec_path spec_sha256 prelude_path prelude_sha256].freeze
+
+          def verify(request:, canary:, **)
+            return refused(reason: :invalid_verification_request) unless valid_request?(request: request)
+            return refused(reason: :verification_disabled) unless settings[:local_verification][:enabled] == true
+            return refused(reason: :unapproved_verification_request) unless json_dump(request) == json_dump(settings[:local_verification][:request])
+            return refused(reason: :growth_disabled) unless enabled?
+            return refused(reason: :eval_unavailable) unless defined?(Legion::Extensions::Eval::Client)
+
+            @request = json_load(json_dump(request))
+            @runner_scope = json_dump(settings[:canary])
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return refused(reason: workspace[:error]) unless workspace[:success]
+
+            @root = workspace[:path]
+            @limits = settings[:canary_limits].dup
+            @watched = {}
+            prepared = prepare(canary: canary)
+            return prepared unless prepared[:success]
+
+            @policy = review_policy
+            return refused(reason: :trusted_specs_required) unless @policy[:validation].is_a?(Hash) && @policy[:validation][:run_specs] == true
+
+            locked_verification(binding: binding_record)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :verify_candidate)
+            refused(reason: :verification_error)
+          end
+
+          def locked_verification(binding:)
+            name = "verification-#{digest(value: binding)}"
+            path = File.join(@root, "#{name}.json")
+            File.open(File.join(@root, "#{name}.lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+              return refused(reason: :verification_busy) unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
+              return restore_published(path: path, binding: binding) if File.exist?(path)
+
+              assess(path: path, binding: binding)
+            end
+          end
+          private :locked_verification
+
+          # Read earned evidence before Canary is loaded, without executing a
+          # candidate or repeating any independent review/model call.
+          def verified(verification_id:, **)
+            return unless checksum?(value: verification_id)
+
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return unless workspace[:success]
+
+            @limits = Legion::Extensions::MindGrowth.default_settings[:canary_limits]
+            bytes = read(path: File.join(workspace[:path], "verification-record-#{verification_id}.json"), limit: @limits[:input_bytes] * 8)
+            return unless bytes
+
+            record = json_load(bytes)
+            return unless valid_approved_record?(record: record, verification_id: verification_id)
+
+            record
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :consume_verified_candidate)
+            nil
+          end
+
+          # Failed measurements are evidence for a subsequent, separately
+          # admitted proposal. Reading them grants no execution permission.
+          def verification(verification_id:, **)
+            request = settings[:local_verification][:request]
+            return unless checksum?(value: verification_id) && valid_request?(request: request) && enabled?
+            return unless settings[:local_verification][:enabled] == true
+
+            @request = json_load(json_dump(request))
+            @runner_scope = json_dump(settings[:canary])
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return unless workspace[:success]
+
+            @root = workspace[:path]
+            @limits = settings[:canary_limits].dup
+            @watched = {}
+            return unless prepare(canary: nil, restoring: true)[:success]
+
+            @policy = review_policy
+            binding = binding_record
+            path = File.join(@root, "verification-#{digest(value: binding)}.json")
+            response = restored(path: path, binding: binding)
+            return unless response[:status] != :held && response[:verification_id] == verification_id
+
+            json_load(read(path: path, limit: @limits[:input_bytes] * 8))
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_verified_candidate)
+            nil
+          end
+
+          private
+
+          def valid_request?(request:)
+            return false unless request.is_a?(Hash) && request.size == REQUEST_FIELDS.size && request.keys.all? { |key| REQUEST_FIELDS.include?(key) }
+            return false unless %w[operator_control generated].include?(request[:mode])
+            return false unless %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
+            return false unless %i[scope_sha256 proposal_sha256 spec_sha256 prelude_sha256].all? { |key| checksum?(value: request[key]) }
+            return false unless %i[scope_path source_root proposal_path spec_path prelude_path].all? do |key|
+              request[key].is_a?(String) && request[key].start_with?('/')
+            end
+
+            source_path?(path: request[:path])
+          end
+
+          def prepare(canary:, restoring: false)
+            scope = pinned(path: @request[:scope_path], expected: @request[:scope_sha256])
+            return refused(reason: :invalid_verification_scope) unless scope
+
+            @scope = json_load(scope)
+            return refused(reason: :invalid_verification_scope) unless valid_scope?
+
+            @sources = @scope[:files].to_h do |entry|
+              [entry[:path], pinned(path: File.join(@request[:source_root], entry[:path]), expected: entry[:sha256])]
+            end
+            return refused(reason: :invalid_verification_source) unless @sources.values.all?(String)
+            return refused(reason: :verification_input_too_large) if @sources.values.sum(&:bytesize) > @limits[:input_bytes]
+
+            result = prepare_candidate
+            return result unless result[:success]
+
+            @case_id = digest(value: [@scope, @request[:scope_sha256]])
+            @candidate_id = digest(value: [@case_id, @candidate])
+            @admission = nil
+            if @request[:mode] == 'generated' && !generated_admission?(canary: canary, restoring: restoring)
+              return refused(reason: :invalid_generated_admission)
+            end
+
+            @spec = pinned(path: @request[:spec_path], expected: @request[:spec_sha256])
+            @prelude = pinned(path: @request[:prelude_path], expected: @request[:prelude_sha256])
+            return refused(reason: :invalid_verification_fixture) unless @spec.is_a?(String) && !@spec.strip.empty? && @prelude.is_a?(String)
+
+            { success: true }
+          end
+
+          def prepare_candidate
+            proposal = pinned(path: @request[:proposal_path], expected: @request[:proposal_sha256])
+            return refused(reason: :invalid_verification_proposal) unless proposal
+
+            @proposal = json_load(proposal)
+            return refused(reason: :invalid_verification_proposal) unless @proposal.is_a?(Hash) && @proposal[:edits].is_a?(Array)
+            return refused(reason: :invalid_verification_proposal) unless @proposal[:edits].size.between?(1, @limits[:max_edits])
+            return refused(reason: :invalid_verification_proposal) if @request[:mode] == 'operator_control' && @proposal.keys != [:edits]
+            return refused(reason: :codegen_unavailable) unless defined?(Legion::Extensions::Codegen::Client)
+
+            update = Legion::Extensions::Codegen::Client.new.apply_proposal(sources: @sources, edits: @proposal[:edits])
+            return refused(reason: :invalid_verification_proposal) unless update[:success] == true
+
+            @candidate = update[:sources]
+            changed = @sources.keys.reject { |path| @sources[path] == @candidate[path] }
+            return refused(reason: :outside_verification_scope) unless @candidate.keys == @sources.keys && changed == [@request[:path]]
+
+            { success: true }
+          end
+
+          def valid_scope?
+            return false unless scope_identity?
+
+            files = @scope[:files]
+            return false unless files.is_a?(Array) && files.size.between?(1, @limits[:max_files])
+            return false unless files.all? { |entry| manifest_entry?(entry: entry) }
+
+            files.uniq { |entry| entry[:path] }.size == files.size && files.any? { |entry| entry[:path] == @request[:path] }
+          end
+
+          def scope_identity?
+            return false unless @scope.is_a?(Hash) && @scope[:source] == 'operator'
+            return false unless @scope[:repository].is_a?(String) && @scope[:repository].match?(%r{\A[\w.-]+/[\w.-]+\z})
+            return false unless @scope[:base_revision].is_a?(String) && @scope[:base_revision].match?(/\A[a-f0-9]{40}\z/)
+            return false unless @scope[:objective].is_a?(String) && !@scope[:objective].strip.empty?
+
+            true
+          end
+
+          def manifest_entry?(entry:)
+            entry.is_a?(Hash) && entry.keys.sort == %i[path sha256] && source_path?(path: entry[:path]) && checksum?(value: entry[:sha256])
+          end
+
+          def generated_admission?(canary:, restoring:)
+            return false unless restoring || current_generated?(canary: canary)
+            return false unless @proposal in { status: 'proposed', verified: false, activated: false }
+            return false unless @proposal[:repository] == @scope[:repository] && @proposal[:base_revision] == @scope[:base_revision]
+            return false unless @proposal[:manifest] == @scope[:files] && json_dump(settings[:canary]) == json_dump(@scope)
+            return false unless checksum?(value: @proposal[:case_id]) && checksum?(value: @proposal[:candidate_id])
+
+            grade_path = File.join(@root, "assessment-#{@proposal[:candidate_id]}.json")
+            grade = read(path: grade_path, limit: @limits[:output_bytes])
+            return false unless grade
+
+            assessment = json_load(grade)
+            return false unless assessment in { assessment_status: 'passed', executed: false }
+
+            @watched[grade_path] = Digest::SHA256.hexdigest(grade)
+            @case_id = @proposal[:case_id]
+            return false unless digest(value: [@case_id, @candidate]) == @proposal[:candidate_id]
+
+            @candidate_id = @proposal[:candidate_id]
+            @admission = { artifact_sha256: @request[:proposal_sha256], assessment_sha256: @watched[grade_path],
+                           admission_id: assessment[:admission_id], control_id: assessment[:control_id] }
+          end
+
+          def current_generated?(canary:)
+            state = Legion::Extensions::MindGrowth::Helpers::Canary.new.run(generate: false)
+            return false unless canary.is_a?(Hash) && state[:success] && state[:candidate_id] == canary[:candidate_id]
+            return false unless state[:assessment_status] == :passed && state[:verified] == false && state[:activated] == false
+            return false unless @proposal[:case_id] == state[:case_id] && @proposal[:candidate_id] == state[:candidate_id]
+
+            @request[:proposal_path] == File.join(@root, state[:artifact])
+          end
+
+          def binding_record
+            { request: @request, scope: @scope, runner_scope_sha256: Digest::SHA256.hexdigest(@runner_scope),
+              case_id: @case_id, candidate_id: @candidate_id, source_digests: source_digests(sources: @sources),
+              candidate_digests: source_digests(sources: @candidate), admission: @admission, policy: @policy,
+              limits: @limits,
+              verifier: { name:          'Legion::Extensions::Eval::Client#review_generated',
+                          source_sha256: Digest::SHA256.file(__FILE__).hexdigest } }
+          end
+
+          def assess(path:, binding:)
+            return refused(reason: :stale_verification) unless current?
+
+            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true)
+            before = review(evaluator: evaluator, sources: @sources, arm: :baseline)
+            return refused(reason: :stale_verification) unless current?
+
+            candidate = review(evaluator: evaluator, sources: @candidate, arm: :candidate)
+            return refused(reason: :stale_verification) unless current?
+
+            baseline_specs = before.dig(:stages, :specs)
+            candidate_specs = candidate.dig(:stages, :specs)
+            baseline_counts = suite_counts(stage: baseline_specs)
+            candidate_counts = suite_counts(stage: candidate_specs)
+            qualified = failed_examples?(stage: baseline_specs) && candidate_specs.is_a?(Hash) && candidate_specs[:passed] == true &&
+                        candidate_specs[:exit_code].zero? && baseline_counts && candidate_counts && candidate_counts[:failures].zero? &&
+                        baseline_counts.values_at(:examples, :pending) == candidate_counts.values_at(:examples, :pending)
+            qualified = qualified == true
+            approved = candidate[:passed] == true && candidate[:verdict].to_s == 'approve'
+            record = { binding: binding, classification: @request[:mode] == 'operator_control' ? 'assisted_mechanics_only' : 'generated',
+                       candidate_sources: @candidate, baseline: before, candidate: candidate,
+                       qualification: { passed: qualified, baseline: baseline_specs, candidate: candidate_specs,
+                                        baseline_counts: baseline_counts, candidate_counts: candidate_counts },
+                       approval: { passed: approved, verdict: candidate[:verdict], method: 'review_generated' },
+                       qualified: qualified, approved: approved }
+            record[:verification_id] = digest(value: record)
+            File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
+            publish_record(record: record)
+            result(record: record, path: path)
+          end
+
+          def review(evaluator:, sources:, arm:)
+            code = "#{@prelude}\n#{sources.fetch(@request[:path])}"
+            evaluator.review_generated(code: code, spec_code: @spec,
+                                       context: { source: :mind_growth, operation: :local_verification, arm: arm,
+                                                  trial_id: @request[:trial_id], run_id: @request[:run_id], candidate_id: @candidate_id,
+                                                  scope_sha256: @request[:scope_sha256], source_sha256: Digest::SHA256.hexdigest(code) })
+          end
+
+          def restored(path:, binding:)
+            bytes = read(path: path, limit: @limits[:input_bytes] * 8)
+            return refused(reason: :invalid_verification_record) unless bytes
+
+            record = json_load(bytes)
+            return refused(reason: :invalid_verification_record) unless record.is_a?(Hash) && digest(value: record[:binding]) == digest(value: binding)
+            return refused(reason: :invalid_verification_record) unless record[:verification_id] == digest(value: record.except(:verification_id))
+            return refused(reason: :invalid_verification_record) unless digest(value: record[:candidate_sources]) == digest(value: @candidate) && current?
+
+            result(record: record, path: path)
+          end
+
+          def publish_record(record:)
+            path = File.join(@root, "verification-record-#{record[:verification_id]}.json")
+            bytes = json_dump(record)
+            if File.exist?(path)
+              raise IOError, 'A verification identity changed' unless read(path: path, limit: @limits[:input_bytes] * 8) == bytes
+
+              return
+            end
+            File.open(path, 'wx', 0o400) { |file| file.write(bytes) }
+          end
+
+          def restore_published(path:, binding:)
+            response = restored(path: path, binding: binding)
+            publish_record(record: json_load(read(path: path, limit: @limits[:input_bytes] * 8))) unless response[:status] == :held
+            response
+          end
+
+          def valid_approved_record?(record:, verification_id:)
+            return false unless record.is_a?(Hash) && record[:verification_id] == verification_id
+            return false unless digest(value: record.except(:verification_id)) == verification_id
+            return false unless record[:qualified] == true && record[:approved] == true
+            return false unless record[:qualification].is_a?(Hash) && record[:qualification][:passed] == true
+            return false unless record[:approval] in { passed: true, verdict: 'approve', method: 'review_generated' }
+
+            consumed_binding?(record: record)
+          end
+
+          def consumed_binding?(record:)
+            binding = record[:binding]
+            return false unless binding.is_a?(Hash) && valid_request?(request: binding[:request])
+            return false unless record[:candidate_sources].is_a?(Hash) && record[:candidate_sources].values.all?(String)
+            return false unless digest(value: source_digests(sources: record[:candidate_sources])) == digest(value: binding[:candidate_digests])
+            return false unless digest(value: [binding[:case_id], record[:candidate_sources]]) == binding[:candidate_id]
+            return false unless consumed_inputs?(binding: binding)
+
+            consumed_qualification?(record: record)
+          end
+
+          def consumed_qualification?(record:)
+            original = record.dig(:baseline, :stages, :specs)
+            candidate = record.dig(:candidate, :stages, :specs)
+            before = suite_counts(stage: original)
+            after = suite_counts(stage: candidate)
+            failed_examples?(stage: original) && candidate.is_a?(Hash) && candidate[:passed] == true && candidate[:exit_code].zero? &&
+              before && after && after[:failures].zero? && before.values_at(:examples, :pending) == after.values_at(:examples, :pending) &&
+              record[:candidate][:passed] == true && record[:candidate][:verdict] == 'approve'
+          end
+
+          def consumed_inputs?(binding:)
+            request = binding[:request]
+            %i[scope proposal spec prelude].each do |name|
+              bytes = read(path: request[:"#{name}_path"], limit: @limits[:input_bytes])
+              return false unless bytes && Digest::SHA256.hexdigest(bytes) == request[:"#{name}_sha256"]
+              return false if name == :scope && digest(value: json_load(bytes)) != digest(value: binding[:scope])
+            end
+            return false unless binding[:source_digests].is_a?(Hash)
+
+            binding[:source_digests].all? do |path, expected|
+              next false unless source_path?(path: path.to_s) && checksum?(value: expected)
+
+              bytes = read(path: File.join(request[:source_root], path.to_s), limit: @limits[:input_bytes])
+              bytes && Digest::SHA256.hexdigest(bytes) == expected
+            end
+          end
+
+          def result(record:, path:)
+            passed = record[:qualified] == true && record[:approved] == true
+            { success: passed, status: passed ? :verified : :rejected, reason: passed ? :independent_verification : :verification_failed,
+              candidate_id: @candidate_id, verification_id: record[:verification_id], artifact: File.basename(path),
+              qualified: record[:qualified], approved: record[:approved] }
+          end
+
+          def current?
+            return false unless enabled?
+            return false unless settings[:local_verification][:enabled] == true && json_dump(settings[:local_verification][:request]) == json_dump(@request)
+            return false unless json_dump(settings[:canary]) == @runner_scope && review_policy == @policy
+            return false unless settings[:canary_limits] == @limits
+            return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root
+
+            @watched.all? do |path, checksum|
+              bytes = read(path: path, limit: @limits[:input_bytes])
+              bytes && Digest::SHA256.hexdigest(bytes) == checksum
+            end
+          end
+
+          def review_policy
+            value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Extensions::Eval.settings[:review] }
+            json_load(json_dump(value))
+          end
+
+          def enabled?
+            settings[:enabled] == true && settings[:autonomous_build] == true && !Legion::Settings.dig(:client, :shutting_down)
+          end
+
+          def failed_examples?(stage:)
+            return false unless stage.is_a?(Hash) && stage[:passed] == false && stage[:exit_code] == 1
+
+            counts = suite_counts(stage: stage)
+            counts && counts[:examples].positive? && counts[:failures].positive?
+          end
+
+          def suite_counts(stage:)
+            return unless stage.is_a?(Hash)
+
+            counts = stage[:output].to_s.match(/\A(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?\z/)
+            { examples: counts[1].to_i, failures: counts[2].to_i, pending: counts[3].to_i } if counts
+          end
+
+          def pinned(path:, expected:)
+            bytes = read(path: path, limit: @limits[:input_bytes])
+            return unless bytes && Digest::SHA256.hexdigest(bytes) == expected
+
+            @watched[path] = expected
+            bytes
+          end
+
+          def read(path:, limit:)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+              next unless file.stat.file? && file.stat.nlink == 1
+
+              bytes = file.binmode.read(limit + 1).force_encoding(Encoding::UTF_8)
+              bytes if bytes.bytesize <= limit && bytes.valid_encoding? && !bytes.include?("\0")
+            end
+          end
+
+          def source_digests(sources:)
+            sources.transform_values { |text| Digest::SHA256.hexdigest(text) }
+          end
+
+          def source_path?(path:)
+            path.is_a?(String) && path.match?(%r{\A(?:[\w-]+/)*[\w-]+\.rb\z})
+          end
+
+          def checksum?(value:)
+            value.is_a?(String) && value.match?(/\A[a-f0-9]{64}\z/)
+          end
+
+          def digest(value:)
+            Digest::SHA256.hexdigest(json_dump(value))
+          end
+
+          def refused(reason:)
+            { success: false, status: :held, reason: reason, qualified: false, approved: false }
+          end
+        end
+      end
+    end
+  end
+end

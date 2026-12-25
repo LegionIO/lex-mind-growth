@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.28
+**Version** 0.3.29
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1088,6 +1088,23 @@ A method correction can choose only a remaining approved operation. When
 the sole replacement already failed, status reports `revision_status: held`
 and `reason: no_alternative`. No model call or revision admission follows.
 The original assessment and approved list remain available for review.
+
+### Verify and adopt an exact local candidate
+
+`local_verification` and `local_adoption` both default to disabled. They are
+for an isolated local trial after a canary has been independently assessed;
+they are not a general deployment switch. Verification accepts only one exact
+operator-approved request and rechecks pinned source, proposal, fixture and
+review bytes. It records baseline and candidate qualification separately from
+independent approval, and does not execute or load the candidate.
+
+Adoption is a separate, default-disabled step. It requires a specific worker
+and the exact verification record in the private workspace. On cold startup,
+the worker reauthenticates the selected generation before using it. Selection
+is idempotent and rollback restores the baseline. An unchanged, failed or
+unapproved verification cannot be selected. Existing canary receipts remain
+inert; neither option enables remote invocation, merges code, deploys code or
+changes a running controller.
 
 ### Keep passing measurements during a correction
 

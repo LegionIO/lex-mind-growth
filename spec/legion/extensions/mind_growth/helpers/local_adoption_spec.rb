@@ -1,0 +1,164 @@
+# frozen_string_literal: true
+
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
+
+RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
+  let(:adopter) { described_class.new }
+  let(:target) { described_class::TARGET }
+  let(:baseline_path) { File.expand_path("../../../../../#{target}", __dir__) }
+  let(:original) { File.read(baseline_path) }
+  let(:candidate) { original.sub('return @member_edits.keys unless @parent', 'return @member_edits.keys.reverse unless @parent') }
+  let(:verification_id) { 'a' * 64 }
+  let(:scope) { { source: 'operator', repository: 'example/repo', objective: 'Exercise the startup handoff.' } }
+  let(:policy) { { enabled: true, worker_id: 'successor', mode: 'explicit', verification_id: verification_id, scope_sha256: nil } }
+  let(:growth) { { enabled: true, autonomous_build: true, base_path: @root, canary: scope, local_adoption: policy } }
+  # This synthetic reader proves mechanics only; production uses independent Eval.
+  let(:record) do
+    { verification_id: verification_id, qualified: true, approved: true, classification: 'assisted_mechanics_only',
+      binding: { candidate_id: 'b' * 64, request: { scope_sha256: 'c' * 64 }, runner_scope_sha256: checksum(scope),
+                 source_digests: { target => Digest::SHA256.hexdigest(original) },
+                 candidate_digests: { target => Digest::SHA256.hexdigest(candidate) } }, candidate_sources: { target => candidate } }
+  end
+
+  around do |example|
+    Dir.mktmpdir('adoption-', Etc.systmpdir) do |directory|
+      @root = File.realpath(directory)
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
+    end
+  end
+
+  before do
+    verifier = instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification, verified: record)
+    allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
+  end
+
+  def checksum(value)
+    Digest::SHA256.hexdigest(Legion::JSON.dump(value))
+  end
+
+  def invoke(worker_id: 'successor', probe_scope: scope)
+    profile = File.join(@root, "#{worker_id}.json")
+    evidence = File.join(@root, 'synthetic-verification.json')
+    worker = growth.merge(canary: probe_scope, local_verification: { enabled: false }, local_adoption: policy.merge(worker_id: worker_id))
+    File.write(profile, Legion::JSON.dump({ extensions: { mind_growth: worker } }))
+    File.write(evidence, Legion::JSON.dump(record))
+    script = <<~RUBY
+      require 'legion/settings'
+      Legion::Settings.load(config_file: ARGV.fetch(0))
+      require 'legion/extensions/mind_growth/helpers/candidate_verification'
+      class Legion::Extensions::MindGrowth::Helpers::CandidateVerification
+        def verified(**)
+          Legion::JSON.load(File.read(ARGV.fetch(1)))
+        end
+      end
+      require 'legion/extensions/mind_growth/runners/orchestrator'
+      canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
+      canary.instance_variable_set(:@member_edits, { first: 1, second: 2 })
+      member = Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members)
+      result = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded.merge(
+        members: canary.send(:offered_members), method_path: member.source_location.first,
+        method_sha256: Digest::SHA256.file(member.source_location.first).hexdigest
+      )
+      File.write(ARGV.fetch(2), Legion::JSON.dump(result))
+    RUBY
+    output = File.join(@root, 'worker-result.json')
+    _, error, status = Open3.capture3({ 'LEGION_DNS_BOOTSTRAP' => 'false' }, RbConfig.ruby, '-Ilib', '-e', script, profile, evidence, output)
+    expect(status).to be_success, error
+    Legion::JSON.load(File.read(output))
+  end
+
+  it 'keeps disabled startup inert and holds unscoped or unpinned selection' do
+    Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: { enabled: false } } }) do
+      expect(adopter.load_selected).to include(loaded: false, status: :disabled)
+    end
+    expect(adopter.select(verification_id: 'c' * 64)).to include(success: false, status: :held)
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary: nil } }) do
+      expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+    end
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'selects immutable exact bytes once while preserving bound code and receipts' do
+    receipt = File.join(@root, 'candidate-original.json')
+    bytes = Legion::JSON.dump({ activated: false, verified: false, status: 'proposed' })
+    File.write(receipt, bytes)
+    old_method = Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members).source_location
+    first = adopter.select(verification_id: verification_id)
+    before = Dir.children(File.dirname(first[:selected_manifest_path])).sort
+    second = adopter.select(verification_id: verification_id)
+    expect(first).to include(status: :selected, parent_generation_id: nil, rollback_target: nil)
+    expect(second).to include(first.except(:status).merge(status: :already_selected))
+    expect(Dir.children(File.dirname(first[:selected_manifest_path])).sort).to eq(before)
+    expect(File.read(receipt)).to eq(bytes)
+    expect(File.read(baseline_path)).to eq(original)
+    expect(Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members).source_location).to eq(old_method)
+    expect { adopter.load_selected }.to raise_error(SecurityError, /already bound/)
+  end
+
+  it 'loads a fresh worker, survives restart and reverses after rollback' do
+    before = invoke
+    expect(before).to include(loaded: false, status: 'baseline', members: %w[first second])
+    selected = adopter.select(verification_id: verification_id)
+    first = invoke
+    restarted = invoke
+    expect(first).to include(loaded: true, status: 'loaded', generation_id: selected[:generation_id], members: %w[second first],
+                             method_sha256: Digest::SHA256.hexdigest(candidate))
+    expect(first[:method_path]).to eq(first[:loaded_path])
+    expect(restarted.except(:pid)).to eq(first.except(:pid))
+    expect(invoke(probe_scope: { source: 'operator', objective: 'A distinct next task.' })).to include(
+      loaded: true, generation_id: selected[:generation_id], members: %w[second first]
+    )
+    expect([before[:pid], first[:pid], restarted[:pid]].uniq.size).to eq(3)
+    expect(invoke(worker_id: 'baseline')).to include(loaded: false, members: %w[first second])
+    expect(adopter.rollback).to include(status: :rolled_back, generation_id: nil)
+    expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second],
+                              method_sha256: Digest::SHA256.hexdigest(original))
+    expect(File.read(baseline_path)).to eq(original)
+    expect(File.file?(selected[:selected_manifest_path])).to be(true)
+  end
+
+  it 'retains baseline startup when promotion is interrupted' do
+    allow(File).to receive(:rename).and_raise(Errno::EIO)
+    expect { adopter.select(verification_id: verification_id) }.to raise_error(Errno::EIO)
+    expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second])
+    expect(Dir.glob(File.join(@root, 'local-adoption/successor/generation-*.json')).size).to eq(1)
+  end
+
+  it 'holds missing approval, regressions and stale source bindings before selection' do
+    record[:approved] = false
+    expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+    record[:approved] = true
+    record[:qualified] = false
+    expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+    record[:qualified] = true
+    record[:binding][:source_digests][target] = 'f' * 64
+    expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'uses an earned identity only inside the preapproved generated scope' do
+    record[:classification] = 'generated'
+    policy.replace(enabled: true, worker_id: 'successor', mode: 'verified_scope', scope_sha256: 'c' * 64, verification_id: nil)
+    request = { mode: 'generated', scope_sha256: 'c' * 64 }
+    Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: policy, local_verification: { request: request } } }) do
+      expect(adopter.select(verification_id: verification_id)).to include(success: true, status: :selected, verification_id: verification_id)
+    end
+    record[:binding][:request][:scope_sha256] = 'd' * 64
+    Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: policy, local_verification: { request: request } } }) do
+      expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+    end
+  end
+
+  it 'refuses corrupted selected bytes without replacing the durable pointer' do
+    selected = adopter.select(verification_id: verification_id)
+    source = File.join(File.dirname(selected[:selected_manifest_path]), "generation-#{selected[:generation_id]}.rb")
+    pointer = File.join(File.dirname(source), 'selected.json')
+    before = File.read(pointer)
+    File.chmod(0o600, source)
+    File.write(source, "#{candidate}\n# altered\n")
+    expect { adopter.load_selected }.to raise_error(SecurityError, /generation/)
+    expect(File.read(pointer)).to eq(before)
+  end
+end

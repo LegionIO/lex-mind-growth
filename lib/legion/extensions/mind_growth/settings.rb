@@ -12,6 +12,8 @@ module Legion
           autonomous_build:     false,
           base_path:            nil,
           canary:               nil,
+          local_verification:   { enabled: false, request: nil },
+          local_adoption:       { enabled: false, worker_id: nil, mode: 'explicit', verification_id: nil, scope_sha256: nil },
           canary_limits:        { max_files: 6, max_edits: 16, input_bytes: 131_072, output_bytes: 65_536,
                                   output_tokens: 8192, max_revisions: 0, max_recovery_attempts: 0 },
           growth_cycle_seconds: 3600,

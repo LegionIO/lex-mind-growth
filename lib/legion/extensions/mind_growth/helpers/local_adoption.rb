@@ -1,0 +1,288 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'fileutils'
+require 'securerandom'
+require 'concurrent'
+require 'legion/json/helper'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/candidate_verification'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # Selection never loads proposed Ruby in the caller. Only native startup
+        # can bind this one verified source, before CanaryPractice is included.
+        class LocalAdoption
+          include Legion::Settings::Helper
+          include Legion::Logging::Helper
+          include Legion::JSON::Helper
+
+          TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
+          class Rejected < StandardError
+          end
+          LOADED = Concurrent::AtomicReference.new
+
+          def self.loaded(**) = LOADED.get&.dup
+
+          def self.record_loaded(result:, **)
+            LOADED.set(result.freeze)
+          end
+
+          def select(verification_id:, **)
+            prepare!
+            authorize!(verification_id: verification_id)
+            verified!(verification_id: verification_id)
+            locked do
+              previous = selection
+              if previous && previous[:generation_id] && previous[:verification_id] == verification_id
+                return evidence(pointer: previous, status: :already_selected)
+              end
+              raise Rejected, 'Roll back the current generation before selecting another' if previous && previous[:generation_id]
+
+              parent = previous&.fetch(:generation_id)
+              binding = @record[:binding]
+              manifest = { worker_id: @policy[:worker_id], parent_generation_id: parent, rollback_target: parent,
+                           verification_id: verification_id, candidate_id: binding[:candidate_id],
+                           scope_sha256: binding[:request][:scope_sha256], path: TARGET,
+                           source_sha256: binding[:source_digests].fetch(TARGET), candidate_sha256: binding[:candidate_digests].fetch(TARGET) }
+              manifest[:generation_id] = digest(value: manifest)
+              id = manifest[:generation_id]
+              write_once(path: source_path(id: id), bytes: @record[:candidate_sources].fetch(TARGET))
+              bytes = json_dump(manifest)
+              write_once(path: manifest_path(id: id), bytes: bytes)
+              pointer = { generation_id: id, verification_id: verification_id, manifest_sha256: Digest::SHA256.hexdigest(bytes), rollback_target: parent }
+              publish(pointer: pointer)
+              evidence(pointer: pointer, status: :selected)
+            end
+          rescue Rejected => e
+            handle_exception(e, level: :warn, operation: :select_local_generation)
+            { success: false, status: :held, reason: :adoption_rejected, error: e.message }
+          end
+
+          def rollback(**)
+            prepare!
+            locked do
+              previous = selection
+              raise Rejected, 'No selected generation to roll back' unless previous && previous[:generation_id]
+
+              authorize!(verification_id: previous[:verification_id])
+              verified!(verification_id: previous[:verification_id])
+
+              target = generation(pointer: previous)[:rollback_target]
+              pointer = { generation_id: target, verification_id: previous[:verification_id], rollback_target: nil }
+              if target
+                bytes = read!(path: manifest_path(id: target))
+                pointer[:manifest_sha256] = Digest::SHA256.hexdigest(bytes)
+                pointer[:rollback_target] = json_load(bytes).fetch(:rollback_target)
+                generation(pointer: pointer)
+              end
+              publish(pointer: pointer)
+              evidence(pointer: pointer, status: :rolled_back)
+            end
+          rescue Rejected => e
+            handle_exception(e, level: :warn, operation: :rollback_local_generation)
+            { success: false, status: :held, reason: :adoption_rejected, error: e.message }
+          end
+
+          # Invalid selected bytes stop startup; no fallback can conceal them.
+          def load_selected(**)
+            return { success: true, loaded: false, status: :disabled } unless settings[:local_adoption][:enabled] == true
+
+            prepare!
+            pointer = selection
+            if pointer && pointer[:generation_id]
+              authorize!(verification_id: pointer[:verification_id])
+              verified!(verification_id: pointer[:verification_id])
+              manifest = generation(pointer: pointer)
+              raise SecurityError, 'Growth source is already bound' if Legion::Extensions::MindGrowth::Helpers.const_defined?(:CanaryPractice, false)
+
+              path = source_path(id: manifest[:generation_id])
+              require path
+              result = evidence(pointer: pointer, status: :loaded).merge(loaded: true, loaded_path: path,
+                                                                         loaded_sha256: manifest[:candidate_sha256], pid: ::Process.pid)
+            else
+              if pointer
+                authorize!(verification_id: pointer[:verification_id])
+                verified!(verification_id: pointer[:verification_id])
+              end
+              result = evidence(pointer: pointer, status: :baseline).merge(loaded: false, loaded_path: baseline_path,
+                                                                           loaded_sha256: Digest::SHA256.file(baseline_path).hexdigest,
+                                                                           pid: ::Process.pid)
+            end
+            self.class.record_loaded(result: result)
+            result
+          rescue Rejected => e
+            raise SecurityError, e.message
+          end
+
+          private
+
+          def prepare!
+            @policy = settings[:local_adoption]
+            unless @policy.is_a?(Hash) && @policy[:enabled] == true && @policy[:worker_id].is_a?(String) &&
+                   @policy[:worker_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/) && %w[explicit verified_scope].include?(@policy[:mode]) &&
+                   settings[:enabled] == true && settings[:autonomous_build] == true && settings[:canary].is_a?(Hash)
+              raise Rejected, 'A scoped local adoption policy is required'
+            end
+
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            raise Rejected, "Invalid local adoption workspace: #{workspace[:error]}" unless workspace[:success]
+
+            @root = workspace[:path]
+            @directory = File.join(@root, 'local-adoption', @policy[:worker_id])
+            validate_mode!
+          end
+
+          def validate_mode!
+            if @policy[:mode] == 'explicit'
+              raise Rejected, 'An explicit verification pin is required' unless checksum?(value: @policy[:verification_id])
+            elsif !checksum?(value: @policy[:scope_sha256])
+              raise Rejected, 'A preapproved generated scope is required'
+            end
+          end
+
+          def authorize!(verification_id:)
+            raise Rejected, 'Invalid verification identity' unless checksum?(value: verification_id)
+
+            return unless @policy[:mode] == 'explicit'
+            raise Rejected, 'The verification must be pinned for this worker' unless verification_id == @policy[:verification_id]
+          end
+
+          def verified!(verification_id:)
+            record = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verified(verification_id: verification_id)
+            unless record.is_a?(Hash) && record[:qualified] == true && record[:approved] == true
+              raise Rejected, 'The independent verification is missing or stale'
+            end
+
+            binding = record[:binding]
+            record[:candidate_sources] = record.fetch(:candidate_sources).transform_keys(&:to_s)
+            binding[:source_digests] = binding.fetch(:source_digests).transform_keys(&:to_s)
+            binding[:candidate_digests] = binding.fetch(:candidate_digests).transform_keys(&:to_s)
+            authorize_record!(record: record, verification_id: verification_id)
+
+            changed = binding[:source_digests].keys.reject { |path| binding[:source_digests][path] == binding[:candidate_digests][path] }
+            unless changed == [TARGET] && Digest::SHA256.file(baseline_path).hexdigest == binding[:source_digests][TARGET] &&
+                   Digest::SHA256.hexdigest(record[:candidate_sources].fetch(TARGET)) == binding[:candidate_digests][TARGET]
+              raise Rejected, 'The verified source does not match this worker'
+            end
+
+            @record = record
+          end
+
+          def authorize_record!(record:, verification_id:)
+            binding = record[:binding]
+            producer_scope = binding.dig(:request, :scope_sha256)
+            raise Rejected, 'The verified source binding is invalid' unless record[:verification_id] == verification_id && checksum?(value: producer_scope)
+            if @policy[:mode] == 'verified_scope' && producer_scope != @policy[:scope_sha256]
+              raise Rejected, 'The generated verification must match the preapproved scope'
+            end
+
+            expected = @policy[:mode] == 'explicit' ? 'assisted_mechanics_only' : 'generated'
+            raise Rejected, 'The verification provenance does not match this adoption policy' unless record[:classification] == expected
+          end
+
+          def locked
+            [File.join(@root, 'local-adoption'), @directory].each do |path|
+              FileUtils.mkdir_p(path, mode: 0o700)
+              raise SecurityError, 'Invalid adoption directory' unless File.directory?(path) && File.realpath(path) == path
+            end
+            File.open(File.join(@directory, 'selection.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+              raise SecurityError, 'Invalid adoption lock' unless lock.stat.file? && lock.stat.nlink == 1
+
+              lock.flock(File::LOCK_EX)
+              yield
+            end
+          end
+
+          def selection
+            path = File.join(@directory, 'selected.json')
+            return unless File.exist?(path)
+
+            row = json_load(read!(path: path))
+            unless row.is_a?(Hash) && row[:selection_id] == digest(value: row.except(:selection_id)) &&
+                   checksum?(value: row[:verification_id]) && (row[:generation_id].nil? || checksum?(value: row[:generation_id]))
+              raise SecurityError, 'Invalid generation selection'
+            end
+
+            row
+          end
+
+          def generation(pointer:)
+            id = pointer[:generation_id]
+            bytes = read!(path: manifest_path(id: id))
+            row = json_load(bytes)
+            unless row.is_a?(Hash) && row[:generation_id] == id && digest(value: row.except(:generation_id)) == id &&
+                   Digest::SHA256.hexdigest(bytes) == pointer[:manifest_sha256] && row[:worker_id] == @policy[:worker_id] &&
+                   row[:verification_id] == @record[:verification_id] && row[:path] == TARGET &&
+                   row[:candidate_id] == @record[:binding][:candidate_id] && row[:scope_sha256] == @record[:binding][:request][:scope_sha256] &&
+                   row[:source_sha256] == @record[:binding][:source_digests][TARGET] &&
+                   row[:candidate_sha256] == @record[:binding][:candidate_digests][TARGET] &&
+                   Digest::SHA256.hexdigest(read!(path: source_path(id: id))) == row[:candidate_sha256]
+              raise SecurityError, 'Invalid verified generation'
+            end
+
+            row
+          end
+
+          def publish(pointer:)
+            row = pointer.merge(selection_id: digest(value: pointer))
+            write_once(path: File.join(@directory, "selection-#{row[:selection_id]}.json"), bytes: json_dump(row))
+            temporary = File.join(@directory, "selected-#{SecureRandom.hex(12)}.tmp")
+            File.open(temporary, 'wx', 0o600) do |file|
+              file.write(json_dump(row))
+              file.flush
+              file.fsync
+            end
+            File.rename(temporary, File.join(@directory, 'selected.json'))
+            File.open(@directory, File::RDONLY, &:fsync)
+          end
+
+          def evidence(pointer:, status:)
+            id = pointer&.fetch(:generation_id)
+            manifest = id && generation(pointer: pointer)
+            { success: true, status: status, worker_id: @policy[:worker_id], generation_id: id,
+              parent_generation_id: manifest && manifest[:parent_generation_id], rollback_target: pointer&.fetch(:rollback_target),
+              verification_id: pointer ? pointer[:verification_id] : @policy[:verification_id], candidate_id: manifest && manifest[:candidate_id],
+              source_sha256: manifest ? manifest[:source_sha256] : Digest::SHA256.file(baseline_path).hexdigest,
+              candidate_sha256: manifest && manifest[:candidate_sha256], selected_manifest_path: id && manifest_path(id: id),
+              selected_manifest_sha256: pointer && pointer[:manifest_sha256] }
+          end
+
+          def read!(path:)
+            raise SecurityError, 'Invalid adoption path' unless File.file?(path) && File.realpath(path) == path
+
+            File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+              raise SecurityError, 'Invalid adoption file' unless file.stat.file? && file.stat.nlink == 1
+
+              bytes = file.read((settings[:canary_limits][:input_bytes] * 8) + 1)
+              raise SecurityError, 'Oversized adoption file' if bytes.bytesize > settings[:canary_limits][:input_bytes] * 8
+
+              bytes
+            end
+          end
+
+          def write_once(path:, bytes:)
+            if File.exist?(path)
+              raise SecurityError, 'An immutable generation changed' unless read!(path: path) == bytes
+
+              return
+            end
+            File.open(path, 'wx', 0o400) do |file|
+              file.write(bytes)
+              file.flush
+              file.fsync
+            end
+          end
+
+          def checksum?(value:) = value.is_a?(String) && value.match?(/\A[a-f0-9]{64}\z/)
+          def digest(value:) = Digest::SHA256.hexdigest(json_dump(value))
+          def baseline_path = File.expand_path('canary_practice.rb', __dir__)
+          def source_path(id:) = File.join(@directory, "generation-#{id}.rb")
+          def manifest_path(id:) = File.join(@directory, "generation-#{id}.json")
+        end
+      end
+    end
+  end
+end

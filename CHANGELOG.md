@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.29] - 2026-12-25
+### Added
+- Add default-disabled local verification for an exact, independently assessed canary candidate. It binds the approved source, proposal, fixtures and review result into a content-addressed local record without executing the candidate.
+- Add default-disabled local adoption for a worker pinned to one verified record. A cold worker reauthenticates the staged generation before use; selection is idempotent and rollback restores the baseline.
+
 ## [0.3.28] - 2026-12-24
 ### Fixed
 - Keep earlier evidence for preserving passing counts when a correction fixes every count from zero matches. That correction adds no support of its own. A failed correction still stops reuse.
