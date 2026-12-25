@@ -18,7 +18,8 @@ module Legion
 
             binding = record[:binding]
             request = binding[:request]
-            return false unless inputs?(binding: binding, kind: kind, prelude: prelude, spec: spec, runner_sha256: runner_sha256)
+            operation = operation(record: record, kind: kind)
+            return false unless operation && inputs?(binding: binding, operation: operation, prelude: prelude, spec: spec, runner_sha256: runner_sha256)
 
             sources = string_keys(value: kind == 'evaluation' ? record[:input_sources] : record[:candidate_sources])
             digests = string_keys(value: kind == 'evaluation' ? binding[:source_digests] : binding[:candidate_digests])
@@ -33,8 +34,10 @@ module Legion
               stage: stage, code_sha256: Digest::SHA256.hexdigest(code), spec_sha256: request[:spec_sha256]
             )
             return false unless summary?(stage: stage, counts: kind == 'evaluation' ? record[:counts] : nil)
+            return false unless before_execution?(record: record, kind: kind, prelude: prelude, mapping: mapping)
 
-            suite?(mapping: mapping, request: request, binding: binding, stage: stage, required: kind == 'evaluation')
+            required = kind == 'evaluation' || record[:classification] == 'behavioral_revision'
+            suite?(mapping: mapping, request: request, binding: binding, stage: stage, required: required)
           end
 
           private
@@ -43,10 +46,27 @@ module Legion
             %w[evaluation verification].include?(kind) && record.is_a?(Hash) && record[:binding].is_a?(Hash) && record[:binding][:request].is_a?(Hash)
           end
 
-          def inputs?(binding:, kind:, prelude:, spec:, runner_sha256:)
+          def operation(record:, kind:)
+            return 'evaluate_behavior' if kind == 'evaluation'
+            return 'review_generated' unless record[:classification] == 'behavioral_revision'
+            return unless record[:binding][:request][:mode] == 'baseline' && record[:approved] == false
+            return if %i[approval verdict].any? { |key| record.key?(key) }
+            return unless [true, false].include?(record[:qualified]) && %i[baseline candidate].all? { |key| behavior_execution?(execution: record[key]) }
+
+            'evaluate_behavior'
+          end
+
+          def behavior_execution?(execution:)
+            return false unless stages?(execution: execution) && execution.keys.sort == %i[passed stages]
+
+            execution[:stages].keys.sort == %i[security specs syntax] && [true, false].include?(execution[:passed]) &&
+              execution[:passed] == execution.dig(:stages, :specs, :passed)
+          end
+
+          def inputs?(binding:, operation:, prelude:, spec:, runner_sha256:)
             request = binding[:request]
             pinned?(bytes: prelude, checksum: request[:prelude_sha256]) && pinned?(bytes: spec, checksum: request[:spec_sha256]) &&
-              runner?(verifier: binding[:verifier], kind: kind, expected: runner_sha256)
+              runner?(verifier: binding[:verifier], operation: operation, expected: runner_sha256)
           end
 
           def source_record?(record:, kind:, sources:, digests:)
@@ -61,13 +81,41 @@ module Legion
             execution.is_a?(Hash) && execution[:stages].is_a?(Hash)
           end
 
-          def runner?(verifier:, kind:, expected:)
+          def runner?(verifier:, operation:, expected:)
             return false unless verifier.is_a?(Hash) && checksum?(value: verifier[:source_sha256]) && verifier[:runner].is_a?(Hash)
 
             runner = verifier[:runner]
-            method = kind == 'evaluation' ? 'evaluate_behavior' : 'review_generated'
-            verifier[:name] == "Legion::Extensions::Eval::Client##{method}" && checksum?(value: expected) && runner[:sha256] == expected &&
+            verifier[:name] == "Legion::Extensions::Eval::Client##{operation}" && checksum?(value: expected) && runner[:sha256] == expected &&
               runner[:path].is_a?(String) && runner[:path].start_with?('/') && runner[:path].end_with?('.rb')
+          end
+
+          def before_execution?(record:, kind:, prelude:, mapping:)
+            return true unless kind == 'verification'
+
+            required = record[:classification] == 'behavioral_revision'
+            binding = record[:binding]
+            return !required unless record.key?(:before_sources) || binding.key?(:before_digests)
+
+            before = string_keys(value: record[:before_sources])
+            digests = string_keys(value: binding[:before_digests])
+            request = binding[:request]
+            return false unless sources?(sources: before, digests: digests) && before.key?(request[:path]) && stages?(execution: record[:baseline])
+
+            stage = record[:baseline][:stages][:specs]
+            code = "#{prelude}\n#{before.fetch(request[:path])}"
+            return false unless Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new.valid?(
+              stage: stage, code_sha256: Digest::SHA256.hexdigest(code), spec_sha256: request[:spec_sha256]
+            )
+            return false unless summary?(stage:  stage,
+                                         counts: nil) && suite?(mapping: mapping, request: request, binding: binding,
+                                                                stage: stage, required: required)
+
+            !required || record[:qualified] == behavioral_gain?(before: stage, after: record[:candidate][:stages][:specs])
+          end
+
+          def behavioral_gain?(before:, after:)
+            before[:passed] == false && after[:passed] == true &&
+              before[:evidence][:counts].values_at(:examples, :pending) == after[:evidence][:counts].values_at(:examples, :pending)
           end
 
           def sources?(sources:, digests:)

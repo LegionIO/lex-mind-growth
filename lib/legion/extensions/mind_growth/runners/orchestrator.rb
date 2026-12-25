@@ -8,6 +8,7 @@ require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/canary'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/candidate_repair'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/validation'
 
@@ -219,8 +220,8 @@ module Legion
             { success: true, canary: result, trace: trace }
           end
 
-          def verification_response(trace:, verification:, canary: nil)
-            trace[:steps] << verification.merge(step: :local_verification)
+          def verification_response(trace:, verification:, canary: nil, step: :local_verification)
+            trace[:steps] << verification.merge(step: step)
             adoption = select_verified_candidate(verification: verification)
             trace[:steps] << adoption.merge(step: :local_adoption) if adoption
             trace[:completed_at] = Time.now.utc
@@ -244,6 +245,56 @@ module Legion
 
             verification = verify_local_candidate(canary: nil)
             return failure(trace, :verification_disabled) unless verification
+            return run_native_correction(trace: trace, baseline: verification) if repairable_baseline_replay?(baseline: verification)
+
+            verification_response(trace: trace, verification: verification)
+          end
+
+          def repairable_baseline_replay?(baseline:)
+            growth = settings
+            return false unless growth[:enabled] == true && growth[:autonomous_build] == true
+            return false if Legion::Settings.dig(:client, :shutting_down)
+            return false unless growth[:local_verification][:enabled] == true && growth[:canary_limits][:max_revisions].eql?(1)
+
+            policy = growth[:local_verification][:repair]
+            policy.is_a?(Hash) && policy[:enabled] == true && baseline[:success] == true && baseline[:replayed] == true &&
+              baseline[:status].to_s == 'baseline_recorded' && baseline[:assessment_status].to_s == 'failed'
+          end
+
+          def run_native_correction(trace:, baseline:)
+            trace[:steps] << baseline.merge(step: :local_verification)
+            evaluation_id = baseline.fetch(:evaluation_id)
+            unless evaluation_id.is_a?(String) && evaluation_id.match?(/\A[0-9a-f]{64}\z/)
+              raise ArgumentError, 'native correction requires a saved evaluation identity'
+            end
+
+            parent = { kind: 'evaluation', id: evaluation_id }
+            correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent)
+            unless correction.is_a?(Hash) && [true, false].include?(correction[:success])
+              raise ArgumentError, 'native correction must return an explicit success result'
+            end
+
+            correction = correction.except(:generation)
+            unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
+              return verification_response(trace: trace, verification: correction, step: :local_correction)
+            end
+
+            verify_native_correction(trace: trace, parent: parent, correction: correction)
+          end
+
+          def verify_native_correction(trace:, parent:, correction:)
+            generation_id = correction[:generation_id]
+            unless generation_id.is_a?(String) && generation_id.match?(/\A[0-9a-f]{64}\z/)
+              raise ArgumentError, 'native correction must identify its saved generation'
+            end
+
+            trace[:steps] << correction.merge(step: :local_correction)
+            verification = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify_repair(
+              parent: parent, generation_id: generation_id
+            )
+            unless verification.is_a?(Hash) && [true, false].include?(verification[:success])
+              raise ArgumentError, 'native correction verification must return an explicit success result'
+            end
 
             verification_response(trace: trace, verification: verification)
           end
@@ -304,7 +355,7 @@ module Legion
           end
 
           def select_verified_candidate(verification:)
-            return if %w[baseline_recorded revision_generated revision_ready].include?(verification[:status].to_s)
+            return if %w[baseline_recorded revision_generated revision_ready revision_evaluated].include?(verification[:status].to_s)
 
             policy = settings[:local_adoption]
             raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)

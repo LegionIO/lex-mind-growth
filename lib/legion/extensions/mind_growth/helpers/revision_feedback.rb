@@ -197,7 +197,10 @@ module Legion
           def feedback_input(context:)
             if @parent && @feedback
               data = context.merge(counterexample: @feedback)
-              if @scope[:retain_checks]
+              if @external_feedback
+                data[:retained_checks] = @external_feedback[:retained_checks]
+                data[:revision_requirement] = 'Preserve every frozen regression requirement and every retained independent check.'
+              elsif @scope[:retain_checks]
                 data.merge!(@direct_record.fetch(:measures).slice(:retain, :repair))
                 data[:revision_requirement] = 'All passing requirements still apply. Keep every retained count and correct each mismatch.'
               end

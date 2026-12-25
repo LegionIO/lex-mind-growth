@@ -6,6 +6,7 @@ require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/execution_evidence'
 require 'legion/extensions/mind_growth/helpers/measured_review_context'
 require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
+require 'legion/extensions/mind_growth/helpers/repair_verification'
 
 module Legion
   module Extensions
@@ -19,6 +20,7 @@ module Legion
           include Legion::JSON::Helper
           include Legion::Extensions::MindGrowth::Helpers::ExecutionEvidence
           include Legion::Extensions::MindGrowth::Helpers::BaselineEvaluation
+          include Legion::Extensions::MindGrowth::Helpers::RepairVerification
 
           REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
                               path spec_path spec_sha256 prelude_path prelude_sha256].freeze
@@ -300,7 +302,7 @@ module Legion
                           source_sha256: Digest::SHA256.file(__FILE__).hexdigest } }
           end
 
-          def assess(path:, binding:)
+          def assess(path:, binding:, classification: nil)
             return refused(reason: :stale_verification) unless current?
 
             evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true,
@@ -320,12 +322,14 @@ module Legion
                         baseline_counts.values_at(:examples, :pending) == candidate_counts.values_at(:examples, :pending)
             qualified = qualified == true
             approved = candidate[:passed] == true && candidate[:verdict].to_s == 'approve'
-            record = { binding: binding, classification: @request[:mode] == 'operator_control' ? 'assisted_mechanics_only' : 'generated',
+            kind = classification || (@request[:mode] == 'operator_control' ? 'assisted_mechanics_only' : 'generated')
+            record = { binding: binding, classification: kind,
                        candidate_sources: @candidate, baseline: before, candidate: candidate,
                        qualification: { passed: qualified, baseline: baseline_specs, candidate: candidate_specs,
                                         baseline_counts: baseline_counts, candidate_counts: candidate_counts },
                        approval: { passed: approved, verdict: candidate[:verdict], method: 'review_generated' },
                        qualified: qualified, approved: approved }
+            record[:before_sources] = @sources if kind == 'model_generated_repair'
             record[:verification_id] = digest(value: record)
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
             publish_record(record: record)
@@ -424,7 +428,10 @@ module Legion
           end
 
           def consumed_binding?(record:)
-            consumed_source_binding?(record: record) && consumed_qualification?(record: record)
+            return false unless consumed_source_binding?(record: record) && consumed_qualification?(record: record)
+            return true unless record[:classification] == 'model_generated_repair'
+
+            consumed_repair_chain?(record: record) && native_execution_custody?(record: record, kind: 'verification')
           end
 
           def consumed_source_binding?(record:)

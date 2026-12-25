@@ -181,14 +181,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local can
     expect(described_class.run_growth_cycle).to include(success: false, adoption: include(success: false, reason: :candidate_not_approved))
   end
 
-  it 'keeps ungraded repair stages separate from adoption even when adoption is enabled' do
+  it 'keeps task repair stages separate from adoption even when adoption is enabled' do
     policy[:enabled] = true
     growth[:local_adoption] = { enabled: true, worker_id: 'trial-worker', verification_id: 'd' * 64 }
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
     expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
 
-    %i[revision_generated revision_ready].each do |status|
-      verification = { success: true, status: status, qualified: false, approved: false, generation_id: 'e' * 64 }
+    verification_fields = { success: true, approved: false, generation_id: 'e' * 64 }
+    [{ status: :revision_generated, qualified: false }, { status: :revision_ready, qualified: false },
+     { status: :revision_evaluated, qualified: true }].each do |stage|
+      verification = verification_fields.merge(stage)
       allow(verifier).to receive(:verify).and_return(verification)
 
       result = described_class.run_growth_cycle

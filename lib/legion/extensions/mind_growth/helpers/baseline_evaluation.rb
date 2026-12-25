@@ -35,7 +35,7 @@ module Legion
             record[:evaluation_id] = digest(value: record)
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
             publish_record(record: record, kind: 'evaluation')
-            baseline_result(record: record, path: path)
+            baseline_result(record: record, path: path).merge(replayed: false)
           end
 
           def restore_baseline(path:, binding:)
@@ -50,7 +50,7 @@ module Legion
             return refused(reason: :invalid_evaluation_record) unless digest(value: record[:input_sources]) == digest(value: @sources) && current?
 
             publish_record(record: record, kind: 'evaluation')
-            baseline_result(record: record, path: path)
+            baseline_result(record: record, path: path).merge(replayed: true)
           end
 
           def baseline_result(record:, path:)

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.33] - 2026-12-25
+### Added
+- Let a later scheduled Growth cycle consume an authenticated failed baseline and create one preauthorized, scoped model correction under the existing revision and output limits. The first baseline publication never generates, and replay does not renew the model budget.
+- Reauthenticate the saved proposal, native model receipt, parent record and admission before independently grading the correction. Behavioral fixture grades remain unapproved and cannot select a generation; self-changes retain the ordinary independent review gate.
+- Carry only genuine failed and passing check identities into the existing repair input mechanism, preserving frozen source, suite and runner custody across proposal and regrade.
+
 ## [0.3.32] - 2026-12-25
 ### Added
 - Add an explicit opt-in native host integration support lane that uses a supplied host path and existing bundle, private worker state, Lite transport, and dynamic loopback. It proves one no-model baseline evaluation and durable replay while recording actual loaded-source hashes.

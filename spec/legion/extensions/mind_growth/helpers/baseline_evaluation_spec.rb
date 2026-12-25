@@ -53,6 +53,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
     expect(stage[:evidence]).to include(pid: a_value > 0, code_sha256: Digest::SHA256.hexdigest("#{File.read(@request[:prelude_path])}\n#{@source}"))
     proof = described_class.new.execution_evidence(kind: 'evaluation', id: result[:evaluation_id])
     expect(proof).to include(kind: 'evaluation', id: result[:evaluation_id], counts: include(examples: 1, failures: 1))
-    expect(described_class.new.verify(request: @request, canary: nil)).to eq(result)
+    expect(described_class.new.verify(request: @request, canary: nil)).to eq(result.merge(replayed: true))
   end
 end

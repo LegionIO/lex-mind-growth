@@ -41,7 +41,10 @@ module Legion
             return false unless consumed_inputs?(binding: binding)
 
             if kind == 'verification'
-              consumed_source_binding?(record: record)
+              return false unless consumed_source_binding?(record: record)
+              return true unless %w[behavioral_revision model_generated_repair].include?(record[:classification])
+
+              consumed_repair_chain?(record: record) && native_execution_custody?(record: record, kind: kind)
             else
               record[:classification] == 'independent_baseline' && record[:input_sources].is_a?(Hash) &&
                 record[:input_sources].values.all?(String) &&

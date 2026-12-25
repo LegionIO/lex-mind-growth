@@ -1322,6 +1322,27 @@ operator can see the earlier measured question until a valid comparison
 confirms resolution or supplies a newer finding. Technical review for
 other consumers stays independent of the local experiment.
 
+## Bounded native corrections
+
+An explicitly enabled local verification can start with a real, no-model
+baseline evaluation. The first scheduled cycle records its result. A later
+cycle may use a verified failure to generate one inert correction when the
+startup repair policy and `canary_limits.max_revisions: 1` already permit it.
+The model chooses the edit within pinned statement bounds; caller arguments
+cannot grant permission or replace the failed evidence.
+
+The next cycle restores that exact proposal and independently grades it using
+the same frozen inputs. Replays reuse the records without another model call
+or test run. `baseline_recorded`, `revision_generated`, and
+`revision_evaluated` describe different work: a successfully recorded operation
+can still report a failed assessment. Behavioral fixture results always retain
+`approved: false`; qualification alone never grants adoption. A refused
+independent review remains `review_held` and is not a repairable test failure.
+
+This uses the existing Growth timer and Runner, with no new queue, remote API,
+or automatic deployment. See [native setup and custody](NATIVE_INTEGRATION.md#bounded-native-correction)
+for the closed request, statement scope, limits and artifact contract.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot

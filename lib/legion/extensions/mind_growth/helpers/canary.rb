@@ -14,6 +14,7 @@ require 'legion/extensions/mind_growth/helpers/diagnostic'
 require 'legion/extensions/mind_growth/helpers/region_correction'
 require 'legion/extensions/mind_growth/helpers/statement_correction'
 require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/extensions/mind_growth/helpers/verification_request_input'
 require 'legion/extensions/mind_growth/runners/monitor'
 
 module Legion
@@ -33,6 +34,7 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::StatementCorrection
           include Legion::Extensions::MindGrowth::Helpers::CanaryPractice
           include Legion::Extensions::MindGrowth::Helpers::ScheduledAssessment
+          include Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
 
           def initialize(fixture_measurements: nil, public_interface: nil, **)
             @measurements = fixture_measurements
@@ -49,6 +51,7 @@ module Legion
             @read_only = false
             @practice_inputs = @practice_at = @call_id = nil
             @direct_record = @feedback = @feedback_digest = @feedback_admission = nil
+            @external_feedback = nil
             @restored = {}
             result = prepare
             return result unless result[:success]

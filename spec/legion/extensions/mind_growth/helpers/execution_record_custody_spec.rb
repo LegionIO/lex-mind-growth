@@ -159,4 +159,97 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody d
     reseal_evidence
     expect(valid(kind: 'verification')).to be(true)
   end
+
+  context 'with an actual nonpromotable behavioral revision' do
+    let(:seed) { source.sub('false', 'nil') }
+    let(:corrected) { source.sub('false', 'true') }
+
+    before do
+      record[:classification] = 'behavioral_revision'
+      record.merge!(qualified: true, approved: false, before_sources: { 'source.rb' => seed }, candidate_sources: { 'source.rb' => corrected })
+      record[:binding][:before_digests] = { 'source.rb' => sha(seed) }
+      record[:binding][:candidate_digests] = { 'source.rb' => sha(corrected) }
+      record[:baseline] = behavior_execution(stage, passed: false)
+      record[:baseline][:stages][:specs][:evidence][:code_sha256] = sha("#{prelude}\n#{seed}")
+      seal(record[:baseline][:stages][:specs])
+      passing = stage
+      passing.merge!(passed: true, exit_code: 0, output: '2 examples, 0 failures')
+      passing[:evidence].merge!(pid: 124, exit_code: 0, code_sha256: sha("#{prelude}\n#{corrected}"))
+      passing[:evidence][:counts].merge!(passed: 2, failures: 0)
+      passing[:evidence][:examples].each { |row| row[:status] = 'passed' }
+      seal(passing)
+      record[:candidate] = behavior_execution(passing, passed: true)
+      record.delete(:evaluation)
+    end
+
+    def behavior_execution(measured, passed:)
+      { passed: passed, stages: { syntax: { passed: true }, security: { passed: true }, specs: measured } }
+    end
+
+    def seal(measured)
+      evidence = measured[:evidence]
+      evidence[:evidence_sha256] = sha(Legion::JSON.dump(evidence.except(:evidence_sha256)))
+    end
+
+    it 'binds the actual failed seed separately from deployment base and never grants approval' do
+      expect(seed).not_to eq(source)
+      expect(valid(kind: 'verification')).to be(true)
+      decoded = Legion::JSON.load(Legion::JSON.dump(record))
+      expect(described_class.new.valid?(record: decoded, kind: 'verification', prelude: prelude, spec: spec,
+                                        mapping: Legion::JSON.dump(mapping), runner_sha256: runner_sha)).to be(true)
+      expect(record[:approved]).to be(false)
+    end
+
+    it 'refuses claimed approval or verdict fields on the behavioral path' do
+      record[:approved] = true
+      expect(valid(kind: 'verification')).to be(false)
+      record[:approved] = false
+      record[:candidate][:verdict] = 'approve'
+      expect(valid(kind: 'verification')).to be(false)
+      record[:candidate].delete(:verdict)
+      record[:approval] = { passed: true }
+      expect(valid(kind: 'verification')).to be(false)
+      record.delete(:approval)
+      record[:verdict] = 'approve'
+      expect(valid(kind: 'verification')).to be(false)
+    end
+
+    it 'requires the exact behavioral class, request mode and native evaluator name' do
+      record[:classification] = 'generated'
+      expect(valid(kind: 'verification')).to be(false)
+      record[:classification] = 'behavioral_revision'
+      record[:binding][:verifier][:name] = 'Legion::Extensions::Eval::Client#review_generated'
+      expect(valid(kind: 'verification')).to be(false)
+      record[:binding][:verifier][:name] = 'Legion::Extensions::Eval::Client#evaluate_behavior'
+      record[:binding][:request][:mode] = 'operator_control'
+      expect(valid(kind: 'verification')).to be(false)
+    end
+
+    it 'rejects a missing or substituted seed and a baseline run against deployment bytes' do
+      record[:before_sources] = nil
+      expect(valid(kind: 'verification')).to be(false)
+      record[:before_sources] = { 'source.rb' => source }
+      expect(valid(kind: 'verification')).to be(false)
+      record[:before_sources] = { 'source.rb' => seed }
+      measured = record[:baseline][:stages][:specs]
+      measured[:evidence][:code_sha256] = sha("#{prelude}\n#{source}")
+      seal(measured)
+      expect(valid(kind: 'verification')).to be(false)
+    end
+
+    it 'rejects inflated qualification while retaining an authentic failed correction as evidence' do
+      measured = record[:candidate][:stages][:specs]
+      measured.merge!(passed: false, exit_code: 1, output: '2 examples, 1 failure')
+      measured[:evidence][:exit_code] = 1
+      measured[:evidence][:counts].merge!(passed: 1, failures: 1)
+      measured[:evidence][:examples].first[:status] = 'failed'
+      record[:candidate][:passed] = false
+      seal(measured)
+
+      expect(valid(kind: 'verification')).to be(false)
+      record[:qualified] = false
+      expect(valid(kind: 'verification')).to be(true)
+      expect(valid(nil, kind: 'verification')).to be(false)
+    end
+  end
 end
