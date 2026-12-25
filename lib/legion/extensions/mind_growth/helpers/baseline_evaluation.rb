@@ -99,7 +99,12 @@ module Legion
             Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true, source_snapshot: @baseline_snapshot)
           end
 
-          def restore_baseline(path:, binding:)
+          def preview_baseline(binding:)
+            path = File.join(@root, "evaluation-#{digest(value: binding)}.json")
+            restore_baseline(path: path, binding: binding, publish: false)
+          end
+
+          def restore_baseline(path:, binding:, publish: true)
             bytes = read(path: path, limit: @limits[:input_bytes] * 8)
             return refused(reason: :invalid_evaluation_record) unless bytes
 
@@ -110,7 +115,12 @@ module Legion
             return refused(reason: :invalid_evaluation_record) unless digest(value: record[:binding]) == digest(value: binding)
             return refused(reason: :invalid_evaluation_record) unless digest(value: record[:input_sources]) == digest(value: @sources) && current?
 
-            publish_record(record: record, kind: 'evaluation')
+            if publish
+              publish_record(record: record, kind: 'evaluation')
+            else
+              archived = read(path: File.join(@root, "evaluation-record-#{record[:evaluation_id]}.json"), limit: @limits[:input_bytes] * 8)
+              return refused(reason: :missing_immutable_baseline) unless archived == bytes
+            end
             baseline_result(record: record, path: path).merge(replayed: true)
           end
 

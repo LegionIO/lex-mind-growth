@@ -20,6 +20,7 @@ module Legion
           include Legion::JSON::Helper
 
           TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
+          FEEDBACK_TARGET = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
           class Rejected < StandardError
           end
           LOADED = Concurrent::AtomicReference.new
@@ -47,7 +48,7 @@ module Legion
                            verification_id: verification_id, candidate_id: binding[:candidate_id],
                            scope_sha256: binding[:request][:scope_sha256], path: TARGET,
                            source_sha256: binding[:source_digests].fetch(TARGET), candidate_sha256: binding[:candidate_digests].fetch(TARGET),
-                           provenance: record_provenance }
+                           provenance: record_provenance, readonly_digests: @readonly_digests }
               manifest[:generation_id] = digest(value: manifest)
               id = manifest[:generation_id]
               write_once(path: source_path(id: id), bytes: @record[:candidate_sources].fetch(TARGET))
@@ -110,8 +111,10 @@ module Legion
 
               path = source_path(id: manifest[:generation_id])
               require path
+              loaded_sources = loaded_source_identities(path: path, expected_sha256: manifest[:candidate_sha256])
               result = evidence(pointer: pointer, status: :loaded).merge(loaded: true, loaded_path: path,
-                                                                         loaded_sha256: manifest[:candidate_sha256], pid: ::Process.pid)
+                                                                         loaded_sha256: manifest[:candidate_sha256], loaded_sources: loaded_sources,
+                                                                         pid: ::Process.pid)
             else
               if pointer
                 authorize!(verification_id: pointer[:verification_id])
@@ -178,7 +181,47 @@ module Legion
               raise Rejected, 'The verified source does not match this worker'
             end
 
+            @readonly_digests = readonly_dependencies(record: record)
             @record = record
+          end
+
+          def readonly_dependencies(record:)
+            return {} unless record[:classification] == 'model_generated_repair'
+
+            declared = record.dig(:binding, :source_snapshot, :source_digests)
+            raise Rejected, 'Canonical readonly dependency binding is required' unless declared.is_a?(Hash)
+
+            declared = declared.transform_keys(&:to_s)
+            unless declared.keys.sort == [TARGET, FEEDBACK_TARGET].sort && declared.values.all? { |value| checksum?(value: value) }
+              raise Rejected, 'Unsupported canonical readonly dependency binding'
+            end
+
+            expected = declared.fetch(FEEDBACK_TARGET)
+            raise Rejected, 'The readonly feedback dependency changed' unless Digest::SHA256.hexdigest(read!(path: feedback_path)) == expected
+
+            { FEEDBACK_TARGET => expected }
+          end
+
+          def loaded_source_identities(path:, expected_sha256:)
+            {
+              TARGET          => loaded_source(owner: Legion::Extensions::MindGrowth::Helpers::CanaryPractice, function: :location_input,
+                                               expected_path: path, expected_sha256: expected_sha256),
+              FEEDBACK_TARGET => loaded_source(owner: Legion::Extensions::MindGrowth::Helpers::RevisionFeedback, function: :feedback_input,
+                                               expected_path: feedback_path, expected_sha256: @readonly_digests[FEEDBACK_TARGET])
+            }
+          end
+
+          def loaded_source(owner:, function:, expected_path:, expected_sha256:)
+            member = owner.instance_method(function)
+            actual = member.source_location&.first
+            unless member.owner == owner && actual && File.realpath(actual) == File.realpath(expected_path)
+              raise SecurityError, 'Loaded context implementation has an unexpected origin'
+            end
+
+            checksum = Digest::SHA256.hexdigest(read!(path: actual))
+            raise SecurityError, 'Loaded context implementation changed' if expected_sha256 && checksum != expected_sha256
+
+            { path: actual, sha256: checksum, owner: owner.name, method: function.to_s }
           end
 
           def authorize_record!(record:, verification_id:)
@@ -254,13 +297,18 @@ module Legion
                    row[:verification_id] == @record[:verification_id] && row[:path] == TARGET &&
                    row[:candidate_id] == @record[:binding][:candidate_id] && row[:scope_sha256] == @record[:binding][:request][:scope_sha256] &&
                    current_provenance?(manifest: row) &&
-                   row[:source_sha256] == @record[:binding][:source_digests][TARGET] &&
-                   row[:candidate_sha256] == @record[:binding][:candidate_digests][TARGET] &&
-                   Digest::SHA256.hexdigest(read!(path: source_path(id: id))) == row[:candidate_sha256]
+                   row.fetch(:readonly_digests, {}).transform_keys(&:to_s) == @readonly_digests &&
+                   generation_sources_match?(manifest: row, id: id)
               raise SecurityError, 'Invalid verified generation'
             end
 
             row
+          end
+
+          def generation_sources_match?(manifest:, id:)
+            manifest[:source_sha256] == @record[:binding][:source_digests][TARGET] &&
+              manifest[:candidate_sha256] == @record[:binding][:candidate_digests][TARGET] &&
+              Digest::SHA256.hexdigest(read!(path: source_path(id: id))) == manifest[:candidate_sha256]
           end
 
           def publish(pointer:)
@@ -322,6 +370,7 @@ module Legion
           def checksum?(value:) = value.is_a?(String) && value.match?(/\A[a-f0-9]{64}\z/)
           def digest(value:) = Digest::SHA256.hexdigest(json_dump(value))
           def baseline_path = File.expand_path('canary_practice.rb', __dir__)
+          def feedback_path = File.expand_path('revision_feedback.rb', __dir__)
           def source_path(id:) = File.join(@directory, "generation-#{id}.rb")
           def manifest_path(id:) = File.join(@directory, "generation-#{id}.json")
           def selection_path = File.join(@directory, 'selected.json')

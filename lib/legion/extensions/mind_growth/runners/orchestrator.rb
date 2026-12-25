@@ -243,7 +243,7 @@ module Legion
           def run_baseline_verification(trace:)
             return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
 
-            verification = verify_local_candidate(canary: nil)
+            verification = verify_local_candidate(canary: nil, read_only: repair_input_action == 'preview')
             return failure(trace, :verification_disabled) unless verification
             return run_native_correction(trace: trace, baseline: verification) if repairable_baseline_replay?(baseline: verification)
 
@@ -269,7 +269,7 @@ module Legion
             end
 
             parent = { kind: 'evaluation', id: evaluation_id }
-            correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent)
+            correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, **repair_input_options)
             unless correction.is_a?(Hash) && [true, false].include?(correction[:success])
               raise ArgumentError, 'native correction must return an explicit success result'
             end
@@ -280,6 +280,17 @@ module Legion
             end
 
             verify_native_correction(trace: trace, parent: parent, correction: correction)
+          end
+
+          def repair_input_options
+            repair_input_action == 'preview' ? { inspect_only: true } : {}
+          end
+
+          def repair_input_action
+            action = settings[:local_verification][:input_action]
+            raise ArgumentError, 'local_verification.input_action must be dispatch or preview' unless %w[dispatch preview].include?(action)
+
+            action
           end
 
           def verify_native_correction(trace:, parent:, correction:)
@@ -336,7 +347,7 @@ module Legion
             { success: result[:success] == true, rollback: result, trace: trace }
           end
 
-          def verify_local_candidate(canary:)
+          def verify_local_candidate(canary:, read_only: false)
             growth = settings
             return unless growth[:enabled] == true && growth[:autonomous_build] == true
             return if Legion::Settings.dig(:client, :shutting_down)
@@ -346,7 +357,8 @@ module Legion
             return unless policy[:enabled] == true
             return unless canary&.[](:success) || external_verification?
 
-            result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(request: policy[:request], canary: canary)
+            options = read_only ? { read_only: true } : {}
+            result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(request: policy[:request], canary: canary, **options)
             unless result.is_a?(Hash) && [true, false].include?(result[:success])
               raise ArgumentError, 'local verification must return an explicit success result'
             end
@@ -355,7 +367,7 @@ module Legion
           end
 
           def select_verified_candidate(verification:)
-            return if %w[baseline_recorded revision_generated revision_ready revision_evaluated].include?(verification[:status].to_s)
+            return if %w[baseline_recorded revision_generated revision_ready revision_evaluated input_prepared].include?(verification[:status].to_s)
 
             policy = settings[:local_adoption]
             raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)

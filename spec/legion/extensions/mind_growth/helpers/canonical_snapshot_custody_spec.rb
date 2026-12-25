@@ -79,7 +79,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanonicalSnapshotCustody
     expect(valid).to be(false)
   end
 
-  it 'admits canonical baselines only and preserves flat and verification boundaries' do
+  it 'preserves flat and untyped verification boundaries' do
     expect(valid(kind: 'verification')).to be(false)
     record[:binding][:request][:source_layout] = 'flat'
     expect(valid).to be(false)

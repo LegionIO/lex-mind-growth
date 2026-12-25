@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.37] - 2026-12-25
+### Added
+- Carry canonical before and candidate source identities through independent raw-source qualification and review, retaining separate deployment origin, setup, and private dependency custody.
+- Validate readonly host dependencies for approved-source use and expose a bounded, read-only input preview without granting inference, approval, or deployment authority.
+
 ## [0.3.36] - 2026-12-25
 ### Fixed
 - Keep canonical practice and feedback imports literal while preserving authoritative approved-source prebinding before inclusion. Verify actual source locations and one-load behavior without weakening Eval security or adding loader hooks, permissions, or generation authority.

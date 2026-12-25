@@ -11,8 +11,8 @@ module Legion
         class CanonicalSnapshotCustody
           include Legion::JSON::Helper
 
-          def valid?(record:, kind:, sources:, setup:, verification_dependencies:, snapshot_helper_sha256:, **)
-            return false unless kind == 'evaluation' && record.is_a?(Hash) && record[:binding].is_a?(Hash)
+          def valid?(record:, kind:, sources:, setup:, verification_dependencies:, snapshot_helper_sha256:, **identity)
+            return false unless record.is_a?(Hash) && record[:binding].is_a?(Hash) && supported?(record: record, kind: kind)
 
             binding = record[:binding]
             request = binding[:request]
@@ -24,14 +24,50 @@ module Legion
             return false unless dependencies && setup.is_a?(String)
 
             target = sources.fetch(request[:path])
-            expected = dependencies.merge(request[:path] => sha(target))
-            return false unless origin?(binding: binding, path: request[:path], target: target)
-            return false unless enrolled?(snapshot: binding[:source_snapshot], path: request[:path], target: target, digests: expected, setup: setup)
+            origin = kind == 'evaluation' ? target : identity[:deployment_source]
+            return false unless origin.is_a?(String) && origin?(binding: binding, path: request[:path], target: origin)
 
+            original = dependencies.merge(request[:path] => sha(origin))
+            return false unless enrolled?(snapshot: binding[:source_snapshot], path: request[:path], target: origin, digests: original, setup: setup)
+            return child_snapshots?(record: record, sources: sources, dependencies: dependencies, setup: setup) if kind == 'verification'
+
+            expected = dependencies.merge(request[:path] => sha(target))
             native?(snapshot: record.dig(:evaluation, :stages, :specs, :evidence, :source_snapshot), path: request[:path], digests: expected, setup: setup)
           end
 
           private
+
+          def supported?(record:, kind:)
+            return true if kind == 'evaluation'
+            return false unless kind == 'verification' && %w[model_generated_repair behavioral_revision].include?(record[:classification])
+
+            admission = record.dig(:binding, :admission)
+            return false unless admission in { generation_id: String, artifact_sha256: String, parent: { kind: String, id: String, **nil }, **nil }
+
+            %w[evaluation verification].include?(admission[:parent][:kind]) &&
+              [admission[:generation_id], admission[:artifact_sha256], admission[:parent][:id]].all? { |value| checksum?(value) }
+          end
+
+          def child_snapshots?(record:, sources:, dependencies:, setup:)
+            path = record[:binding][:request][:path]
+            before = string_keys(record[:before_sources])
+            return false unless before.is_a?(Hash) && before.keys == [path] && before[path].is_a?(String)
+            return false unless string_keys(record[:binding][:before_digests]) == { path => sha(before[path]) }
+            return false unless string_keys(record[:binding][:candidate_digests]) == { path => sha(sources[path]) }
+
+            original = record.dig(:baseline, :stages, :specs, :evidence)
+            candidate = record.dig(:candidate, :stages, :specs, :evidence)
+            return false unless arm?(evidence: original, path: path, source: before[path], dependencies: dependencies, setup: setup)
+            return false unless arm?(evidence: candidate, path: path, source: sources[path], dependencies: dependencies, setup: setup)
+
+            original[:pid] != candidate[:pid] && original[:source_snapshot][:loader_sha256] == candidate[:source_snapshot][:loader_sha256]
+          end
+
+          def arm?(evidence:, path:, source:, dependencies:, setup:)
+            return false unless evidence.is_a?(Hash) && evidence[:pid].is_a?(Integer) && evidence[:pid].positive? && evidence[:code_sha256] == sha(source)
+
+            native?(snapshot: evidence[:source_snapshot], path: path, digests: dependencies.merge(path => sha(source)), setup: setup)
+          end
 
           def canonical_request?(request:, sources:)
             request.is_a?(Hash) && request[:mode] == 'baseline' && request[:source_layout] == 'canonical' && canonical?(request[:path]) &&

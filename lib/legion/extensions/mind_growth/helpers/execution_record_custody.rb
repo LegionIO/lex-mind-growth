@@ -34,7 +34,8 @@ module Legion
 
             stage = execution[:stages][:specs]
             return false unless snapshot_custody?(record: record, kind: kind, sources: sources, setup: prelude, stage: stage,
-                                                  dependencies: verification_dependencies, helper_sha256: snapshot_helper_sha256)
+                                                  dependencies: verification_dependencies, helper_sha256: snapshot_helper_sha256,
+                                                  deployment_source: options[:deployment_source])
 
             code = assembled_code(request: request, setup: prelude, source: sources.fetch(request[:path]))
             return false unless Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new.valid?(
@@ -57,12 +58,12 @@ module Legion
             end
           end
 
-          def snapshot_custody?(record:, kind:, sources:, setup:, stage:, dependencies:, helper_sha256:)
+          def snapshot_custody?(record:, kind:, sources:, setup:, stage:, dependencies:, helper_sha256:, deployment_source:)
             request = record[:binding][:request]
             if request[:source_layout] == 'canonical'
               return Legion::Extensions::MindGrowth::Helpers::CanonicalSnapshotCustody.new.valid?(
                 record: record, kind: kind, sources: sources, setup: setup,
-                verification_dependencies: dependencies, snapshot_helper_sha256: helper_sha256
+                verification_dependencies: dependencies, snapshot_helper_sha256: helper_sha256, deployment_source: deployment_source
               )
             end
 
@@ -137,7 +138,7 @@ module Legion
             return false unless sources?(sources: before, digests: digests) && before.key?(request[:path]) && stages?(execution: record[:baseline])
 
             stage = record[:baseline][:stages][:specs]
-            code = "#{prelude}\n#{before.fetch(request[:path])}"
+            code = assembled_code(request: request, setup: prelude, source: before.fetch(request[:path]))
             return false unless Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new.valid?(
               stage: stage, code_sha256: Digest::SHA256.hexdigest(code), spec_sha256: request[:spec_sha256]
             )

@@ -18,6 +18,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     { enabled: true, scope: scope, provider: nil, instance: nil, model: nil, seed: nil, temperature: nil, top_p: nil }
   end
   let(:request) { { mode: 'baseline', trial_id: 'unit-repair', run_id: 'one', path: path } }
+  let(:review_policy) do
+    Legion::JSON.load(Legion::JSON.dump({ validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
+                                          review:     Legion::Extensions::Eval.settings[:review] }))
+  end
   let(:edit) { { path: path, before: statement, after: 'data = input.to_s' } }
   let(:reply) do
     { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
@@ -44,7 +48,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     allow(reader).to receive(:execution_evidence) do
       limits = Legion::Settings[:extensions][:mind_growth][:canary_limits]
       { kind: 'evaluation', id: identity[:id], record_sha256: 'd' * 64, sources: { path => source }, request: request, scope: { objective: scope[:task] },
-        limits: limits, repair: policy, approved: false, counts: { examples: 3, failures: 1, pending: 0 },
+        limits: limits, repair: policy, review_policy: review_policy, approved: false, counts: { examples: 3, failures: 1, pending: 0 },
         execution: { stages: { specs: { passed: false, exit_code: 1, evidence: { examples: [{ id: 'b' * 64, status: 'failed' }] } } } } }
     end
   end
@@ -61,6 +65,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(repair).to have_received(:llm_structured) { |**keywords| seen = keywords }
     expect(seen).to include(maximum_attempts: 1, max_tokens: 8192, tools: [], include_metadata: true)
     expect(seen[:messages].first[:content]).to eq(inputs.last)
+    saved = Legion::JSON.load(File.read(File.join(@root, first[:artifact])))
+    expect(saved[:binding][:instructions_sha256]).to eq(Digest::SHA256.hexdigest(seen[:system]))
     expect(seen.keys & %i[provider instance model tier thinking seed temperature top_p]).to be_empty
     expect(Dir.glob(File.join(@root, '*.rb'))).to be_empty
 
@@ -78,6 +84,107 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_native_receipt)
     expect(repair.advance(parent: identity)).to include(success: false)
     expect(repair).to have_received(:llm_structured).once
+  end
+
+  it 'passes the neutral authorized API declaration through the actual model system input' do
+    scope[:local_context] = { span: { first_line: 2, last_line: 5 }, structural_symbol_keys: false }
+    expect(repair.advance(parent: identity)).to include(success: true, status: :revision_generated)
+    expect(repair).to have_received(:llm_structured) do |**keywords|
+      expect(keywords[:system]).to include('deeply frozen Ruby Hash with Symbol keys', '@permitted_local_context', 'input_byte_limit: Integer')
+      expect(keywords[:system]).not_to include(source, statement, scope[:task])
+    end
+  end
+
+  it 'prepares the actual input without a provider, reservation, proposal or filesystem change' do
+    inputs = []
+    systems = []
+    trace = TracePoint.new(:return) do |event|
+      inputs << event.return_value if event.defined_class == Legion::Extensions::MindGrowth::Helpers::Canary && event.method_id == :request_input
+      systems << event.return_value if event.defined_class == described_class && event.method_id == :instructions
+    end
+    expect(repair).not_to receive(:llm_connected?)
+    expect(repair).not_to receive(:reserve)
+    result = nil
+
+    trace.enable { result = repair.advance(parent: identity, inspect_only: true) }
+
+    expect(result).to include(success: true, status: :input_prepared, approved: false, qualified: false, parent: identity,
+                              parent_record_sha256: 'd' * 64, pid: Process.pid, input_bytes: inputs.last.bytesize,
+                              input_sha256: Digest::SHA256.hexdigest(inputs.last), inspection_call_id: match(/\A[0-9a-f]{24}\z/))
+    expect(result).to include(instructions_sha256: Digest::SHA256.hexdigest(systems.last), instructions_bytes: systems.last.bytesize)
+    expect(result[:input_mechanism].keys).to include(:request_input, :location_input, :feedback_input)
+    expect(result[:source][:sha256]).to eq(Digest::SHA256.file(result[:source][:path]).hexdigest)
+    expect(repair).not_to have_received(:llm_structured)
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'does not restore or mutate a spent admission while previewing its currently prepared input' do
+    marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
+    artifact = File.join(@root, "repair-#{identity[:id]}.json")
+    File.write(marker, 'preserved native admission')
+    File.write(artifact, 'preserved native artifact')
+    before = Dir.children(@root).to_h { |name| [name, File.binread(File.join(@root, name))] }
+    expect(repair).not_to receive(:restore)
+
+    first = repair.advance(parent: identity, inspect_only: true)
+    second = repair.advance(parent: identity, inspect_only: true)
+
+    expect(first).to include(success: true, status: :input_prepared)
+    expect(second[:input_sha256]).to eq(first[:input_sha256])
+    expect(second[:inspection_call_id]).not_to eq(first[:inspection_call_id])
+    expect(Dir.children(@root).to_h { |name| [name, File.binread(File.join(@root, name))] }).to eq(before)
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'preserves failed-parent authorization and current-input checks during preview' do
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
+      expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :revision_not_permitted)
+    end
+    allow(repair).to receive(:current?).and_return(false)
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :stale_repair_scope)
+    expect(repair.advance(parent: identity.merge(id: 'invalid'), inspect_only: true)).to include(success: false, reason: :invalid_parent_verification)
+    expect(repair).not_to have_received(:llm_structured)
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'never publishes a repair failure from a failed read-only preview of a spent admission' do
+    marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
+    File.write(marker, 'preserved native admission')
+    allow(repair).to receive(:current?).and_raise(IOError, 'input read failed')
+
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :repair_error)
+    expect(Dir.children(@root)).to eq([File.basename(marker)])
+    expect(File.read(marker)).to eq('preserved native admission')
+  end
+
+  it 'preserves the authenticated canonical parent review policy in the actual generated binding' do
+    request[:source_layout] = 'canonical'
+
+    result = repair.advance(parent: identity)
+
+    expect(result).to include(success: true, status: :revision_generated)
+    saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
+    expect(saved[:binding][:review_policy]).to eq(review_policy)
+    expect(repair).to have_received(:llm_structured).once
+  end
+
+  it 'refuses canonical parent review policy drift before preparing or reserving a model call' do
+    request[:source_layout] = 'canonical'
+    review_policy
+    Legion::Settings.with_overlay(codegen: { self_generate: { validation: { run_specs: false } } }) do
+      expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_parent_verification)
+      expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_parent_verification)
+    end
+    expect(repair).not_to have_received(:llm_structured)
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'refuses changed system instructions before a model reservation or preview success' do
+    allow(repair).to receive(:instructions).and_return('approved declaration', 'changed declaration')
+
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :stale_repair_scope)
+    expect(repair).not_to have_received(:llm_structured)
+    expect(Dir.children(@root)).to be_empty
   end
 
   it 'does not spend a call when the root revision budget is zero' do

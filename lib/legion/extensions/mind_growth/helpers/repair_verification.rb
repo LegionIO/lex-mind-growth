@@ -49,11 +49,15 @@ module Legion
             @deployment_sources = @sources
             @sources = proof[:sources].transform_keys(&:to_s)
             @candidate = restored[:generation][:candidate_sources].transform_keys(&:to_s)
+            @repair_parent_execution = proof
             @case_id = digest(value: [parent, @request[:scope_sha256]])
             @candidate_id = digest(value: [@case_id, @candidate])
             @admission = { generation_id: restored[:generation][:generation_id], parent: parent, artifact_sha256: restored[:artifact_sha256] }
             @policy = review_policy
             return refused(reason: :invalid_repair_custody) unless repair_chain_custody?(parent: parent, proof: proof, restored: restored)
+            return refused(reason: :repair_policy_drift) unless repair_policy_join?(binding: repair_verification_binding, parent: proof)
+
+            @repair_candidate_digests = restored[:generation][:candidate_digests].transform_keys(&:to_s)
 
             { success: true }
           end
@@ -83,6 +87,9 @@ module Legion
             path = File.join(@root, "repair-verification-#{restored[:generation][:generation_id]}.json")
             File.open("#{path}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
               return refused(reason: :verification_busy) unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
+
+              refusal = restore_canonical_before_refusal(binding: binding)
+              return refusal if refusal
               return restore_repair_result(path: path, binding: binding) if File.exist?(path)
 
               if fixture_repair?
@@ -105,18 +112,24 @@ module Legion
             api = fixture_repair? ? 'evaluate_behavior' : 'review_generated'
             value[:verifier] = { name: "Legion::Extensions::Eval::Client##{api}", source_sha256: Digest::SHA256.file(__FILE__).hexdigest,
                                  runner: { path: path, sha256: checksum } }
+            if canonical_baseline_request?(request: @request)
+              helper = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
+              @watched[helper] = Digest::SHA256.file(helper).hexdigest
+              value[:verifier][:source_snapshot] = { path: helper, sha256: @watched[helper] }
+              value[:source_snapshot] = @baseline_snapshot_metadata
+              handoff = Legion::Extensions::MindGrowth::Helpers::CanonicalEvalHandoff.instance_method(:build).source_location.first
+              @watched[handoff] = Digest::SHA256.file(handoff).hexdigest
+            end
             value
           end
 
           def assess_fixture_repair(path:, binding:)
             return refused(reason: :stale_verification) unless current?
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true)
-            before = evaluate_repair_behavior(evaluator: evaluator, sources: @sources)
-            return refused(reason: :stale_verification) unless current?
+            reviews = fixture_repair_reviews(binding: binding)
+            return reviews unless reviews[:success]
 
-            candidate = evaluate_repair_behavior(evaluator: evaluator, sources: @candidate)
-            return refused(reason: :stale_verification) unless current?
+            before, candidate = reviews.values_at(:baseline, :candidate)
 
             qualification = repair_qualification(before: before, candidate: candidate)
             record = { binding: binding, classification: 'behavioral_revision', before_sources: @sources, candidate_sources: @candidate,
@@ -132,6 +145,19 @@ module Legion
 
           def evaluate_repair_behavior(evaluator:, sources:)
             evaluator.evaluate_behavior(code: "#{@prelude}\n#{sources.fetch(@request[:path])}", spec_code: @spec)
+          end
+
+          def fixture_repair_reviews(binding:)
+            return canonical_reviews(binding: binding, review_candidate: false) if canonical_baseline_request?(request: @request)
+
+            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true)
+            before = evaluate_repair_behavior(evaluator: evaluator, sources: @sources)
+            return refused(reason: :stale_verification) unless current?
+
+            candidate = evaluate_repair_behavior(evaluator: evaluator, sources: @candidate)
+            return refused(reason: :stale_verification) unless current?
+
+            { success: true, baseline: before, candidate: candidate }
           end
 
           def repair_qualification(before:, candidate:)
@@ -190,6 +216,7 @@ module Legion
 
             proof = self.class.new.execution_evidence(**parent)
             return false unless proof && !%w[behavioral_revision model_generated_repair].include?(proof[:classification])
+            return false unless repair_policy_join?(binding: record[:binding], parent: proof)
             return false unless digest(value: record[:before_sources]) == digest(value: proof[:sources])
             return false unless digest(value: source_digests(sources: record[:before_sources])) == digest(value: record[:binding][:before_digests])
 
@@ -199,6 +226,17 @@ module Legion
             Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
               proposal: proposal, admission: marker, parent: proof, sources: record[:candidate_sources]
             )
+          end
+
+          def repair_policy_join?(binding:, parent:)
+            canonical = binding.dig(:request, :source_layout) == 'canonical' || parent.dig(:request, :source_layout) == 'canonical'
+            return true unless canonical
+            return false unless parent.dig(:execution, :stages, :specs) in { passed: false, exit_code: 1 }
+            return false unless parent.dig(:counts, :failures).is_a?(Integer) && parent[:counts][:failures].positive?
+            return false unless parent[:review_policy].is_a?(Hash) && !parent[:review_policy].empty?
+
+            binding[:limits] == parent[:limits] && digest(value: binding[:request]) == digest(value: parent[:request]) &&
+              digest(value: binding[:repair]) == digest(value: parent[:repair]) && digest(value: binding[:policy]) == digest(value: parent[:review_policy])
           end
 
           def repair_admission?(admission:)

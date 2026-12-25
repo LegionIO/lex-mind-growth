@@ -69,6 +69,49 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'native co
     expect(result).not_to have_key(:adoption)
   end
 
+  it 'previews only the authenticated failed parent from frozen settings without grading or selecting' do
+    baseline[:replayed] = true
+    preview = { success: true, status: :input_prepared, input_sha256: 'd' * 64, qualified: false, approved: false }
+    growth[:local_verification][:input_action] = 'preview'
+    expect(verifier).to receive(:verify).with(request: request, canary: nil, read_only: true).and_return(baseline)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
+    expect(repairer).to receive(:advance).with(parent: parent, inspect_only: true).and_return(preview)
+    expect(verifier).not_to receive(:verify_repair)
+
+    result = described_class.run_growth_cycle(inspect_only: false, input_action: 'dispatch')
+
+    expect(result).to include(success: true, verification: preview)
+    expect(result[:trace][:steps]).to eq([baseline.merge(step: :local_verification), preview.merge(step: :local_correction)])
+    expect(result).not_to have_key(:adoption)
+  end
+
+  it 'does not create a missing baseline or dispatch correction when preview has no authenticated saved parent' do
+    growth[:local_verification][:input_action] = 'preview'
+    held = { success: false, status: :held, qualified: false, approved: false, reason: :missing_evaluation_record }
+    expect(verifier).to receive(:verify).with(request: request, canary: nil, read_only: true).and_return(held)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+    expect(verifier).not_to receive(:verify_repair)
+
+    expect(described_class.run_growth_cycle).to include(success: false, verification: held)
+  end
+
+  it 'does not let job arguments change normal dispatch into a preview' do
+    baseline[:replayed] = true
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
+    expect(repairer).to receive(:advance).with(parent: parent).and_return(success: true, status: :revision_generated)
+
+    expect(described_class.run_growth_cycle(inspect_only: true, input_action: 'preview')).to include(success: true)
+  end
+
+  it 'refuses an unknown startup input action before any repair call' do
+    baseline[:replayed] = true
+    growth[:local_verification][:input_action] = 'unknown'
+    allow(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
+    expect(repairer).not_to receive(:advance)
+
+    expect { described_class.run_growth_cycle }.to raise_error(ArgumentError, /input_action/)
+  end
+
   it 'does not let force or task arguments replace the startup repair opt-in' do
     baseline[:replayed] = true
     repair_policy[:enabled] = false

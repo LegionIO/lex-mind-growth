@@ -25,4 +25,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::MeasuredReviewContext do
     expect(context[:prior_diagnostics].first).not_to have_key(:verdict)
     expect(context[:prior_diagnostics].first).to include(counts: row[:counts], examples: row[:examples])
   end
+
+  it 'reports raw canonical bytes and separate setup without a wrapper alias' do
+    context = builder.build(path: 'lib/example.rb', before: 'before', after: 'after', prelude: 'separate setup', source_layout: 'canonical')
+    expect(context[:evaluation_assembly]).to include(source_layout: 'canonical', code_sha256: Digest::SHA256.hexdigest('after'),
+                                                     setup_sha256: Digest::SHA256.hexdigest('separate setup'))
+    expect(context[:evaluation_assembly].keys & %i[wrapper_sha256 joining_bytes prelude_sha256]).to be_empty
+  end
 end

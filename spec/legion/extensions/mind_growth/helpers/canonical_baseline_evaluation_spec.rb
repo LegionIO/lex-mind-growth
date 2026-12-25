@@ -101,4 +101,47 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     expect(Legion::Extensions::Eval::Client).not_to receive(:new)
     expect(described_class.new.verify(request: @request, canary: nil)).to include(success: false, reason: :invalid_verification_source)
   end
+
+  it 'uses the effective configured limit for an authenticated native cold read' do
+    configured = Legion::Settings[:extensions][:mind_growth][:canary_limits][:input_bytes] * 2
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: configured } } }) do
+      result = described_class.new.verify(request: @request, canary: nil)
+      expect(result[:success]).to be true
+      reader = described_class.new
+      prior = { input_bytes: 17 }
+      reader.instance_variable_set(:@limits, prior)
+      allow(reader).to receive(:read).and_call_original
+      expect(reader.execution_evidence(kind: 'evaluation', id: result[:evaluation_id])).to include(id: result[:evaluation_id])
+      expect(reader).to have_received(:read).with(path: File.join(@root, "evaluation-record-#{result[:evaluation_id]}.json"), limit: configured * 8)
+      expect(reader.instance_variable_get(:@limits)).to equal(prior)
+    end
+  end
+
+  it 'never trusts a record-declared limit above the effective reader cap' do
+    result = described_class.new.verify(request: @request, canary: nil)
+    expect(result[:success]).to be true
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: 16 } } }) do
+      expect(described_class.new.execution_evidence(kind: 'evaluation', id: result[:evaluation_id])).to be_nil
+    end
+  end
+
+  it 'creates no missing baseline, lock or archive during read-only preview' do
+    before = Dir.glob(File.join(@root, '**', '*'))
+    expect(Legion::Extensions::Eval::Client).not_to receive(:new)
+    result = described_class.new.verify(request: @request, canary: nil, read_only: true)
+    expect(result[:success]).to be false
+    expect(Dir.glob(File.join(@root, '**', '*'))).to eq(before)
+  end
+
+  it 'reads cached baseline and immutable archive without reexecution or publication' do
+    result = described_class.new.verify(request: @request, canary: nil)
+    expect(result[:success]).to be true
+    before = Dir.glob(File.join(@root, '**', '*')).select { |path| File.file?(path) }.to_h { |path| [path, File.binread(path)] }
+    reader = described_class.new
+    expect(reader).not_to receive(:publish_record)
+    expect(Legion::Extensions::Eval::Client).not_to receive(:new)
+    expect(reader.verify(request: @request, canary: nil, read_only: true)).to eq(result.merge(replayed: true))
+    expect(before.keys.to_h { |path| [path, File.binread(path)] }).to eq(before)
+    expect(Dir.glob(File.join(@root, '**', '*')).select { |path| File.file?(path) }.sort).to eq(before.keys.sort)
+  end
 end

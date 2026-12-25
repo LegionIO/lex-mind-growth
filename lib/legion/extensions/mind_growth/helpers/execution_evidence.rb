@@ -16,7 +16,7 @@ module Legion
             return unless workspace[:success]
 
             prior_limits = @limits
-            @limits = Legion::Extensions::MindGrowth.default_settings[:canary_limits]
+            @limits = settings[:canary_limits].dup
             bytes = read(path: File.join(workspace[:path], "#{kind}-record-#{id}.json"), limit: @limits[:input_bytes] * 8)
             return unless bytes
 
@@ -62,12 +62,14 @@ module Legion
             return unless stage[:passed] == true ? stage[:exit_code].zero? : stage[:passed] == false && stage[:exit_code] == 1
             return if kind == 'evaluation' && !native_execution_custody?(record: record, kind: kind)
 
-            { kind: kind, id: id, record_sha256: Digest::SHA256.hexdigest(bytes),
+            projection = { kind: kind, id: id, record_sha256: Digest::SHA256.hexdigest(bytes),
               sources: kind == 'evaluation' ? record[:input_sources] : record[:candidate_sources], execution: execution, counts: counts,
               request: record[:binding][:request], scope: record[:binding][:scope], limits: record[:binding][:limits],
               repair: record[:binding][:repair], runner_sha256: record.dig(:binding, :verifier, :runner, :sha256),
               approved: execution[:passed] == true && execution[:verdict] == 'approve',
               classification: record[:classification] }
+            projection[:review_policy] = record[:binding][:policy] if canonical_baseline_request?(request: record[:binding][:request])
+            projection
           end
 
           def native_execution_custody?(record:, kind:)
@@ -98,9 +100,10 @@ module Legion
 
             dependencies = read(path: request[:verification_dependencies_path], limit: @limits[:input_bytes])
             helper_bytes = read(path: helper[:path], limit: @limits[:input_bytes])
-            return unless dependencies && helper_bytes
+            deployment_source = read(path: File.join(request[:source_root], request[:path]), limit: @limits[:input_bytes])
+            return unless dependencies && helper_bytes && deployment_source
 
-            { verification_dependencies: dependencies, snapshot_helper_sha256: Digest::SHA256.hexdigest(helper_bytes) }
+            { verification_dependencies: dependencies, snapshot_helper_sha256: Digest::SHA256.hexdigest(helper_bytes), deployment_source: deployment_source }
           end
         end
       end

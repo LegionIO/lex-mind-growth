@@ -14,12 +14,13 @@ module Legion
 
           DEPENDENCIES = %w[lex-eval lex-mind-growth prism].freeze
 
-          def build(path:, before:, after:, prelude:, diagnostics: [], **)
+          def build(path:, before:, after:, prelude:, diagnostics: [], source_layout: 'flat', **)
             return unless path?(path) && [before, after, prelude].all?(String) && before != after
+            return unless %w[flat canonical].include?(source_layout)
 
             { source_change:       { target: path, before_sha256: sha(before), after_sha256: sha(after),
                               before_span: span(before, after), after_span: span(after, before) },
-              evaluation_assembly: assembly(prelude: prelude, implementation: after),
+              evaluation_assembly: assembly(prelude: prelude, implementation: after, source_layout: source_layout),
               dependency_versions: dependencies,
               prior_diagnostics:   diagnostics.filter_map { |row| diagnostic(row: row) } }
           end
@@ -35,7 +36,12 @@ module Legion
               byte_start: prefix, byte_end: finish, line_start: line_at(value, prefix), line_end: line_at(value, finish) }
           end
 
-          def assembly(prelude:, implementation:)
+          def assembly(prelude:, implementation:, source_layout:)
+            if source_layout == 'canonical'
+              return { source_layout: 'canonical', setup_sha256: sha(prelude), setup_bytes: prelude.bytesize,
+                       raw_source_sha256: sha(implementation), raw_source_bytes: implementation.bytesize, code_sha256: sha(implementation) }
+            end
+
             wrapper = "#{prelude}\n#{implementation}"
             { prelude_sha256: sha(prelude), prelude_bytes: prelude.bytesize, joining_bytes: 1,
               raw_source_sha256: sha(implementation), raw_source_bytes: implementation.bytesize, wrapper_sha256: sha(wrapper) }

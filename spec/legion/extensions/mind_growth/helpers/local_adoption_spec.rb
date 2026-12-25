@@ -10,6 +10,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
   let(:baseline_path) { File.expand_path("../../../../../#{target}", __dir__) }
   let(:original) { File.read(baseline_path) }
   let(:candidate) { original.sub('return @member_edits.keys unless @parent', 'return @member_edits.keys.reverse unless @parent') }
+  let(:feedback_target) { described_class::FEEDBACK_TARGET }
+  let(:feedback_path) { File.join(File.dirname(baseline_path), 'revision_feedback.rb') }
+  let(:feedback_sha256) { Digest::SHA256.file(feedback_path).hexdigest }
   let(:verification_id) { 'a' * 64 }
   let(:scope) { { source: 'operator', repository: 'example/repo', objective: 'Exercise the startup handoff.' } }
   let(:policy) { { enabled: true, worker_id: 'successor', mode: 'explicit', verification_id: verification_id, scope_sha256: nil } }
@@ -195,6 +198,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     record[:classification] = 'model_generated_repair'
     record[:binding][:admission] = { generation_id: 'd' * 64, artifact_sha256: 'e' * 64,
                                      parent: { kind: 'verification', id: 'f' * 64 } }
+    record[:binding][:source_snapshot] = { source_digests: { target => Digest::SHA256.hexdigest(original), feedback_target => feedback_sha256 } }
     expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
 
     enrolled = { enabled: true, worker_id: 'successor', mode: 'verified_scope', scope_sha256: 'c' * 64, verification_id: nil }
@@ -207,12 +211,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
                                   producer_parent: { kind: 'evaluation', id: 'f' * 64 }, producer_artifact_sha256: 'e' * 64)
       manifest = Legion::JSON.load(File.read(selected[:selected_manifest_path]))
       expect(manifest[:provenance]).to eq(record[:binding][:admission].merge(classification: 'model_generated_repair'))
+      expect(manifest[:readonly_digests].transform_keys(&:to_s)).to eq(feedback_target => feedback_sha256)
       first = invoke(adoption_policy: enrolled)
       restarted = invoke(adoption_policy: enrolled)
       expect(first).to include(loaded: true, generation_id: selected[:generation_id], producer_generation_id: 'd' * 64,
                                producer_parent: { kind: 'evaluation', id: 'f' * 64 }, producer_artifact_sha256: 'e' * 64)
+      sources = first[:loaded_sources].transform_keys(&:to_s)
+      expect(sources.fetch(target)).to include(path: first[:loaded_path], sha256: Digest::SHA256.hexdigest(candidate), method: 'location_input')
+      expect(sources.fetch(feedback_target)).to include(path: feedback_path, sha256: feedback_sha256, method: 'feedback_input')
       expect(restarted.except(:pid)).to eq(first.except(:pid))
       expect(restarted[:pid]).not_to eq(first[:pid])
+    end
+  end
+
+  it 'rejects missing, expanded or changed readonly authority before selection, cold load and rollback' do
+    record[:classification] = 'model_generated_repair'
+    record[:binding][:admission] = { generation_id: 'd' * 64, artifact_sha256: 'e' * 64,
+                                     parent: { kind: 'evaluation', id: 'f' * 64 } }
+    enrolled = { enabled: true, worker_id: 'successor', mode: 'verified_scope', scope_sha256: 'c' * 64, verification_id: nil }
+    Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: enrolled } }) do
+      expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+      declared = { target => Digest::SHA256.hexdigest(original), feedback_target => feedback_sha256 }
+      record[:binding][:source_snapshot] = { source_digests: declared.merge('lib/unrelated.rb' => 'f' * 64) }
+      expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
+      record[:binding][:source_snapshot][:source_digests] = declared
+      selected = adopter.select(verification_id: verification_id)
+      expect(selected).to include(success: true, status: :selected)
+      pointer = File.read(selected[:selection_path])
+      declared[feedback_target] = 'f' * 64
+      expect { adopter.load_selected }.to raise_error(SecurityError, /readonly feedback dependency changed/)
+      expect(adopter.rollback(expected_generation_id: selected[:generation_id])).to include(success: false, status: :held)
+      expect(File.read(selected[:selection_path])).to eq(pointer)
     end
   end
 

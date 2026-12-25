@@ -12,7 +12,7 @@ module Legion
           autonomous_build:     false,
           base_path:            nil,
           canary:               nil,
-          local_verification:   { enabled: false, request: nil,
+          local_verification:   { enabled: false, request: nil, input_action: 'dispatch',
                                   repair: { enabled: false, scope: nil, provider: nil, instance: nil, model: nil, seed: nil,
                                             temperature: 0.0, top_p: 1.0 } },
           local_adoption:       {

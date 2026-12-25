@@ -1,0 +1,238 @@
+# frozen_string_literal: true
+
+require 'tmpdir'
+require 'fileutils'
+require 'legion/extensions/codegen/helpers/statement_editor'
+require 'legion/extensions/eval'
+require 'legion/extensions/mind_growth/helpers/candidate_repair'
+
+RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, 'canonical generated regrade' do
+  let(:path) { 'lib/canonical_regrade/target.rb' }
+  let(:dependency_path) { 'lib/canonical_regrade/private_future.rb' }
+  let(:sentinel) { 'FUTURE_TASK_BODY_SENTINEL' }
+  let(:dependency) { "module CanonicalRegradeFuture; def self.unseen_policy = '#{sentinel}'; end\n" }
+  let(:statement) { 'data = input' }
+  let(:source) do
+    <<~RUBY
+      require 'canonical_regrade/private_future'
+      module CanonicalRegradeTarget
+        def self.call(input)
+          #{statement}
+          data
+        end
+      end
+    RUBY
+  end
+  let(:changed) { source.sub(statement, 'data = input.to_s') }
+  let(:objective) { 'Normalize the supplied value while preserving its public entry point.' }
+  let(:review_recommendation) { 'revise' }
+  let(:policy) do
+    line = source.lines.find_index { |text| text.strip == statement } + 1
+    { enabled: true, provider: nil, instance: nil, model: nil, seed: nil, temperature: nil, top_p: nil,
+      scope: { path: path, source_sha256: sha(source), task: objective,
+               statements: [{ method: 'call', line: line, sha256: sha(statement) }] } }
+  end
+  let(:suite) do
+    <<~RUBY
+      RSpec.describe CanonicalRegradeTarget do
+        it('SEALED_SUITE_SENTINEL') do
+          input = File.exist?(#{@flag.inspect}) ? '' : nil
+          expect(described_class.call(input)).to eq('')
+        end
+        it('retains valid input') { expect(described_class.call('ready')).to eq('ready') }
+        it('uses the canonical implementation') do
+          expect(described_class.method(:call).parameters).to eq([[:req, :input]])
+          expect(described_class.method(:call).source_location.first).to eq(File.expand_path(#{path.inspect}))
+        end
+      end
+    RUBY
+  end
+
+  around do |example|
+    Dir.mktmpdir('canonical-regrade', Etc.systmpdir) do |directory|
+      @root = File.realpath(directory)
+      @flag = File.join(@root, 'changed-independent-input')
+      @request = baseline_request
+      @calls = []
+      growth = { enabled: true, autonomous_build: true, base_path: @root, canary: nil, canary_limits: { max_revisions: 1, output_tokens: 2048 },
+                 local_verification: { enabled: true, request: @request, repair: policy } }
+      validation = { syntax_check: true, run_specs: true, llm_review: true, quality_gate: { enabled: false } }
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }, codegen: { self_generate: { validation: validation } }) { example.run }
+    end
+  end
+
+  before do
+    stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor })
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:structured) do |**arguments|
+      @calls << arguments
+      if arguments.dig(:caller, :operation).to_s == 'local_verification_repair'
+        edits = { edits: [{ path: path, before: statement, after: 'data = input.to_s' }] }
+        { valid: true, data: edits, raw: Legion::JSON.dump(edits), metadata: {
+          request_id: 'unit-native-generation', routing: { provider: 'unit-provider', model: 'unit-model' },
+          stop: { reason: 'end_turn' }, tokens: { output: 32 }, output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 }
+        } }
+      else
+        { valid: true, data: { recommendation: review_recommendation, confidence: 1.0, issues: [], explanation: 'Independent review is retained.' } }
+      end
+    end
+  end
+
+  def sha(value) = Digest::SHA256.hexdigest(value)
+
+  def pin(request, name, bytes)
+    location = File.join(@root, "#{name}.json")
+    File.write(location, bytes)
+    request[:"#{name}_path"] = location
+    request[:"#{name}_sha256"] = sha(bytes)
+  end
+
+  def baseline_request
+    source_root = File.join(@root, 'source')
+    FileUtils.mkdir_p(File.dirname(File.join(source_root, path)))
+    File.write(File.join(source_root, path), source)
+    scope = { source: 'operator', repository: 'example/canonical-regrade', base_revision: 'a' * 40, objective: objective,
+              files: [{ path: path, sha256: sha(source) }] }
+    request = { mode: 'baseline', trial_id: 'canonical-regrade', run_id: 'first', source_root: source_root, path: path, source_layout: 'canonical' }
+    pin(request, :scope, Legion::JSON.dump(scope))
+    pin(request, :prelude, "# separately executed setup\n")
+    pin(request, :spec, suite)
+    pin(request, :verification_dependencies, Legion::JSON.dump({ schema_version:   1,
+                                                                 readonly_sources: [{ path: dependency_path, source: dependency, sha256: sha(dependency) }] }))
+    checks = Array.new(3) do |index|
+      id = "./spec/generated_spec.rb[1:#{index + 1}]"
+      { check_id: "public.#{index}", native_rspec_id: id, opaque_example_id: sha(Legion::JSON.dump([request[:spec_sha256], id])) }
+    end
+    mapping = { source_sha256: sha(source), spec_sha256: request[:spec_sha256], prelude_sha256: request[:prelude_sha256],
+                verifier_sha256: request[:spec_sha256], case_manifest_sha256: request[:scope_sha256],
+                required_example_count: 3, required_pending: 0, required_suite_errors: 0, required_checks: checks }
+    pin(request, :suite, Legion::JSON.dump(mapping))
+    request
+  end
+
+  def generated_child
+    baseline = described_class.new.verify(request: @request, canary: nil)
+    expect(baseline).to include(success: true, assessment_status: :failed)
+    parent = { kind: 'evaluation', id: baseline.fetch(:evaluation_id) }
+    child = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent)
+    expect(child).to include(success: true, status: :revision_generated, approved: false)
+    [parent, child]
+  end
+
+  def verify_child(parent, child)
+    described_class.new.verify_repair(parent: parent, generation_id: child.fetch(:generation_id))
+  end
+
+  it 'runs independent raw arms with unchanged setup and retains the full candidate review policy' do
+    parent, child = generated_child
+    result = verify_child(parent, child)
+    expect(result).to include(qualified: true, approved: false)
+    record = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+    before = record.dig(:baseline, :stages, :specs, :evidence)
+    after = record.dig(:candidate, :stages, :specs, :evidence)
+    expect(before[:code_sha256]).to eq(sha(source))
+    expect(after[:code_sha256]).to eq(sha(changed))
+    expect(before[:pid]).not_to eq(after[:pid])
+    expect(after[:spec_sha256]).to eq(before[:spec_sha256])
+    expect(after[:source_snapshot][:setup_sha256]).to eq(before[:source_snapshot][:setup_sha256])
+    expect(after[:source_snapshot][:source_digests][dependency_path.to_sym]).to eq(sha(dependency))
+    expect(record[:execution_custody]).to include(passed: true)
+    expect(record.dig(:candidate, :verdict)).to eq('revise')
+    expect(@calls.size).to eq(2)
+    expect(Legion::JSON.dump(@calls)).not_to include(sentinel, 'unseen_policy', 'SEALED_SUITE_SENTINEL', 'wrapper_sha256')
+    expect(described_class.new.verified(verification_id: result[:verification_id])).to be_nil
+    refused = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: { kind: 'verification', id: result[:verification_id] })
+    expect(refused).to include(success: false, reason: :invalid_parent_verification)
+    expect(@calls.size).to eq(2)
+  end
+
+  it 'does not propose a repair from an authentic passing baseline' do
+    File.write(@flag, 'independent requirement already satisfied')
+    baseline = described_class.new.verify(request: @request, canary: nil)
+    expect(baseline).to include(success: true, assessment_status: :passed)
+    refused = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: { kind: 'evaluation', id: baseline[:evaluation_id] })
+    expect(refused).to include(success: false, reason: :invalid_parent_verification)
+    expect(@calls).to be_empty
+  end
+
+  it 'records an immutable refusal and spends no review when the before arm unexpectedly passes' do
+    parent, child = generated_child
+    parent_path = File.join(@root, "evaluation-record-#{parent[:id]}.json")
+    original = File.binread(parent_path)
+    File.write(@flag, 'independent input changed')
+    result = verify_child(parent, child)
+    expect(result).to include(success: false, reason: :canonical_baseline_mismatch, approved: false, candidate_evaluated: false)
+    refusal = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+    expect(refusal).to include(parent: parent, qualified: false, approved: false)
+    expect(refusal.dig(:actual_before, :stages, :specs)).to include(passed: true)
+    expect(refusal).not_to have_key(:verification_id)
+    expect(verify_child(parent, child)).to include(refusal_id: result[:refusal_id], replayed: true)
+    expect(File.binread(parent_path)).to eq(original)
+    expect(@calls.size).to eq(1)
+  end
+
+  context 'with an approving transport claim but unbound native evidence' do
+    let(:review_recommendation) { 'approve' }
+
+    %i[code_sha256 examples].each do |field|
+      it "refuses first-publication qualification when native #{field} no longer binds the actual candidate" do
+        parent, child = generated_child
+        allow(Legion::Extensions::Eval::Client).to receive(:new).and_wrap_original do |constructor, **options|
+          client = constructor.call(**options)
+          allow(client).to receive(:review_generated).and_wrap_original do |review, **arguments|
+            result = review.call(**arguments)
+            evidence = result.dig(:stages, :specs, :evidence)
+            if field == :examples
+              evidence[:examples].first[:id] = sha('unrelated requirement')
+            else
+              evidence[:code_sha256] = sha('different raw candidate')
+            end
+            evidence[:evidence_sha256] = sha(Legion::JSON.dump(evidence.except(:evidence_sha256)))
+            result
+          end
+          client
+        end
+        result = verify_child(parent, child)
+        expect(result).to include(qualified: false, approved: false)
+        record = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+        expect(record[:execution_custody]).to include(passed: false)
+        expect(record.dig(:qualification, :passed)).to be(false)
+        expect(record.dig(:candidate, :verdict)).to eq('approve')
+        expect(record.dig(:approval, :passed)).to be(false)
+        expect(described_class.new.verified(verification_id: result[:verification_id])).to be_nil
+      end
+    end
+  end
+
+  context 'with a positive native policy decision from the final transport double' do
+    let(:review_recommendation) { 'approve' }
+
+    it 'cold-authenticates the unchanged chain and refuses independently rehashed outer policy drift' do
+      parent, child = generated_child
+      result = verify_child(parent, child)
+      expect(result).to include(qualified: true, approved: true)
+      record = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+      Legion::Settings.with_overlay(codegen: { self_generate: { validation: { llm_review: false } } }) do
+        expect(described_class.new.verified(verification_id: result[:verification_id])).not_to be_nil
+      end
+      %i[request limits repair policy].each do |field|
+        changed_record = Legion::JSON.load(Legion::JSON.dump(record))
+        alter_policy(changed_record[:binding], field)
+        changed_record[:verification_id] = sha(Legion::JSON.dump(changed_record.except(:verification_id)))
+        location = File.join(@root, "verification-record-#{changed_record[:verification_id]}.json")
+        File.open(location, 'wx', 0o400) { |file| file.write(Legion::JSON.dump(changed_record)) }
+        expect(described_class.new.verified(verification_id: changed_record[:verification_id])).to be_nil
+      end
+      expect(@calls.size).to eq(2)
+    end
+  end
+
+  def alter_policy(binding, field)
+    case field
+    when :request then binding[:request][:run_id] = 'different-parent-request'
+    when :limits then binding[:limits][:output_tokens] = 1024
+    when :repair then binding[:repair][:temperature] = 1.0
+    when :policy then binding[:policy][:validation][:llm_review] = false
+    end
+  end
+end

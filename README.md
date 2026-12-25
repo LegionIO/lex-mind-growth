@@ -1331,6 +1331,13 @@ startup repair policy and `canary_limits.max_revisions: 1` already permit it.
 The model chooses the edit within pinned statement bounds; caller arguments
 cannot grant permission or replace the failed evidence.
 
+`local_verification.input_action` defaults to `dispatch`. An explicitly configured
+`preview` authenticates an already cached baseline and matching immutable archive,
+then prepares the same eligible pending input without starting Eval, contacting a
+provider, creating locks or admissions, publishing records, or renewing a spent
+attempt. It returns `input_prepared` identity/digest metadata. Missing, stale or
+ineligible parents hold; task arguments cannot change this startup action.
+
 The next cycle restores that exact proposal and independently grades it using
 the same frozen inputs. Replays reuse the records without another model call
 or test run. `baseline_recorded`, `revision_generated`, and

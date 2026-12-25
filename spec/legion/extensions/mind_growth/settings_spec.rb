@@ -16,7 +16,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
 
   it 'keeps local candidate verification disabled without an operator request' do
     expect(described_class.default_settings[:local_verification]).to eq(
-      enabled: false, request: nil,
+      enabled: false, request: nil, input_action: 'dispatch',
       repair: { enabled: false, scope: nil, provider: nil, instance: nil, model: nil, seed: nil, temperature: 0.0, top_p: 1.0 }
     )
     expect(described_class.default_settings[:local_adoption]).to eq(enabled: false, worker_id: nil, mode: 'explicit',

@@ -31,9 +31,19 @@ module Legion
             return false unless digest(binding[:request]) == digest(parent[:request]) && digest(binding[:policy]) == digest(parent[:repair])
             return false unless binding[:limits] == parent[:limits] && checksum?(binding[:input_sha256])
             return false unless binding[:parent_record_sha256] == parent[:record_sha256] && checksum?(binding[:parent_record_sha256])
+            return false unless canonical_parent_policy?(binding: binding, parent: parent)
 
             source = string_keys(parent[:sources])
             source && digest(binding[:source_digests]) == digest(source.transform_values { |text| sha(text) })
+          end
+
+          def canonical_parent_policy?(binding:, parent:)
+            return true unless parent.dig(:request, :source_layout) == 'canonical'
+            return false unless parent.dig(:execution, :stages, :specs) in { passed: false, exit_code: 1 }
+            return false unless parent.dig(:counts, :failures).is_a?(Integer) && parent[:counts][:failures].positive?
+
+            parent[:review_policy].is_a?(Hash) && !parent[:review_policy].empty? &&
+              digest(binding[:review_policy]) == digest(parent[:review_policy])
           end
 
           def terminal?(proposal:)

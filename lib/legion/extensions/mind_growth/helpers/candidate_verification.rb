@@ -7,6 +7,7 @@ require 'legion/extensions/mind_growth/helpers/execution_evidence'
 require 'legion/extensions/mind_growth/helpers/measured_review_context'
 require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
 require 'legion/extensions/mind_growth/helpers/repair_verification'
+require 'legion/extensions/mind_growth/helpers/canonical_verification'
 
 module Legion
   module Extensions
@@ -21,13 +22,16 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::ExecutionEvidence
           include Legion::Extensions::MindGrowth::Helpers::BaselineEvaluation
           include Legion::Extensions::MindGrowth::Helpers::RepairVerification
+          include Legion::Extensions::MindGrowth::Helpers::CanonicalVerification
 
           REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
                               path spec_path spec_sha256 prelude_path prelude_sha256].freeze
           BASELINE_FIELDS = (REQUEST_FIELDS - %i[proposal_path proposal_sha256] + %i[suite_path suite_sha256]).freeze
 
-          def verify(request:, canary:, **)
+          def verify(request:, canary:, read_only: false, **)
+            return refused(reason: :invalid_read_only_request) unless [true, false].include?(read_only)
             return refused(reason: :invalid_verification_request) unless valid_request?(request: request)
+            return refused(reason: :read_only_requires_baseline) if read_only && request[:mode] != 'baseline'
             return refused(reason: :verification_disabled) unless settings[:local_verification][:enabled] == true
             return refused(reason: :unapproved_verification_request) unless json_dump(request) == json_dump(settings[:local_verification][:request])
             return refused(reason: :growth_disabled) unless enabled?
@@ -49,7 +53,10 @@ module Legion
             @policy = review_policy
             return refused(reason: :trusted_specs_required) unless @policy[:validation].is_a?(Hash) && @policy[:validation][:run_specs] == true
 
-            locked_verification(binding: binding_record)
+            binding = binding_record
+            return preview_baseline(binding: binding) if read_only
+
+            locked_verification(binding: binding)
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :verify_candidate)
             refused(reason: :verification_error)
@@ -80,7 +87,7 @@ module Legion
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return unless workspace[:success]
 
-            @limits = Legion::Extensions::MindGrowth.default_settings[:canary_limits]
+            @limits = settings[:canary_limits].dup
             bytes = read(path: File.join(workspace[:path], "verification-record-#{verification_id}.json"), limit: @limits[:input_bytes] * 8)
             return unless bytes
 
@@ -312,13 +319,10 @@ module Legion
           def assess(path:, binding:, classification: nil)
             return refused(reason: :stale_verification) unless current?
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true,
-                                                             measured_review_context: true)
-            before = review(evaluator: evaluator, sources: @sources, arm: :baseline)
-            return refused(reason: :stale_verification) unless current?
+            reviews = verification_reviews(binding: binding)
+            return reviews unless reviews[:success]
 
-            candidate = review(evaluator: evaluator, sources: @candidate, arm: :candidate)
-            return refused(reason: :stale_verification) unless current?
+            before, candidate = reviews.values_at(:baseline, :candidate)
 
             baseline_specs = before.dig(:stages, :specs)
             candidate_specs = candidate.dig(:stages, :specs)
@@ -337,6 +341,7 @@ module Legion
                        approval: { passed: approved, verdict: candidate[:verdict], method: 'review_generated' },
                        qualified: qualified, approved: approved }
             record[:before_sources] = @sources if kind == 'model_generated_repair'
+            enforce_canonical_publication(record: record)
             record[:verification_id] = digest(value: record)
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
             publish_record(record: record)
@@ -344,14 +349,15 @@ module Legion
           end
 
           def review(evaluator:, sources:, arm:)
-            code = "#{@prelude}\n#{sources.fetch(@request[:path])}"
+            code = verification_code(sources: sources)
             context = if arm == :candidate
                         diagnostics = trusted_review_diagnostics(sources: sources)
                         return refused(reason: :invalid_supplemental_diagnostics) unless diagnostics
 
                         Legion::Extensions::MindGrowth::Helpers::MeasuredReviewContext.new.build(
                           path: @request[:path], before: @sources.fetch(@request[:path]), after: sources.fetch(@request[:path]),
-                          prelude: @prelude, diagnostics: diagnostics
+                          prelude: @prelude, diagnostics: diagnostics,
+                          source_layout: canonical_baseline_request?(request: @request) ? 'canonical' : 'flat'
                         )
                       else
                         {}
@@ -427,6 +433,9 @@ module Legion
           def valid_approved_record?(record:, verification_id:)
             return false unless record.is_a?(Hash) && record[:verification_id] == verification_id
             return false unless digest(value: record.except(:verification_id)) == verification_id
+
+            scope = record[:binding].is_a?(Hash) && record[:binding][:scope]
+            return false unless scope.is_a?(Hash) && !scope.key?(:asset)
             return false unless record[:qualified] == true && record[:approved] == true
             return false unless record[:qualification].is_a?(Hash) && record[:qualification][:passed] == true
             return false unless record[:approval] in { passed: true, verdict: 'approve', method: 'review_generated' }
