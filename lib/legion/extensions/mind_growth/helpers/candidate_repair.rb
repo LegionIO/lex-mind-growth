@@ -68,11 +68,13 @@ module Legion
             return held(reason: :stale_repair_scope) unless current?
 
             path, line = method(:advance).source_location
-            { success: true, status: :input_prepared, qualified: false, approved: false,
+            result = { success: true, status: :input_prepared, qualified: false, approved: false,
               inspection_call_id: SecureRandom.hex(12), pid: ::Process.pid, parent: @identity,
               parent_record_sha256: @parent[:record_sha256], input_sha256: @binding[:input_sha256], input_bytes: @input.bytesize,
               instructions_sha256: @binding[:instructions_sha256], instructions_bytes: @instructions.bytesize,
               input_mechanism: @binding[:input_mechanism], source: { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest } }
+            result[:rejected_history] = @binding[:rejected_history] if @binding.key?(:rejected_history)
+            result
           end
 
           def prepare(parent:)
@@ -109,10 +111,12 @@ module Legion
 
             input = Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
             return held(reason: input[:reason]) unless input[:success]
+            return held(reason: :invalid_rejected_history) unless history_input_bound?(input: input)
 
             @binding = { parent: @identity, parent_record_sha256: @parent[:record_sha256], request: @request, source_digests: source_digests(sources: @sources),
                          policy: @policy, limits: @limits, scope_selection: { source: 'operator', bounds: @policy[:scope] },
                          input_mechanism: input[:mechanism] }
+            @binding[:rejected_history] = input.dig(:mechanism, :rejected_history) if @request.key?(:rejected_history)
             @binding[:review_policy] = @parent[:review_policy] if canonical_parent?
             @input = input[:input]
             @binding[:input_sha256] = Digest::SHA256.hexdigest(@input)
@@ -121,6 +125,14 @@ module Legion
             @artifact = File.join(@root, "repair-#{@parent_id}.json")
             @marker = File.join(@root, "repair-attempt-#{@parent_id}.json")
             { success: true }
+          end
+
+          def history_input_bound?(input:)
+            history = input.dig(:mechanism, :rejected_history)
+            return history.nil? unless @request.key?(:rejected_history)
+
+            history.is_a?(Hash) && history.keys.sort == %i[id kind projection_sha256 record_sha256] &&
+              history.except(:projection_sha256) == @request[:rejected_history] && checksum?(value: history[:projection_sha256])
           end
 
           def eligible_parent?
@@ -285,7 +297,8 @@ module Legion
             return false unless parent && parent[:id] == @parent_id && digest(value: parent) == digest(value: @parent)
 
             input = Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
-            input[:success] && input[:mechanism] == @binding[:input_mechanism] && Digest::SHA256.hexdigest(input[:input]) == @binding[:input_sha256]
+            input[:success] && input[:mechanism] == @binding[:input_mechanism] && input.dig(:mechanism, :rejected_history) == @binding[:rejected_history] &&
+              Digest::SHA256.hexdigest(input[:input]) == @binding[:input_sha256]
           end
 
           def restore

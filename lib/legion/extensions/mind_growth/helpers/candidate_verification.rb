@@ -140,18 +140,28 @@ module Legion
 
               fields += %i[source_layout verification_dependencies_path verification_dependencies_sha256]
             end
-            fields += [:prior_evaluation_ids] if request.key?(:prior_evaluation_ids)
+            fields += %i[prior_evaluation_ids rejected_history].select { |key| request.key?(key) }
             return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
             return false unless %w[operator_control generated baseline].include?(request[:mode])
             return false unless request_identity?(request: request) && request_checksums?(request: request, fields: fields)
             return false unless request_paths?(request: request, fields: fields)
             return false unless valid_prior_evaluations?(request: request)
+            return false unless valid_rejected_history?(request: request)
 
             source_path?(path: request[:path])
           end
 
           def request_identity?(request:)
             %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
+          end
+
+          def valid_rejected_history?(request:)
+            return true unless request.key?(:rejected_history)
+            return false unless canonical_baseline_request?(request: request)
+
+            reference = request[:rejected_history]
+            reference.is_a?(Hash) && reference.keys.sort == %i[id kind record_sha256] && reference[:kind] == 'verification' &&
+              checksum?(value: reference[:id]) && checksum?(value: reference[:record_sha256])
           end
 
           def valid_prior_evaluations?(request:)

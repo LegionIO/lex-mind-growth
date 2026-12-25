@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/json/helper'
+require 'legion/extensions/mind_growth/helpers/rejected_history_custody'
 
 module Legion
   module Extensions
@@ -12,13 +13,16 @@ module Legion
         class RepairProposalCustody
           include Legion::JSON::Helper
 
-          def valid?(proposal:, admission:, parent:, sources:, **)
+          def valid?(proposal:, admission:, parent:, sources:, rejected_history: nil, **)
             return false unless proposal.is_a?(Hash) && admission.is_a?(Hash) && parent.is_a?(Hash)
             return false unless proposal in { classification: 'model_generated_repair', status: 'proposed', qualified: false, approved: false }
             return false unless proposal[:generation_id] == digest(proposal.except(:generation_id))
             return false unless proposal[:admission_sha256] == digest(admission) && admission[:binding] == proposal[:binding]
             return false unless admission[:call_id].is_a?(String) && admission[:call_id].match?(/\A[a-f0-9]{24}\z/) && admission[:started_at].is_a?(String)
             return false unless bound_parent?(binding: proposal[:binding], parent: parent) && terminal?(proposal: proposal)
+            return false unless Legion::Extensions::MindGrowth::Helpers::RejectedHistoryCustody.new.valid?(
+              binding: proposal[:binding], parent: parent, projection: rejected_history
+            )
 
             materialized?(proposal: proposal, parent: parent, sources: sources)
           end

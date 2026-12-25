@@ -75,11 +75,13 @@ module Legion
 
             valid = native_execution_custody?(record: record, kind: 'verification')
             record[:execution_custody] = { passed: valid }
-            return if valid
+            history = !@request.key?(:rejected_history) || repair_history_join?(binding: record[:binding], parent: @repair_parent_execution)
+            record[:rejected_history_custody] = { passed: history } if @request.key?(:rejected_history)
+            return if valid && history
 
             record[:qualified] = record[:qualification][:passed] = record[:approved] = false
             record[:approval][:passed] = false
-            record[:approval][:reason] = 'invalid_canonical_execution_custody'
+            record[:approval][:reason] = valid ? 'invalid_rejected_history' : 'invalid_canonical_execution_custody'
           end
 
           def restore_canonical_before_refusal(binding:)

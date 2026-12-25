@@ -23,6 +23,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
                                           review:     Legion::Extensions::Eval.settings[:review] }))
   end
   let(:edit) { { path: path, before: statement, after: 'data = input.to_s' } }
+  let(:rejected_reference) { { kind: 'verification', id: 'e' * 64, record_sha256: 'f' * 64 } }
+  let(:history_projection) { { source: 'independent_rejected_repair', reference: rejected_reference, outcome: { stage: 'specs', verdict: 'revise' } } }
+  let(:history_metadata) { rejected_reference.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(history_projection))) }
   let(:reply) do
     { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
       metadata: { request_id: 'unit-native-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
@@ -67,6 +70,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(seen[:messages].first[:content]).to eq(inputs.last)
     saved = Legion::JSON.load(File.read(File.join(@root, first[:artifact])))
     expect(saved[:binding][:instructions_sha256]).to eq(Digest::SHA256.hexdigest(seen[:system]))
+    expect(saved[:binding]).not_to have_key(:rejected_history)
     expect(seen.keys & %i[provider instance model tier thinking seed temperature top_p]).to be_empty
     expect(Dir.glob(File.join(@root, '*.rb'))).to be_empty
 
@@ -147,6 +151,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(Dir.children(@root)).to be_empty
   end
 
+  def history_input(metadata: history_metadata)
+    request[:source_layout] = 'canonical'
+    request[:rejected_history] = rejected_reference
+    { success: true, input: Legion::JSON.dump({ current_parent: identity, rejected_history: history_projection }),
+      mechanism: { request_input: { sha256: 'b' * 64 }, rejected_history: metadata } }
+  end
+
+  def use_history_input(input)
+    builder = instance_double(Legion::Extensions::MindGrowth::Helpers::Canary)
+    allow(Legion::Extensions::MindGrowth::Helpers::Canary).to receive(:new).and_return(builder)
+    allow(builder).to receive(:verification_request_input).with(parent: identity, scope: scope).and_return(input)
+    builder
+  end
+
   it 'never publishes a repair failure from a failed read-only preview of a spent admission' do
     marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
     File.write(marker, 'preserved native admission')
@@ -185,6 +203,50 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :stale_repair_scope)
     expect(repair).not_to have_received(:llm_structured)
     expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'binds informational history to the fresh parent admission and exact model input' do
+    input = history_input
+    use_history_input(input)
+    result = repair.advance(parent: identity)
+
+    expect(result).to include(success: true, status: :revision_generated, parent: identity)
+    saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
+    expect(saved[:binding]).to include(parent: identity, rejected_history: history_metadata)
+    expect(saved[:binding][:request][:rejected_history]).to eq(rejected_reference)
+    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+  end
+
+  it 'previews the pinned historical projection without creating another budget or artifact' do
+    use_history_input(history_input)
+    expect(repair).not_to receive(:llm_connected?)
+
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
+                                                                            parent: identity, rejected_history: history_metadata)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'refuses mismatched or missing history metadata before reserving a call' do
+    input = history_input(metadata: history_metadata.merge(record_sha256: '0' * 64))
+    use_history_input(input)
+
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_rejected_history)
+    input[:mechanism].delete(:rejected_history)
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_rejected_history)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
+  end
+
+  it 'refuses historical projection drift between preparation and admission' do
+    input = history_input
+    builder = use_history_input(input)
+    changed = input.merge(mechanism: input[:mechanism].merge(rejected_history: history_metadata.merge(projection_sha256: '0' * 64)))
+    allow(builder).to receive(:verification_request_input).and_return(input, changed)
+
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
+    expect(Dir.children(@root)).to be_empty
+    expect(repair).not_to have_received(:llm_structured)
   end
 
   it 'does not spend a call when the root revision budget is zero' do

@@ -18,19 +18,25 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
   end
   let(:scope) do
     { path: path, source_sha256: Digest::SHA256.hexdigest(source), task: 'Preserve the approved request.',
+      statements: [{ method: 'call', line: 4, sha256: Digest::SHA256.hexdigest('sink.call(bound)') }],
       local_context: { span: { first_line: 2, last_line: 5 }, structural_symbol_keys: false } }
   end
+  let(:identity) { { kind: 'evaluation', id: 'a' * 64 } }
+  let(:request) { { mode: 'baseline', path: path } }
   let(:point) do
     editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }.new
     editor.statement_at(sources: { path => source }, path: path, line: 4).merge(method: 'call')
   end
   let(:proof) do
-    { kind: 'evaluation', id: 'a' * 64, scope: { objective: scope[:task] }, counts: { examples: 2, failures: 1, pending: 0 },
+    { kind: 'evaluation', id: 'a' * 64, request: request, sources: { path => source }, scope: { objective: scope[:task] },
+      counts: { examples: 2, failures: 1, pending: 0 },
       execution: { stages: { specs: { evidence: { examples: [{ id: 'b' * 64, status: 'failed' }, { id: 'c' * 64, status: 'passed' }] } } } } }
   end
 
   around do |example|
-    Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: 4096 } } }) { example.run }
+    settings = { canary_limits: { input_bytes: 4096 }, local_verification: { enabled: true, request: request,
+                                                                         repair: { enabled: true, scope: scope } } }
+    Legion::Settings.with_overlay(extensions: { mind_growth: settings }) { example.run }
   end
 
   before do
@@ -70,5 +76,88 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
     invalid = scope.merge(local_context: scope[:local_context].merge(relevant: true))
     expect(canary.send(:prepare_permitted_local_context, scope: invalid, point: point)).to be(false)
     expect(canary.instance_variable_get(:@permitted_local_context)).to be_nil
+  end
+
+  context 'with optional authenticated rejected history' do
+    let(:reference) { { kind: 'verification', id: 'd' * 64, record_sha256: 'e' * 64 } }
+    let(:history_reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory) }
+    let(:projection) do
+      { source: 'independent_rejected_repair', reference: reference,
+        original_parent: { kind: 'evaluation', id: 'f' * 64, record_sha256: '0' * 64 },
+        generation: { id: '1' * 64, artifact_sha256: '2' * 64, request_id: 'unit-prior-request' },
+        target: { path: path, source_sha256: scope[:source_sha256] },
+        edits: [{ path: path, method: 'call', line: 4, before_sha256: scope[:statements][0][:sha256],
+                  before: 'sink.call(bound)', after: 'sink.call(bound.to_s)' }],
+        outcome: { stage: 'specs', verdict: 'revise', qualified: false, approved: false,
+                   before_counts: { examples: 2, failures: 1, pending: 0 }, after_counts: { examples: 2, failures: 1, pending: 0 },
+                   checks: [{ id: 'b' * 64, before_status: 'failed', after_status: 'passed' },
+                            { id: 'c' * 64, before_status: 'passed', after_status: 'failed' }] } }.freeze
+    end
+
+    before do
+      editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }
+      stub_const('Legion::Extensions::Codegen::Client', editor)
+      evaluation_reader = instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification)
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(evaluation_reader)
+      allow(evaluation_reader).to receive(:execution_evidence).with(**identity).and_return(proof)
+      allow(Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory).to receive(:new).and_return(history_reader)
+      allow(history_reader).to receive(:read).with(reference: reference, parent: identity).and_return(projection)
+    end
+
+    it 'retains the exact prior input when no history reference is configured' do
+      original = canary.send(:request_input)
+      result = canary.verification_request_input(parent: identity, scope: scope)
+      expect(result).to include(success: true, input: original)
+      expect(result[:mechanism]).not_to have_key(:rejected_history)
+      expect(history_reader).not_to have_received(:read)
+    end
+
+    context 'when the authorized request pins its prior rejection' do
+      let(:request) { super().merge(rejected_history: reference) }
+
+      it 'adds the authenticated attempt as information while retaining the fresh base and primary feedback' do
+        result = canary.verification_request_input(parent: identity, scope: scope)
+        expect(result[:success]).to be(true)
+        document = Legion::JSON.load(result[:input])
+        expect(document.dig(:evidence, :rejected_history)).to eq(projection)
+        expect(document.dig(:counterexample, :parent)).to eq(identity)
+        expect(document[:failed_checks]).to eq(['b' * 64])
+        expect(canary.instance_variable_get(:@direct_grade)).to eq(identity[:id])
+        expect(canary.instance_variable_get(:@sources)).to eq(path => source)
+        expected = reference.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(projection)))
+        expect(result[:mechanism][:rejected_history]).to eq(expected)
+        expect(history_reader).to have_received(:read).with(reference: reference, parent: identity)
+      end
+
+      it 'holds visibly when the real reader refuses the historical reference' do
+        allow(history_reader).to receive(:read).and_return(nil)
+        expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :invalid_rejected_history)
+      end
+
+      it 'holds rather than enlarging the configured input bound for history' do
+        large = projection.merge(edits: [{ path: path, before: 'sink.call(bound)', after: 'x' * 5000 }])
+        allow(history_reader).to receive(:read).and_return(large)
+        expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :rejected_history_too_large)
+      end
+
+      it 'holds rather than silently appending history after a builder drops it' do
+        allow(canary).to receive(:request_input).and_wrap_original do |original|
+          document = Legion::JSON.load(original.call)
+          document[:evidence].delete(:rejected_history)
+          Legion::JSON.dump(document)
+        end
+        expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :rejected_history_not_preserved)
+      end
+
+      it 'does not let history displace primary feedback through the original oversized-input fallback' do
+        original = Legion::JSON.load(canary.send(:request_input))
+        fallback = original.except(:counterexample, :retained_checks, :revision_requirement)
+        fallback[:evidence] = fallback[:evidence].merge(rejected_history: projection)
+        limit = Legion::JSON.dump(fallback).bytesize
+        Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { input_bytes: limit } } }) do
+          expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :rejected_history_displaces_feedback)
+        end
+      end
+    end
   end
 end

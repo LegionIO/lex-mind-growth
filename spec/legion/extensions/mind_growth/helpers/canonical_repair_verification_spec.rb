@@ -67,9 +67,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     allow(Legion::LLM).to receive(:structured) do |**arguments|
       @calls << arguments
       if arguments.dig(:caller, :operation).to_s == 'local_verification_repair'
-        edits = { edits: [{ path: path, before: statement, after: 'data = input.to_s' }] }
+        edits = { edits: [{ path: path, before: statement, after: generation_statement }] }
         { valid: true, data: edits, raw: Legion::JSON.dump(edits), metadata: {
-          request_id: 'unit-native-generation', routing: { provider: 'unit-provider', model: 'unit-model' },
+          request_id: "unit-native-generation-#{@calls.size}", routing: { provider: 'unit-provider', model: 'unit-model' },
           stop: { reason: 'end_turn' }, tokens: { output: 32 }, output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 }
         } }
       else
@@ -79,6 +79,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
   end
 
   def sha(value) = Digest::SHA256.hexdigest(value)
+  def generation_statement = 'data = input.to_s'
+  def example_count = 3
 
   def pin(request, name, bytes)
     location = File.join(@root, "#{name}.json")
@@ -99,13 +101,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     pin(request, :spec, suite)
     pin(request, :verification_dependencies, Legion::JSON.dump({ schema_version:   1,
                                                                  readonly_sources: [{ path: dependency_path, source: dependency, sha256: sha(dependency) }] }))
-    checks = Array.new(3) do |index|
+    checks = Array.new(example_count) do |index|
       id = "./spec/generated_spec.rb[1:#{index + 1}]"
       { check_id: "public.#{index}", native_rspec_id: id, opaque_example_id: sha(Legion::JSON.dump([request[:spec_sha256], id])) }
     end
     mapping = { source_sha256: sha(source), spec_sha256: request[:spec_sha256], prelude_sha256: request[:prelude_sha256],
                 verifier_sha256: request[:spec_sha256], case_manifest_sha256: request[:scope_sha256],
-                required_example_count: 3, required_pending: 0, required_suite_errors: 0, required_checks: checks }
+                required_example_count: example_count, required_pending: 0, required_suite_errors: 0, required_checks: checks }
     pin(request, :suite, Legion::JSON.dump(mapping))
     request
   end
@@ -224,6 +226,61 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
         expect(described_class.new.verified(verification_id: changed_record[:verification_id])).to be_nil
       end
       expect(@calls.size).to eq(2)
+    end
+  end
+
+  context 'with one authenticated rejection from a separate episode' do
+    let(:review_recommendation) { 'approve' }
+    let(:suite) do
+      super().sub("  it('uses the canonical implementation')",
+                  "  it('normalizes false') { expect(described_class.call(false)).to eq('false') }\n  it('uses the canonical implementation')")
+    end
+
+    def example_count = 4
+    def generation_statement = @request.key?(:rejected_history) ? 'data = input.to_s' : "data = input || ''"
+
+    it 'binds factual final input and cold consumption to fresh authority and refuses a rehashed history claim' do
+      old_parent, old_child = generated_child
+      rejected = verify_child(old_parent, old_child)
+      expect(rejected).to include(qualified: false, approved: false)
+      archive = File.join(@root, "verification-record-#{rejected[:verification_id]}.json")
+      original_bytes = File.binread(archive)
+      reference = { kind: 'verification', id: rejected[:verification_id], record_sha256: sha(original_bytes) }
+      @request = @request.merge(run_id: 'later-episode', trial_id: 'later-history-trial', rejected_history: reference)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { local_verification: { request: @request } } }) do
+        baseline = described_class.new.verify(request: @request, canary: nil)
+        expect(baseline).to include(success: true, assessment_status: :failed)
+        parent = { kind: 'evaluation', id: baseline.fetch(:evaluation_id) }
+        preview = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, inspect_only: true)
+        expect(preview).to include(success: true, status: :input_prepared)
+        child = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent)
+        expect(child).to include(success: true, status: :revision_generated)
+        proposal = Legion::JSON.load(File.read(File.join(@root, child.fetch(:artifact))))
+        metadata = proposal.dig(:binding, :rejected_history)
+        expect(metadata).to eq(preview[:rejected_history])
+        expect(metadata.except(:projection_sha256)).to eq(reference)
+        expect(proposal.dig(:binding, :input_mechanism, :rejected_history)).to eq(metadata)
+        prompt = @calls.last[:messages].last[:content]
+        projection = Legion::JSON.load(prompt).dig(:evidence, :rejected_history)
+        expect(projection).to include(source: 'independent_rejected_repair', reference: reference)
+        expect(projection.dig(:outcome, :stage)).to eq('specs')
+        expect(sha(Legion::JSON.dump(projection))).to eq(metadata[:projection_sha256])
+        expect(sha(prompt)).to eq(preview[:input_sha256])
+        expect(Legion::JSON.dump(@calls)).not_to include(sentinel, 'unseen_policy', 'SEALED_SUITE_SENTINEL')
+        result = verify_child(parent, child)
+        expect(result).to include(qualified: true, approved: true)
+        expect(described_class.new.verified(verification_id: result[:verification_id])).not_to be_nil
+        current = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
+        expect(current[:rejected_history_custody]).to include(passed: true)
+        current[:binding][:rejected_history][:projection_sha256] = sha('untrusted projected facts')
+        current[:verification_id] = sha(Legion::JSON.dump(current.except(:verification_id)))
+        location = File.join(@root, "verification-record-#{current[:verification_id]}.json")
+        File.open(location, 'wx', 0o400) { |file| file.write(Legion::JSON.dump(current)) }
+        expect(described_class.new.verified(verification_id: current[:verification_id])).to be_nil
+      end
+      expect(File.binread(archive)).to eq(original_bytes)
+      expect(described_class.new.verified(verification_id: rejected[:verification_id])).to be_nil
+      expect(@calls.size).to eq(3)
     end
   end
 

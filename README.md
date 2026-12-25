@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.34
+**Version** 0.3.38
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1337,6 +1337,14 @@ then prepares the same eligible pending input without starting Eval, contacting 
 provider, creating locks or admissions, publishing records, or renewing a spent
 attempt. It returns `input_prepared` identity/digest metadata. Missing, stale or
 ineligible parents hold; task arguments cannot change this startup action.
+
+A fresh canonical baseline may pin one prior rejection with
+`rejected_history: { kind: 'verification', id:, record_sha256: }`. The native
+reader authenticates the original attempt against the same source and controls,
+then includes its exact scoped edit and opaque outcome deltas as information.
+The fresh baseline remains the sole repair parent. Historical input cannot grant
+another attempt, substitute a failed child source, or expose private test and
+dependency bodies. Omit the field to retain the existing input.
 
 The next cycle restores that exact proposal and independently grades it using
 the same frozen inputs. Replays reuse the records without another model call

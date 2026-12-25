@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
 require 'legion/extensions/mind_growth/helpers/permitted_local_context'
+require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
 
 module Legion
   module Extensions
@@ -26,9 +27,16 @@ module Legion
             prepare_verification_input(proof: proof, scope: scope, sources: sources, points: points)
             return input_held(reason: :invalid_local_context) unless prepare_permitted_local_context(scope: scope, point: points.first)
 
+            history = prepare_rejected_history(parent: parent, proof: proof)
+            return history unless history[:success]
+
             bytes = request_input
-            return input_held(reason: :invalid_request_input) unless json_load(bytes).is_a?(Hash)
+            document = json_load(bytes)
+            return input_held(reason: :invalid_request_input) unless document.is_a?(Hash)
             return input_held(reason: :repair_input_too_large) if bytes.bytesize > @limits[:input_bytes]
+
+            preserved = rejected_history_input_status(document: document)
+            return preserved unless preserved[:success]
 
             { success: true, input: bytes, mechanism: verification_input_mechanism }
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
@@ -37,6 +45,14 @@ module Legion
           end
 
           private
+
+          def rejected_history_input_status(document:)
+            return { success: true } unless @rejected_history_context
+            return input_held(reason: :rejected_history_displaces_feedback) unless @feedback_digest == @direct_grade
+            return input_held(reason: :rejected_history_not_preserved) unless document.dig(:evidence, :rejected_history) == @rejected_history_context
+
+            { success: true }
+          end
 
           def prepare_verification_input(proof:, scope:, sources:, points:)
             point = points.first
@@ -79,11 +95,30 @@ module Legion
               retained_checks: rows.select { |row| row[:status] == 'passed' }.map { |row| row[:id] } }
           end
 
+          def prepare_rejected_history(parent:, proof:)
+            @rejected_history_context = @rejected_history_metadata = nil
+            return { success: true } unless proof[:request].key?(:rejected_history)
+
+            reference = proof[:request][:rejected_history]
+            projection = Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory.new.read(reference: reference, parent: parent)
+            return input_held(reason: :invalid_rejected_history) unless projection.is_a?(Hash) && projection[:reference] == reference
+
+            encoded = json_dump(projection)
+            return input_held(reason: :rejected_history_too_large) if encoded.bytesize > @limits[:input_bytes]
+
+            @rejected_history_context = projection
+            @rejected_history_metadata = reference.merge(projection_sha256: Digest::SHA256.hexdigest(encoded))
+            @evidence[:rejected_history] = projection
+            @feedback_digest = nil
+            { success: true }
+          end
+
           def verification_input_mechanism
             mechanism = %i[request_input location_input feedback_input].to_h do |name|
               path, line = method(name).source_location
               [name, { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest }]
             end
+            mechanism[:rejected_history] = @rejected_history_metadata if @rejected_history_metadata
             return mechanism unless @permitted_local_context
 
             path, line = Legion::Extensions::MindGrowth::Helpers::PermittedLocalContext.instance_method(:build).source_location
