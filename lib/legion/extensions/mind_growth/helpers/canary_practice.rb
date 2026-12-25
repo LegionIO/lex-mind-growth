@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'prism'
 require 'legion/extensions/mind_growth/helpers/canary_history'
 require 'legion/extensions/mind_growth/helpers/revision_feedback'
 require 'legion/extensions/mind_growth/helpers/member_practice'
@@ -116,7 +117,58 @@ module Legion
             context[:previous_outcomes] = practice.slice(:attempts, :failures, :target, :focus, :cases) if practice
             context[:last_ungraded_attempt] = practice[:last_hold][:reason] if practice && practice[:last_hold]
             context[:failed_checks] = @parent[:failed_checks] if @parent
-            feedback_input(context: context)
+            input = feedback_input(context: context)
+            return input unless @block && @scope[:comparison] == 'static_public_interface'
+
+            names = caller_parameters
+            return input if names.empty?
+
+            # The original request, including revision evidence, has priority.
+            expanded = json_dump(json_load(input).merge(caller_parameters: names))
+            expanded.bytesize <= @limits[:input_bytes] ? expanded : input
+          end
+
+          # Project names only from the already approved caller. No default
+          # expressions, other statements or independent reference enter the prompt.
+          def caller_parameters
+            path, line = @location.values_at(:path, :line)
+            return [] unless @block.values_at(:path, :match_line) == [path, line] && @target_statement[:line] == line
+
+            source = @sources.fetch(path)
+            selected = source.lines[line - 1]
+            return [] unless selected && selected.strip == @target_statement[:text]
+
+            parsed = Prism.parse(source)
+            return [] unless parsed.success?
+
+            chain = parsed.value.tunnel(line, selected[/\A[ \t]*/].bytesize)
+            index = chain.each_cons(2).find_index do |parent, node|
+              parent.is_a?(Prism::StatementsNode) && node.location.start_line == line && node.location.end_line == line &&
+                node.slice == @target_statement[:text]
+            end
+            index ? visible_parameters(scopes: chain.take(index)) : []
+          end
+
+          def visible_parameters(scopes:)
+            names = []
+            hidden = {}
+            scopes.reverse_each do |scope|
+              case scope
+              when Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode, Prism::ParametersNode then break
+              when Prism::DefNode then parameters = scope.parameters
+              when Prism::BlockNode, Prism::LambdaNode
+                parameters = scope.parameters.is_a?(Prism::BlockParametersNode) ? scope.parameters.parameters : nil
+              else next
+              end
+              parameters&.signature&.each do |entry|
+                name = entry[1]
+                names << name.to_s if name && !hidden[name] && !%i[* ** &].include?(name)
+              end
+              break if scope.is_a?(Prism::DefNode)
+
+              scope.locals.each { |name| hidden[name] = true }
+            end
+            names.uniq
           end
 
           def location_instructions

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.25
+**Version** 0.3.26
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -868,6 +868,19 @@ to the model as read-only `caller_context`. Here `context/printer.rb` contains
 the public declarations from the approved revision. Keep those bytes identical
 in the independent reference map and leave the trusted solution out of the
 manifest. Omit the extra file if no such context is available.
+
+A scoped static call request can include `caller_parameters` with the names
+declared by the enclosing method and visible blocks. The list comes from
+the approved caller and omits default values and neighboring statements.
+The original request and any comparison feedback take priority when the
+input budget is tight. This context grants no additional edit permissions.
+
+For a direct call missing one required keyword, Eval 0.3.28 can compare
+the proposed value to the caller parameter used by a separately supplied
+reference. For example, a shift report might need the time a reading was
+collected even when it also has scheduled and printed times. Eval checks
+that the previous inputs are preserved and the right parameter was used.
+A passing static check does not execute the change or authorize activation.
 
 Codegen locates the statement in the approved source. A literal edit or a
 statement replacement must leave exactly one Ruby statement on that line

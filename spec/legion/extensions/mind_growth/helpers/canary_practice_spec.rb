@@ -309,6 +309,63 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     expect(Legion::LLM).not_to have_received(:structured)
   end
 
+  context 'with declared inputs to the selected statement' do
+    let(:source) do
+      <<~RUBY
+        def report(printer, region:, locale: :private_default, **options, &callback)
+          entries.each do |text; region|
+            #{line}
+          end
+        end
+
+        def unrelated(private_name)
+          printer.output(private_name)
+        end
+      RUBY
+    end
+    let(:location) { { path: path, line: 3 } }
+    let(:region) { { id: 'region_1', path: path, first_line: 2, match_line: 3, last_line: 4, before: source.lines[1..3].join.chomp } }
+    let(:point) { { id: 'statement_1', line: 3, text: line } }
+
+    it 'shows only visible names, honors block shadowing and leaves the edit anchored to the selected statement' do
+      expect(client.run_growth_cycle[:canary]).to include(status: :proposed, activated: false)
+      expect(Legion::LLM).to have_received(:structured).once do |messages:, schema:, **|
+        input = Legion::JSON.load(messages.last[:content])
+        expect(input).to include(caller_parameters: %w[text printer locale options callback], location: location, statement: point)
+        expect(messages.last[:content]).not_to include('private_default', 'private_name', 'entries.each', 'unrelated')
+        expect(schema.dig(:schema, :properties, :edits, :items, :properties, :path, :enum)).to eq([path])
+      end
+      expect(File.read(File.join(@root, 'source', path))).to eq(source)
+    end
+
+    it 'keeps the original request if names would displace the approved input' do
+      initial = { objective: scope[:objective], evidence: { source: 'operator' }, location: location, statement: point,
+                  requirements: contract[:requirements].values }
+      settings[:canary_limits][:input_bytes] = Legion::JSON.dump(initial).bytesize
+      expect(client.run_growth_cycle[:canary]).to include(status: :proposed)
+      expect(Legion::LLM).to have_received(:structured).once do |messages:, **|
+        expect(Legion::JSON.load(messages.last[:content])).to eq(initial)
+      end
+    end
+
+    it 'leaves an unrelated fixture comparison unchanged' do
+      scope[:comparison] = 'static_fixture_checks'
+      expect(client.run_growth_cycle[:canary]).to include(status: :proposed)
+      expect(Legion::LLM).to have_received(:structured).once do |messages:, **|
+        expect(Legion::JSON.load(messages.last[:content])).not_to have_key(:caller_parameters)
+      end
+    end
+
+    it 'withholds a proposal if the caller signature changes after admission' do
+      allow(Legion::LLM).to receive(:structured) do
+        File.write(File.join(@root, 'source', path), source.sub('locale:', 'language:'))
+        reply(literal)
+      end
+      expect(client.run_growth_cycle).to include(error: :stale_scope)
+      expect(Dir.glob('candidate-*.json', base: @root)).to be_empty
+    end
+  end
+
   context 'when the approved manifest includes separate Ruby declarations' do
     let(:declaration_path) { 'context/receiver.rb' }
     let(:declaration) { "class Printer\n  def display(value)\n  end\n  def reset\n  end\nend\n" }

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.26] - 2026-12-24
+### Added
+- Include visible parameter names in a scoped static call request when they fit the existing budget. Keep the approved statement, comparison requirements and edit permissions unchanged.
+
 ## [0.3.25] - 2026-12-24
 ### Added
 - Report `measurement_effect` for verified revisions with comparable counts. Status and grade logs distinguish regressions, mixed results and improvements within one rubric check while preserving the original grade and evidence.
