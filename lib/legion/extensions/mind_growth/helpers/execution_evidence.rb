@@ -81,10 +81,26 @@ module Legion
             prelude, spec, mapping, runner_bytes = paths.map { |path| read(path: path, limit: @limits[:input_bytes]) }
             return false unless prelude && spec && mapping && runner_bytes
 
+            snapshot_inputs = canonical_custody_inputs(record: record, request: request)
+            return false unless snapshot_inputs
+
             Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody.new.valid?(
               record: record, kind: kind, prelude: prelude, spec: spec, mapping: mapping,
-              runner_sha256: Digest::SHA256.hexdigest(runner_bytes)
+              runner_sha256: Digest::SHA256.hexdigest(runner_bytes), **snapshot_inputs
             )
+          end
+
+          def canonical_custody_inputs(record:, request:)
+            return {} unless canonical_baseline_request?(request: request)
+
+            helper = record.dig(:binding, :verifier, :source_snapshot)
+            return unless helper in { path: String, sha256: String, **nil }
+
+            dependencies = read(path: request[:verification_dependencies_path], limit: @limits[:input_bytes])
+            helper_bytes = read(path: helper[:path], limit: @limits[:input_bytes])
+            return unless dependencies && helper_bytes
+
+            { verification_dependencies: dependencies, snapshot_helper_sha256: Digest::SHA256.hexdigest(helper_bytes) }
           end
         end
       end

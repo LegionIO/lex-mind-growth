@@ -11,7 +11,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::NativeBaselineSnapshot d
   it 'returns only pinned canonical raw-source enrollment facts' do
     context = "module Context; end\n"
     setup = "require 'example/context'\n"
-    result = described_class.new.build(request: request, target: target, target_bytes: source,
+    result = described_class.new.build(request: request, target: target, target_bytes: source, target_sha256: Digest::SHA256.hexdigest(source),
                                        readonly_sources: { 'lib/example/context.rb' => { source: context, sha256: Digest::SHA256.hexdigest(context) } },
                                        setup: { source: setup, sha256: Digest::SHA256.hexdigest(setup) })
 
@@ -27,8 +27,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::NativeBaselineSnapshot d
     snapshot = described_class.new
     valid = { 'lib/example/context.rb' => { source: 'context', sha256: Digest::SHA256.hexdigest('context') } }
     setup = { source: 'setup', sha256: Digest::SHA256.hexdigest('setup') }
-    expect(snapshot.build(request: request, target: target, target_bytes: "# frozen\n#{source}", readonly_sources: valid, setup: setup)).to be_nil
-    expect(snapshot.build(request: request, target: target, target_bytes: source,
+    expect(snapshot.build(request: request, target: target, target_bytes: "# frozen\n#{source}", target_sha256: Digest::SHA256.hexdigest(source),
+                          readonly_sources: valid, setup: setup)).to be_nil
+    expect(snapshot.build(request: request, target: target, target_bytes: source, target_sha256: Digest::SHA256.hexdigest(source),
                           readonly_sources: { 'lib/../escape.rb' => valid.values.first }, setup: setup)).to be_nil
+  end
+
+  it 'keeps the original request separate from an explicitly authenticated target identity' do
+    origin = request.merge(source_sha256: '0' * 64)
+    original = Marshal.dump(origin)
+    result = described_class.new.build(request: origin, target: target, target_bytes: source, target_sha256: Digest::SHA256.hexdigest(source),
+                                       readonly_sources: {}, setup: { source: '', sha256: Digest::SHA256.hexdigest('') })
+    expect(result[:raw_target_sha256]).to eq(Digest::SHA256.hexdigest(source))
+    expect(Marshal.dump(origin)).to eq(original)
   end
 end

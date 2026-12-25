@@ -1354,6 +1354,17 @@ into model input or grant approval; a compatible native producer must supply
 matching execution custody. Standalone snapshots are not a live single-load or
 adoption proof.
 
+An approved canonical baseline request uses `source_layout: 'canonical'` plus
+`verification_dependencies_path` and its SHA256. The private document is
+`{ schema_version: 1, readonly_sources: [{ path:, source:, sha256: }] }`.
+Keep `scope.files`, the source root, and proposer sources target-only. Dependency
+bodies stay private to verification and are never included in baseline records
+or proposer input. The pinned prelude runs as separate setup, never a raw-target
+prefix. Native Eval receives the canonical snapshot and exact raw target bytes;
+full execution, setup, loader, spec, and helper identities must match custody.
+An absent selector preserves flat behavior. Canonical baseline enrollment does
+not approve a repair or permit a flat child grade to masquerade as canonical.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.35] - 2026-12-25
+### Added
+- Wire explicit canonical baseline requests through native Eval with the raw approved target, separately pinned setup, and private verification-only dependencies. Bind full execution digests while keeping dependency bodies out of baseline records, proposer sources, and final model input. Preserve flat baselines and non-adopting baseline policy.
+
 ## [0.3.34] - 2026-12-25
 ### Added
 - Bind a minimal authenticated prebind for a model-generated repair to its approved source scope and typed verification identity. Add baseline-only canonical target enrollment with exact byte pins for a later native repair trial. Neither path selects new code; adoption still requires independent approval and the scoped worker policy.

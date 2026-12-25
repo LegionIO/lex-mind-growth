@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/native_baseline_snapshot'
+
 module Legion
   module Extensions
     module MindGrowth
@@ -11,23 +13,76 @@ module Legion
             @request[:mode] == 'baseline' && @candidate.nil?
           end
 
+          def canonical_baseline_request?(request:)
+            request.is_a?(Hash) && request[:mode] == 'baseline' && request[:source_layout] == 'canonical'
+          end
+
+          def prepare_baseline_snapshot
+            @baseline_snapshot = @baseline_snapshot_metadata = @verification_dependencies = nil
+            return { success: true } unless canonical_baseline_request?(request: @request)
+            # Canonical staging is an optional Eval 0.3.33 capability.
+            return refused(reason: :canonical_evaluator_unavailable) unless defined?(Legion::Extensions::Eval::Helpers::SourceSnapshot)
+            return refused(reason: :invalid_canonical_scope) unless @sources.keys == [@request[:path]]
+
+            @verification_dependencies = pinned(path: @request[:verification_dependencies_path], expected: @request[:verification_dependencies_sha256])
+            return refused(reason: :invalid_verification_dependencies) unless @verification_dependencies
+
+            dependencies = baseline_dependency_sources
+            return refused(reason: :invalid_verification_dependencies) unless dependencies
+
+            approved = @scope[:files].find { |entry| entry[:path] == @request[:path] }.fetch(:sha256)
+            snapshot = Legion::Extensions::MindGrowth::Helpers::NativeBaselineSnapshot.new.build(
+              request: @request, target: @request[:path], target_bytes: @sources.fetch(@request[:path]), target_sha256: approved,
+              readonly_sources: dependencies, setup: { source: @prelude, sha256: @request[:prelude_sha256] }
+            )
+            return refused(reason: :invalid_canonical_snapshot) unless snapshot
+
+            @baseline_snapshot = snapshot.slice(:target_path, :readonly_sources, :setup)
+            execution_sources = @sources.merge(dependencies.transform_values { |entry| entry[:source] })
+            @baseline_snapshot_metadata = snapshot.slice(:target_path, :raw_target_sha256, :raw_target_bytes).merge(
+              source_digests: source_digests(sources: execution_sources), setup_sha256: @request[:prelude_sha256]
+            )
+            { success: true }
+          end
+
+          def baseline_dependency_sources
+            document = json_load(@verification_dependencies)
+            return unless document in { schema_version: 1, readonly_sources: Array, **nil }
+
+            rows = document[:readonly_sources]
+            return unless rows.size + @sources.size <= @limits[:max_files]
+            return unless rows.all? { |row| row in { path: String, source: String, sha256: String, **nil } }
+            return unless rows.map { |row| row[:path] }.uniq.size == rows.size
+            return if rows.sum { |row| row[:source].bytesize } + @sources.values.sum(&:bytesize) > @limits[:input_bytes]
+
+            rows.to_h { |row| [row[:path], row.slice(:source, :sha256)] }
+          end
+
           def baseline_binding
             path = Legion::Extensions::Eval::Helpers::SpecRunner.instance_method(:run).source_location.first
             checksum = Digest::SHA256.file(path).hexdigest
             @watched[path] = checksum
-            { request: @request, scope: @scope, runner_scope_sha256: Digest::SHA256.hexdigest(@runner_scope),
+            binding = { request: @request, scope: @scope, runner_scope_sha256: Digest::SHA256.hexdigest(@runner_scope),
               source_digests: source_digests(sources: @sources), policy: @policy, limits: @limits, repair: @repair_policy,
               verifier: { name: 'Legion::Extensions::Eval::Client#evaluate_behavior', source_sha256: Digest::SHA256.file(__FILE__).hexdigest,
                           runner: { path: path, sha256: checksum } } }
+            return binding unless canonical_baseline_request?(request: @request)
+
+            helper = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
+            @watched[helper] = Digest::SHA256.file(helper).hexdigest
+            binding[:verifier][:source_snapshot] = { path: helper, sha256: @watched[helper] }
+            binding.merge(source_snapshot: @baseline_snapshot_metadata)
           end
 
           def assess_baseline(path:, binding:)
             return refused(reason: :stale_verification) unless current?
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true)
+            evaluator = baseline_evaluator
             return refused(reason: :behavioral_evaluator_unavailable) unless evaluator.respond_to?(:evaluate_behavior)
 
-            evaluation = evaluator.evaluate_behavior(code: "#{@prelude}\n#{@sources.fetch(@request[:path])}", spec_code: @spec)
+            source = @sources.fetch(@request[:path])
+            code = canonical_baseline_request?(request: @request) ? source : "#{@prelude}\n#{source}"
+            evaluation = evaluator.evaluate_behavior(code: code, spec_code: @spec)
             return refused(reason: :stale_verification) unless current?
 
             record = { binding: binding, classification: 'independent_baseline', input_sources: @sources,
@@ -36,6 +91,12 @@ module Legion
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
             publish_record(record: record, kind: 'evaluation')
             baseline_result(record: record, path: path).merge(replayed: false)
+          end
+
+          def baseline_evaluator
+            return Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true) unless canonical_baseline_request?(request: @request)
+
+            Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true, source_snapshot: @baseline_snapshot)
           end
 
           def restore_baseline(path:, binding:)

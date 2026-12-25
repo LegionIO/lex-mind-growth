@@ -128,6 +128,11 @@ module Legion
             return false unless request.is_a?(Hash)
 
             fields = request[:mode] == 'baseline' ? BASELINE_FIELDS : REQUEST_FIELDS
+            if request.key?(:source_layout)
+              return false unless canonical_baseline_request?(request: request)
+
+              fields += %i[source_layout verification_dependencies_path verification_dependencies_sha256]
+            end
             fields += [:prior_evaluation_ids] if request.key?(:prior_evaluation_ids)
             return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
             return false unless %w[operator_control generated baseline].include?(request[:mode])
@@ -182,6 +187,8 @@ module Legion
             if @request[:mode] == 'baseline'
               @suite = pinned(path: @request[:suite_path], expected: @request[:suite_sha256])
               return refused(reason: :invalid_verification_suite) unless @suite
+
+              return prepare_baseline_snapshot
             end
 
             { success: true }
@@ -458,6 +465,7 @@ module Legion
           def consumed_inputs?(binding:)
             request = binding[:request]
             names = request[:mode] == 'baseline' ? %i[scope spec prelude suite] : %i[scope proposal spec prelude]
+            names += [:verification_dependencies] if canonical_baseline_request?(request: request)
             names.each do |name|
               bytes = read(path: request[:"#{name}_path"], limit: @limits[:input_bytes])
               return false unless bytes && Digest::SHA256.hexdigest(bytes) == request[:"#{name}_sha256"]
