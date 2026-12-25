@@ -47,6 +47,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     script = <<~RUBY
       require 'legion/settings'
       Legion::Settings.load(config_file: ARGV.fetch(0))
+      owners = %w[Legion::Extensions::MindGrowth::Helpers::CanaryPractice Legion::Extensions::MindGrowth::Helpers::RevisionFeedback]
+      loads = []
+      observer = TracePoint.new(:class) do |event|
+        loads << { owner: event.self.name, path: event.path } if owners.include?(event.self.name)
+      end
+      observer.enable
       require 'legion/extensions/mind_growth/helpers/candidate_verification'
       class Legion::Extensions::MindGrowth::Helpers::CandidateVerification
         def verified(**)
@@ -54,12 +60,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
         end
       end
       require 'legion/extensions/mind_growth/runners/orchestrator'
+      observer.disable
       canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
       canary.instance_variable_set(:@member_edits, { first: 1, second: 2 })
       member = Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members)
+      feedback = Legion::Extensions::MindGrowth::Helpers::RevisionFeedback.instance_method(:feedback_input)
       result = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded.merge(
         members: canary.send(:offered_members), method_path: member.source_location.first,
-        method_sha256: Digest::SHA256.file(member.source_location.first).hexdigest
+        method_sha256: Digest::SHA256.file(member.source_location.first).hexdigest,
+        feedback_path: feedback.source_location.first, feedback_sha256: Digest::SHA256.file(feedback.source_location.first).hexdigest,
+        load_events: loads
       )
       File.write(ARGV.fetch(2), Legion::JSON.dump(result))
     RUBY
@@ -78,12 +88,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
       expect(adopter.select(verification_id: verification_id)).to include(success: false, status: :held)
     end
     expect(Dir.children(@root)).to be_empty
-  end
-
-  it 'resolves only the fixed native context source features' do
-    expect(described_class.source_for(path: target)).to eq('legion/extensions/mind_growth/helpers/canary_practice')
-    expect(described_class.source_for(path: described_class::FEEDBACK_TARGET)).to eq('legion/extensions/mind_growth/helpers/revision_feedback')
-    expect { described_class.source_for(path: 'lib/unapproved.rb') }.to raise_error(ArgumentError, /Unsupported/)
   end
 
   it 'selects immutable exact bytes once while preserving bound code and receipts' do
@@ -111,6 +115,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     selected = adopter.select(verification_id: verification_id)
     first = invoke
     restarted = invoke
+    [before, first, restarted].each do |worker|
+      expect(worker[:load_events].group_by { |row| row[:owner] }.transform_values(&:size)).to eq(
+        'Legion::Extensions::MindGrowth::Helpers::CanaryPractice'   => 1,
+        'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback' => 1
+      )
+      expect(worker[:feedback_path]).to eq(File.join(File.dirname(baseline_path), 'revision_feedback.rb'))
+      expect(worker[:feedback_sha256]).to eq(Digest::SHA256.file(worker[:feedback_path]).hexdigest)
+    end
     expect(first).to include(loaded: true, status: 'loaded', generation_id: selected[:generation_id], members: %w[second first],
                              method_sha256: Digest::SHA256.hexdigest(candidate), selection_id: selected[:selection_id], worker_store_path: @root)
     expect(first[:method_path]).to eq(first[:loaded_path])

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.36] - 2026-12-25
+### Fixed
+- Keep canonical practice and feedback imports literal while preserving authoritative approved-source prebinding before inclusion. Verify actual source locations and one-load behavior without weakening Eval security or adding loader hooks, permissions, or generation authority.
+
 ## [0.3.35] - 2026-12-25
 ### Added
 - Wire explicit canonical baseline requests through native Eval with the raw approved target, separately pinned setup, and private verification-only dependencies. Bind full execution digests while keeping dependency bodies out of baseline records, proposer sources, and final model input. Preserve flat baselines and non-adopting baseline policy.

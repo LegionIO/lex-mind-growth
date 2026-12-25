@@ -1,11 +1,8 @@
 # frozen_string_literal: true
 
 require 'prism'
-require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/canary_history'
-require Legion::Extensions::MindGrowth::Helpers::LocalAdoption.source_for(
-  path: Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
-)
+require 'legion/extensions/mind_growth/helpers/revision_feedback'
 require 'legion/extensions/mind_growth/helpers/member_practice'
 
 module Legion

@@ -20,25 +20,14 @@ module Legion
           include Legion::JSON::Helper
 
           TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
-          FEEDBACK_TARGET = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
-          SOURCE_FEATURES = {
-            TARGET          => 'legion/extensions/mind_growth/helpers/canary_practice',
-            FEEDBACK_TARGET => 'legion/extensions/mind_growth/helpers/revision_feedback'
-          }.freeze
           class Rejected < StandardError
           end
           LOADED = Concurrent::AtomicReference.new
-          SOURCES = Concurrent::AtomicReference.new({}.freeze)
 
           def self.loaded(**) = LOADED.get&.dup
 
           def self.record_loaded(result:, **)
             LOADED.set(result.freeze)
-          end
-
-          def self.source_for(path:, **)
-            feature = SOURCE_FEATURES.fetch(path) { raise ArgumentError, 'Unsupported local adoption source' }
-            SOURCES.get.fetch(path, feature)
           end
 
           def select(verification_id:, **)
@@ -120,8 +109,7 @@ module Legion
               raise SecurityError, 'Growth source is already bound' if Legion::Extensions::MindGrowth::Helpers.const_defined?(:CanaryPractice, false)
 
               path = source_path(id: manifest[:generation_id])
-              SOURCES.set({ TARGET => path }.freeze)
-              require self.class.source_for(path: TARGET)
+              require path
               result = evidence(pointer: pointer, status: :loaded).merge(loaded: true, loaded_path: path,
                                                                          loaded_sha256: manifest[:candidate_sha256], pid: ::Process.pid)
             else
