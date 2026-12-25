@@ -7,8 +7,22 @@ require 'securerandom'
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
   subject(:builder) { described_class }
 
+  around do |example|
+    Dir.mktmpdir('mind-growth-builder', Etc.systmpdir) do |base_path|
+      @isolated_build_root = base_path
+      example.run
+    end
+  ensure
+    @isolated_build_root = nil
+  end
+
   # Reset proposer store before each example
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
+  before do
+    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil)
+    allow(builder).to receive(:build_extension).and_wrap_original do |method, **options|
+      method.call(**options, base_path: options[:base_path] || @isolated_build_root)
+    end
+  end
 
   let(:proposal_id) do
     result = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(

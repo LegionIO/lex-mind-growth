@@ -43,7 +43,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
     stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::Proposal })
     stub_const('Legion::Extensions::Eval::Client', Class.new)
     allow(Legion::Extensions::Eval).to receive(:settings).and_return(review: { minimum_confidence: 0.5 })
-    allow(Legion::Extensions::Eval::Client).to receive(:new).with(trusted_specs: true).and_return(evaluator)
+    allow(Legion::Extensions::Eval::Client).to receive(:new).with(trusted_specs: true, spec_evidence: true,
+                                                                  measured_review_context: true).and_return(evaluator)
     allow(evaluator).to receive(:review_generated).and_return(baseline_review, candidate_review)
   end
 

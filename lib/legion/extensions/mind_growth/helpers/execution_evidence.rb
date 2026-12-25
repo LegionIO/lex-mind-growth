@@ -15,6 +15,7 @@ module Legion
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return unless workspace[:success]
 
+            prior_limits = @limits
             @limits = Legion::Extensions::MindGrowth.default_settings[:canary_limits]
             bytes = read(path: File.join(workspace[:path], "#{kind}-record-#{id}.json"), limit: @limits[:input_bytes] * 8)
             return unless bytes
@@ -28,6 +29,8 @@ module Legion
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :read_execution_evidence)
             nil
+          ensure
+            @limits = prior_limits if defined?(prior_limits)
           end
 
           private
@@ -59,7 +62,8 @@ module Legion
             { kind: kind, id: id, record_sha256: Digest::SHA256.hexdigest(bytes),
               sources: kind == 'evaluation' ? record[:input_sources] : record[:candidate_sources], execution: execution, counts: counts,
               request: record[:binding][:request], scope: record[:binding][:scope], limits: record[:binding][:limits],
-              repair: record[:binding][:repair], approved: execution[:passed] == true && execution[:verdict] == 'approve',
+              repair: record[:binding][:repair], runner_sha256: record.dig(:binding, :verifier, :runner, :sha256),
+              approved: execution[:passed] == true && execution[:verdict] == 'approve',
               classification: record[:classification] }
           end
 

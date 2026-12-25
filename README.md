@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.30
+**Version** 0.3.31
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1105,6 +1105,13 @@ is idempotent and rollback restores the baseline. An unchanged, failed or
 unapproved verification cannot be selected. Existing canary receipts remain
 inert; neither option enables remote invocation, merges code, deploys code or
 changes a running controller.
+
+An operator may also supply `prior_evaluation_ids` to an exact local
+verification request. Each referenced record is independently authenticated
+against its own source, prelude, suite and runner bindings before opaque
+per-example measurements and the changed span can reach the local reviewer.
+Missing, changed or mismatched IDs hold the review; they never fall back to a
+filesystem or history search and do not grant approval, generation or adoption.
 
 ### Keep passing measurements during a correction
 

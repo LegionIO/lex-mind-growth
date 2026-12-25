@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.31] - 2026-12-25
+### Added
+- Let an explicit local verification request attach opaque measured review context only from listed, authenticated execution records. Every record must retain its own matching source, prelude, suite and runner binding; an unresolved or mismatched record visibly holds the review.
+
 ## [0.3.30] - 2026-12-25
 ### Added
 - Record a default-disabled, no-model baseline evaluation through the normal Growth cycle using pinned source, prelude, suite and typed execution evidence. A repeat tick reuses the immutable record; failed baseline evidence remains ineligible for adoption.

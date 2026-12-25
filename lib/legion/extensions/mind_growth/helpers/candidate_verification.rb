@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/execution_evidence'
+require 'legion/extensions/mind_growth/helpers/measured_review_context'
 require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
 
 module Legion
@@ -125,16 +126,25 @@ module Legion
             return false unless request.is_a?(Hash)
 
             fields = request[:mode] == 'baseline' ? BASELINE_FIELDS : REQUEST_FIELDS
+            fields += [:prior_evaluation_ids] if request.key?(:prior_evaluation_ids)
             return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
             return false unless %w[operator_control generated baseline].include?(request[:mode])
             return false unless request_identity?(request: request) && request_checksums?(request: request, fields: fields)
             return false unless request_paths?(request: request, fields: fields)
+            return false unless valid_prior_evaluations?(request: request)
 
             source_path?(path: request[:path])
           end
 
           def request_identity?(request:)
             %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
+          end
+
+          def valid_prior_evaluations?(request:)
+            return true unless request.key?(:prior_evaluation_ids)
+
+            ids = request[:prior_evaluation_ids]
+            ids.is_a?(Array) && !ids.empty? && ids.all? { |id| checksum?(value: id) } && ids.uniq == ids
           end
 
           def request_checksums?(request:, fields:)
@@ -293,7 +303,8 @@ module Legion
           def assess(path:, binding:)
             return refused(reason: :stale_verification) unless current?
 
-            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true)
+            evaluator = Legion::Extensions::Eval::Client.new(trusted_specs: true, spec_evidence: true,
+                                                             measured_review_context: true)
             before = review(evaluator: evaluator, sources: @sources, arm: :baseline)
             return refused(reason: :stale_verification) unless current?
 
@@ -323,10 +334,54 @@ module Legion
 
           def review(evaluator:, sources:, arm:)
             code = "#{@prelude}\n#{sources.fetch(@request[:path])}"
+            context = if arm == :candidate
+                        diagnostics = trusted_review_diagnostics(sources: sources)
+                        return refused(reason: :invalid_supplemental_diagnostics) unless diagnostics
+
+                        Legion::Extensions::MindGrowth::Helpers::MeasuredReviewContext.new.build(
+                          path: @request[:path], before: @sources.fetch(@request[:path]), after: sources.fetch(@request[:path]),
+                          prelude: @prelude, diagnostics: diagnostics
+                        )
+                      else
+                        {}
+                      end
+            return refused(reason: :invalid_measured_review_context) if arm == :candidate && !context
+
             evaluator.review_generated(code: code, spec_code: @spec,
-                                       context: { source: :mind_growth, operation: :local_verification, arm: arm,
-                                                  trial_id: @request[:trial_id], run_id: @request[:run_id], candidate_id: @candidate_id,
-                                                  scope_sha256: @request[:scope_sha256], source_sha256: Digest::SHA256.hexdigest(code) })
+                                       context: context.merge(source: :mind_growth, operation: :local_verification, arm: arm))
+          end
+
+          def trusted_review_diagnostics(sources:)
+            ids = Array(@request[:prior_evaluation_ids])
+            diagnostics = ids.filter_map do |id|
+              proof = execution_evidence(kind: 'evaluation', id: id)
+              next unless proof && proof[:sources].is_a?(Hash) && proof[:request].is_a?(Hash)
+
+              source = proof[:sources].transform_keys(&:to_s)[proof[:request][:path].to_s]
+              side = if source == @sources.fetch(@request[:path])
+                       'before'
+                     else
+                       (source == sources.fetch(@request[:path]) ? 'after' : nil)
+                     end
+              next unless side && checksum?(value: proof.dig(:request,
+                                                             :prelude_sha256)) && checksum?(value: proof.dig(:request,
+                                                                                                             :spec_sha256)) && checksum?(value: proof.dig(
+                                                                                                               :request, :suite_sha256
+                                                                                                             ))
+
+              stage = proof.dig(:execution, :stages, :specs, :evidence)
+              next unless stage.is_a?(Hash)
+
+              diagnostic_projection(id: id, proof: proof, source: source, side: side, stage: stage)
+            end
+            diagnostics if diagnostics.size == ids.uniq.size
+          end
+
+          def diagnostic_projection(id:, proof:, source:, side:, stage:)
+            { kind: 'evaluation', id: id, record_sha256: proof[:record_sha256], target: proof[:request][:path],
+              source_sha256: Digest::SHA256.hexdigest(source), source_side: side, counts: stage[:counts], examples: stage[:examples],
+              prelude_sha256: proof[:request][:prelude_sha256], spec_sha256: proof[:request][:spec_sha256],
+              suite_sha256: proof.dig(:request, :suite_sha256), runner_sha256: proof[:runner_sha256] }
           end
 
           def restored(path:, binding:)
