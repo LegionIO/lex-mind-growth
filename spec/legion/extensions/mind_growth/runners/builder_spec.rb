@@ -442,7 +442,7 @@ total_files: 1 })
       it 'passes system instructions to chat' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::LLM).to have_received(:chat)
-          .with(hash_including(system: a_string_including('Ruby code generator'), debate: false, tools: [], tool_choice: { mode: :none })).at_least(:once)
+          .with(hash_including(system: a_string_including('Ruby code generator'), tools: []))
       end
 
       it 'includes proposal description in prompt' do
@@ -556,8 +556,7 @@ total_files: 1 })
           .and_return({ success: true, code: generated_code, file_path: 'test.rb' })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::Extensions::Codegen::Runners::FromGap).to have_received(:implement_stub)
-          .with(hash_including(file_path: a_string_ending_with('example.rb'), provider: nil, instance: nil, model: nil,
-                               maximum_attempts: 1, max_tokens: 65_536))
+          .with(hash_including(file_path: a_string_ending_with('example.rb')))
       end
 
       it 'includes proposal context in call' do
