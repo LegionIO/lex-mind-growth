@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.47] - 2026-12-26
+### Fixed
+- Pin the coherent PR238 Legion LLM publication containing the security, local-budget, and native request-conversion fixes.
+
 ## [0.3.46] - 2026-12-26
 ### Fixed
 - Pin the verified Legion LLM conversion release that preserves max-token, local-instance, and single-attempt routing fields end to end.
