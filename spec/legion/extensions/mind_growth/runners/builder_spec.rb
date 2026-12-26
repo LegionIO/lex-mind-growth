@@ -556,7 +556,8 @@ total_files: 1 })
           .and_return({ success: true, code: generated_code, file_path: 'test.rb' })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::Extensions::Codegen::Runners::FromGap).to have_received(:implement_stub)
-          .with(hash_including(file_path: a_string_ending_with('example.rb')))
+          .with(hash_including(file_path: a_string_ending_with('example.rb'), provider: nil, instance: nil, model: nil,
+                               maximum_attempts: 1, max_tokens: 65_536))
       end
 
       it 'includes proposal context in call' do

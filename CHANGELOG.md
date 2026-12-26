@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.43] - 2026-12-26
+### Added
+- Raise enrolled generation and independent review requests to the pinned 65,536-token per-request limit, and forward that effective limit to Codegen FromGap.
+
+### Fixed
+- Pin the PR companion Codegen revision to the release containing the required output-token forwarding.
+- Keep Bundler Audit green by consuming the companion fix rather than weakening the security scan.
+
 ## [0.3.42] - 2026-12-26
 ### Added
 - Open the settled autonomous build, approved build, local verification, repair and local adoption defaults while preserving explicit `false` overrides, one-use limits, earned independent approval, and the existing rollback command.

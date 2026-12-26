@@ -19,6 +19,18 @@ RSpec.describe 'native Growth enrollment' do
     expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(false)
   end
 
+  it 'accepts positive pinned output limits for generation and review' do
+    enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
+    route = { provider: 'vllm', instance: 'local', model: 'review' }
+    validation = { run_specs: true, llm_review: true, review_k: 1,
+                   review_models: [route.merge(maximum_attempts: 1, max_tokens: 65_536)] }
+
+    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 65_536)).to be(true)
+    lower_validation = validation.merge(review_models: [route.merge(maximum_attempts: 1, max_tokens: 2_048)])
+    expect(enrollment.review_pinned?(validation: lower_validation, route: route, limit: 2_048)).to be(true)
+    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 0)).to be(false)
+  end
+
   if enrollment_file
     it 'records the frozen A baseline and prepares one bounded repair input without generation' do
       profile = Legion::JSON.load(File.read(enrollment_file))

@@ -281,7 +281,9 @@ module Legion
 
           def implementation_source(file_path:, proposal:)
             if codegen_from_gap_available?
-              return Legion::Extensions::Codegen::Runners::FromGap.implement_stub(file_path: file_path, context: proposal_context(proposal))
+              return Legion::Extensions::Codegen::Runners::FromGap.implement_stub(
+                file_path: file_path, context: proposal_context(proposal), **codegen_options
+              )
             end
             return { success: false, error: :llm_unavailable } unless llm_connected?
 
@@ -389,6 +391,14 @@ module Legion
                      content
                    end
             "#{code.strip}\n"
+          end
+
+          def codegen_options
+            settings = Legion::Settings.get.dig(:extensions, :mind_growth) || Legion::Extensions::MindGrowth.default_settings
+            limits = settings.fetch(:canary_limits)
+            route = settings.dig(:local_verification, :enrollment, :route) || {}
+            { provider: route[:provider], instance: route[:instance], model: route[:model], maximum_attempts: 1,
+              max_tokens: limits.fetch(:output_tokens) }
           end
 
           # --- Dependency availability checks ---

@@ -22,13 +22,13 @@ module Legion
           CASE_FILES = %i[spec_file prelude_file mapping_file control_file source_file scope_file sealed_data_file].freeze
           IDENTIFIER = /\A[a-zA-Z0-9][\w.-]{0,127}\z/
 
-          # The one mandatory independent review spends the other slot in
-          # each proposer budget. Never let Eval supply an unpinned default.
+          # The mandatory independent review must use the same pinned local
+          # route and per-request output limit as generation.
           def self.review_pinned?(validation:, route:, limit:)
             return false unless validation in { run_specs: true, llm_review: true, review_k: 1, review_models: [Hash => reviewer] }
             return false unless route in { provider: 'vllm', instance: String, model: String, **nil }
 
-            reviewer == route.merge(maximum_attempts: 1, max_tokens: limit) && limit.is_a?(Integer) && limit.between?(1, 2048)
+            reviewer == route.merge(maximum_attempts: 1, max_tokens: limit) && limit.is_a?(Integer) && limit.positive?
           end
 
           def self.review_observed?(review:, route:, limit:)
@@ -83,8 +83,8 @@ module Legion
           end
 
           def validate_limits!(limits:)
-            tokens = limits.fetch(:output_tokens, 2048)
-            raise ArgumentError, 'invalid enrollment output_tokens' unless tokens.is_a?(Integer) && tokens.between?(1, 2048)
+            tokens = limits.fetch(:output_tokens, MAX_OUTPUT_TOKENS)
+            raise ArgumentError, 'invalid enrollment output_tokens' unless tokens.is_a?(Integer) && tokens.positive?
             raise ArgumentError, 'enrollment requires one revision' unless limits.fetch(:max_revisions, 1).eql?(1)
           end
 
@@ -97,10 +97,11 @@ module Legion
             action = configured[:local_verification].fetch(:input_action, 'dispatch')
             job = { canary: context[:canary], local_verification: context.slice(:request, :repair).merge(enabled: true, input_action: action) }
             verification = defaults[:local_verification].merge(enabled: true, repair: @repair, enrollment: @enrollment.merge(job: job), successor: feedback)
+            limits = configured.fetch(:canary_limits, {})
             defaults.merge(enabled: true, autonomous_build: configured.fetch(:autonomous_build, true), base_path: configured[:base_path],
                            local_adoption: adoption, local_verification: verification,
                            canary_limits: defaults[:canary_limits].merge(max_revisions: 1, max_recovery_attempts: 0,
-                                                                         output_tokens: configured.fetch(:canary_limits, {}).fetch(:output_tokens, 2048)))
+                                                                         output_tokens: limits.fetch(:output_tokens, MAX_OUTPUT_TOKENS)))
           end
 
           def target(role:, control:)

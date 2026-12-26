@@ -49,7 +49,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     expect(client.growth_status[:canary]).to include(generated: false, verified: false)
     expect(Legion::LLM).to have_received(:structured).once do |**options|
       expect(options).to include(tools: [], thinking: { enabled: false }, tool_choice: { mode: :none }, debate: false,
-                                 include_metadata: true, max_tokens: 8192)
+                                 include_metadata: true, max_tokens: 65_536)
       expect(options.keys & %i[model provider]).to be_empty
       expect(options.dig(:schema, :schema, :properties, :edits, :maxItems)).to eq(16)
       expect(options.dig(:schema, :schema, :properties, :edits, :items, :properties, :path, :enum)).to eq([path])

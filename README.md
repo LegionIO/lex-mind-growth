@@ -998,7 +998,7 @@ route, elapsed time, stop reason and token counts. Truncated replies cannot
 save edits, even if a partial reply parses as JSON.
 
 `canary_limits` defaults to six files, sixteen edits, 131,072 input bytes,
-65,536 output bytes and 8,192 output tokens. Before inference a local
+65,536 output bytes and 65,536 output tokens. Before inference a local
 `attempt-<case>.json` records admission. The same case gets one initial attempt
 across restarts. If the attempt fails, inspect the error before authorizing
 another case. A valid proposal is stored in `candidate-<case>.json` as
