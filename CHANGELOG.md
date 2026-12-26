@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.44] - 2026-12-26
+### Fixed
+- Call the current Legion LLM helper with its positional message and instruction keywords after the secure PDF extraction companion update.
+
 ## [0.3.43] - 2026-12-26
 ### Added
 - Raise enrolled generation and independent review requests to the pinned 65,536-token per-request limit, and forward that effective limit to Codegen FromGap.
