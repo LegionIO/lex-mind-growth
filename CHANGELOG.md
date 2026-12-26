@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.50] - 2026-12-26
+### Fixed
+- Guard the require-time adoption probe when the extension is disabled.
+
 ## [0.3.49] - 2026-12-26
 ### Fixed
 - Continue an enrolled baseline once from a verified rejection. Pin its receipt in `successor-a-episode.json`, keep the frozen controls, and park a rejected continuation in `successor-a-held.json` instead of replaying a spent repair on every tick.

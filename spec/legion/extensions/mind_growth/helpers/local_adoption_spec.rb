@@ -294,4 +294,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     expect(invoke).to include(loaded: true, generation_id: legacy[:generation_id], members: %w[words segments lines letters])
     expect(File.read(manifest)).to eq(bytes)
   end
+  it 'loads the default practice without probing adoption when the extension is disabled' do
+    profile = File.join(@root, 'disabled.json')
+    File.write(profile, Legion::JSON.dump({ extensions: { mind_growth: { enabled: false } } }))
+    script = <<~'RUBY'
+      require 'digest/sha2'
+      require 'legion/settings'
+      Legion::Settings.load(config_file: ARGV.fetch(0))
+      require 'legion/extensions/mind_growth/helpers/canary'
+      path = Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members).source_location.first
+      puts "CANARY_SOURCE=#{Digest::SHA256.file(path).hexdigest}"
+    RUBY
+    output, error, status = Open3.capture3({ 'LEGION_DNS_BOOTSTRAP' => 'false' }, RbConfig.ruby, '-Ilib', '-e', script, profile)
+    expect(status).to be_success, error
+    expect(output).to include("CANARY_SOURCE=#{Digest::SHA256.file(baseline_path).hexdigest}")
+  end
 end
