@@ -31,6 +31,77 @@ RSpec.describe 'native Growth enrollment' do
     expect(enrollment.review_pinned?(validation: validation, route: route, limit: 0)).to be(false)
   end
 
+  context 'with a persisted rejected A episode' do
+    let(:enrollment) { Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment }
+    let(:request) { { mode: 'baseline', trial_id: 'growth-trial', run_id: 'context' } }
+    let(:job) { { canary: {}, local_verification: { request: request, repair: { enabled: true } } } }
+
+    around do |example|
+      Dir.mktmpdir('growth-episode') do |workspace|
+        @workspace = File.realpath(workspace)
+        example.run
+      end
+    end
+
+    def write_record(name:, record:)
+      File.binwrite(File.join(@workspace, name), Legion::JSON.dump(record))
+    end
+
+    def digest(value)
+      Digest::SHA256.hexdigest(Legion::JSON.dump(value))
+    end
+
+    def rejected_record(for_request:)
+      evaluation = { binding: { request: for_request }, classification: 'independent_baseline' }
+      evaluation[:evaluation_id] = digest(evaluation)
+      write_record(name: "evaluation-record-#{evaluation[:evaluation_id]}.json", record: evaluation)
+
+      record = {
+        binding: { request:   for_request,
+                   admission: { parent: { kind: 'evaluation', id: evaluation[:evaluation_id] },
+                                 generation_id: 'g' * 64, artifact_sha256: 'h' * 64 } },
+        classification: 'model_generated_repair', qualified: false, approved: false,
+        execution_custody: { passed: true },
+        candidate: { passed: false, verdict: 'revise', stages: { specs: { passed: false, exit_code: 1 } } }
+      }
+      record[:verification_id] = digest(record)
+      write_record(name: "verification-record-#{record[:verification_id]}.json", record: record)
+      record
+    end
+
+    it 'derives one fresh request and reuses its marker without re-proposing the stale episode' do
+      rejected = rejected_record(for_request: request)
+
+      first = enrollment.continuation(job: job, root: @workspace)
+      second = enrollment.continuation(job: job, root: @workspace)
+
+      expect(first[:status]).to eq(:derived)
+      expect(first.dig(:job, :local_verification, :request)).to include(
+        run_id:           "a-#{rejected[:verification_id]}",
+        rejected_history: { kind: 'verification', id: rejected[:verification_id],
+                            record_sha256: Digest::SHA256.file(File.join(@workspace, "verification-record-#{rejected[:verification_id]}.json")).hexdigest }
+      )
+      expect(second).to eq(first)
+      expect(Dir[File.join(@workspace, 'successor-a-episode.json')].size).to eq(1)
+    end
+
+    it 'parks a rejected continuation durably instead of deriving a third episode' do
+      rejected_record(for_request: request)
+      derived = enrollment.continuation(job: job, root: @workspace)
+      fresh = derived.dig(:job, :local_verification, :request)
+      continuation = rejected_record(for_request: fresh)
+
+      parked = enrollment.continuation(job: job, root: @workspace)
+      again = enrollment.continuation(job: job, root: @workspace)
+
+      expect(parked).to include(status: :held, reason: :continuation_rejected)
+      expect(parked[:reference][:id]).to eq(continuation[:verification_id])
+      expect(again).to eq(parked)
+      expect(File).to exist(File.join(@workspace, 'successor-a-held.json'))
+      expect(Dir[File.join(@workspace, 'successor-a-episode.json')].size).to eq(1)
+    end
+  end
+
   if enrollment_file
     it 'records the frozen A baseline and prepares one bounded repair input without generation' do
       profile = Legion::JSON.load(File.read(enrollment_file))
