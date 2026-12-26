@@ -3,7 +3,7 @@
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Dashboard do
   subject(:dashboard) { described_class }
 
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   let(:cognition_ext) do
     { name: 'lex-cognition', category: :cognition, invocation_count: 500,

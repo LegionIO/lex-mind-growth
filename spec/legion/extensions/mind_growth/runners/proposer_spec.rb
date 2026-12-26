@@ -1,10 +1,42 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+require 'ripper'
+require 'open3'
+require 'rbconfig'
+
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
   subject(:proposer) { described_class }
 
   # Reset the memoized proposal store between examples
-  before { proposer.instance_variable_set(:@proposal_store, nil) }
+  before { proposer.instance_variable_get(:@proposal_store).set(nil) }
+
+  it 'does not lose a proposal if an older initial cache read finishes last' do
+    persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+    reader = instance_double(persistence, save_proposal: true)
+    allow(persistence).to receive(:new).and_return(reader)
+    ready = Queue.new
+    release = Queue.new
+    first_read = Concurrent::AtomicBoolean.new(true)
+    allow(reader).to receive(:load_all_proposals) do
+      if first_read.make_false
+        ready << true
+        raise 'cache read was not released' unless release.pop(timeout: 5)
+      end
+      {}
+    end
+    first = Thread.new { proposer.propose_concept(name: 'lex-first', enrich: false) }
+    begin
+      expect(ready.pop(timeout: 2)).to be(true)
+      second = Thread.new { proposer.propose_concept(name: 'lex-second', enrich: false) }
+      expect(second.join(2)).to be(second)
+    ensure
+      release << true
+      first.value
+      second&.value
+    end
+    expect(proposer.list_proposals[:proposals].map { |record| record[:name] }).to contain_exactly('lex-first', 'lex-second')
+  end
 
   describe '.analyze_gaps' do
     it 'returns success: true' do
@@ -49,6 +81,130 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
   end
 
   describe '.propose_concept' do
+    context 'with an operator declaration and enrichment disabled' do
+      let(:helpers) { [{ name: 'state', methods: [{ name: 'remember', params: %w[key value] }] }] }
+      let(:runners) { [{ name: 'observe', params: ['value'] }] }
+      let(:declaration) { { helpers: helpers, runner_methods: runners } }
+
+      it 'retains declarative interfaces without invoking enrichment or granting approval' do
+        expect(proposer).not_to receive(:enrich_proposal)
+        expect(proposer).not_to receive(:model_json)
+        result = proposer.propose_concept(name: 'lex-declared', category: :cognition, enrich: false, **declaration)
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: helpers, runner_methods: runners, status: :proposed, manual_decision: nil, scores: {})
+        helpers.first[:methods].first[:params] << 'later'
+        runners.first[:params] << 'later'
+        stored = proposer.get_proposal_object(result[:proposal][:id])
+        expect(stored.helpers.first[:methods].first[:params]).to eq(%w[key value])
+        expect(stored.runner_methods.first[:params]).to eq(['value'])
+      end
+
+      it 'supplies actual implementation targets to the ordinary Codegen scaffold' do
+        result = proposer.propose_concept(name: 'lex-declared', category: :cognition, enrich: false, **declaration)
+        expect(result).to include(success: true)
+        proposal = result.fetch(:proposal)
+        Dir.mktmpdir('declared-scaffold', Etc.systmpdir) do |directory|
+          request = proposal.slice(:module_name, :description, :category, :helpers, :runner_methods).merge(
+            name: proposal[:name].delete_prefix('lex-'), base_path: directory
+          )
+          child = <<~RUBY
+            require 'legion/json'
+            require 'legion/extensions/codegen/runners/generate'
+            result = Legion::Extensions::Codegen::Runners::Generate.scaffold_extension(**Legion::JSON.load(STDIN.read))
+            abort(result[:error].to_s) unless result[:success] == true
+          RUBY
+          _output, error, status = Open3.capture3(RbConfig.ruby, '-rbundler/setup', '-e', child, stdin_data: Legion::JSON.dump(request))
+          expect(status.success?).to be(true), error
+          root = File.join(directory, 'lex-declared')
+          helper = File.read(File.join(root, 'lib/legion/extensions/declared/helpers/state.rb'))
+          runner = File.read(File.join(root, 'lib/legion/extensions/declared/runners/observe.rb'))
+          expect(helper).to include('def remember(key:, value:, **)')
+          expect(runner).to include('def observe(value:, **)')
+          expect(Ripper.sexp(helper)).not_to be_nil
+          expect(Ripper.sexp(runner)).not_to be_nil
+          expect(proposal[:status]).to eq(:proposed)
+        end
+      end
+
+      it 'requires an explicit enrichment-off choice and a nonempty declaration' do
+        expect(proposer).not_to receive(:enrich_proposal)
+        [nil, true].each do |enrich|
+          expect(proposer.propose_concept(name: 'lex-undeclared-control', enrich: enrich, **declaration)).to include(
+            success: false, error: :invalid_declaration
+          )
+        end
+        expect(proposer.propose_concept(name: 'lex-empty', enrich: false, helpers: [], runner_methods: [])).to include(
+          success: false, error: :invalid_declaration
+        )
+        expect(proposer.list_proposals[:count]).to eq(0)
+      end
+
+      it 'accepts JSON-style keys and optional empty parameter and helper-method lists' do
+        result = proposer.propose_concept(name: 'lex-json-shape', enrich: false,
+                                          helpers: [{ 'name' => 'state' }], runner_methods: [{ 'name' => 'observe' }])
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: [{ name: 'state', methods: [] }], runner_methods: [{ name: 'observe', params: [] }])
+      end
+
+      it 'rejects unsupported source, permission, path and parameter syntax before recording a proposal' do
+        invalid = [
+          { runner_methods: [{ name: 'observe', params: ['value: nil'] }] },
+          { runner_methods: [{ name: 'observe', params: ['value = 1'] }] },
+          { runner_methods: [{ name: 'observe', params: ['**options'] }] },
+          { runner_methods: [{ name: 'observe', params: ['class'] }] },
+          { runner_methods: [{ name: 'observe', params: %w[value value] }] },
+          { runner_methods: [{ name: '../observe', params: [] }] },
+          { runner_methods: [{ name: 'observe', code: 'untrusted source' }] },
+          { runner_methods: [{ name: 'observe', remote_invocable: true }] },
+          { helpers: [{ name: 'state', path: '/other/project' }] },
+          { helpers: [{ name: 'state', methods: [{ name: 'read', source: 'untrusted source' }] }] },
+          { helpers: [{ name: 'state' }, { name: 'state' }] },
+          { runner_methods: [{ name: 'observe' }, { name: 'observe' }] },
+          { helpers: [{ name: 'state', methods: [{ name: 'read' }, { name: 'read' }] }] },
+          { runner_methods: {} }
+        ]
+        expect(proposer).not_to receive(:enrich_proposal)
+        invalid.each do |change|
+          expect(proposer.propose_concept(name: 'lex-invalid-declaration', enrich: false, **declaration.merge(change))).to include(
+            success: false, error: :invalid_declaration
+          )
+        end
+        expect(proposer.list_proposals[:count]).to eq(0)
+      end
+
+      it 'retains the existing empty declaration behavior when neither field is supplied' do
+        result = proposer.propose_concept(name: 'lex-legacy-declaration', enrich: false)
+        expect(result).to include(success: true)
+        expect(result[:proposal]).to include(helpers: [], runner_methods: [], status: :proposed)
+      end
+
+      it 'makes no semantic model call on a populated store while retaining exact-name rejection and invalid-input refusal' do
+        expect(proposer).not_to receive(:check_redundancy_with_llm)
+        expect(proposer).not_to receive(:model_json)
+        first = proposer.propose_concept(name: 'lex-declared-first', enrich: false, **declaration)
+        expect(first).to include(success: true)
+        expect(proposer.propose_concept(name: 'lex-declared-second', enrich: false, **declaration)).to include(success: true)
+        expect(proposer.propose_concept(name: 'lex-declared-first', enrich: false, **declaration)).to include(
+          success: false, error: :redundant, similar_to: 'lex-declared-first', score: 1.0
+        )
+        expect(proposer.propose_concept(name: 'lex-declared-invalid', enrich: true, **declaration)).to include(
+          success: false, error: :invalid_declaration
+        )
+        expect(proposer.list_proposals[:count]).to eq(2)
+      end
+
+      it 'preserves semantic redundancy screening for legacy non-declarative enrichment-off calls' do
+        expect(proposer.propose_concept(name: 'lex-legacy-first', enrich: false)).to include(success: true)
+        expect(proposer).to receive(:check_redundancy_with_llm).with('lex-legacy-second', 'Legacy behavior.', an_instance_of(Array)).and_return(
+          { redundant: true, similar_to: 'lex-legacy-first', score: 0.95 }
+        )
+        expect(proposer.propose_concept(name: 'lex-legacy-second', description: 'Legacy behavior.', enrich: false)).to include(
+          success: false, error: :redundant, similar_to: 'lex-legacy-first', score: 0.95
+        )
+        expect(proposer.list_proposals[:count]).to eq(1)
+      end
+    end
+
     it 'returns success: true' do
       result = proposer.propose_concept(name: 'lex-test', category: :cognition, description: 'test')
       expect(result[:success]).to be true
@@ -140,13 +296,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
 
       it 'honors a disabled default for model enrichment and an explicit per-call opt-in' do
+        allow(proposer.log).to receive(:unknown)
         Legion::Settings.with_overlay(extensions: { mind_growth: { proposals: { enrich: false } } }) do
           expect(proposer.propose_concept(name: 'lex-plain')[:proposal][:helpers]).to be_empty
           expect(Legion::LLM).not_to have_received(:chat)
-          proposer.instance_variable_set(:@proposal_store, nil)
+          expect(proposer.log).not_to have_received(:unknown)
+          proposer.instance_variable_get(:@proposal_store).set(nil)
           expect(proposer.propose_concept(name: 'lex-enriched', enrich: true)[:proposal][:helpers]).not_to be_empty
           expect(Legion::LLM).to have_received(:chat).once
+          expect(proposer.log).to have_received(:unknown).once
         end
+      end
+
+      it 'marks each real proposal request immediately before dispatch with the operation and exact byte count' do
+        markers = []
+        sent = []
+        allow(proposer.log).to receive(:unknown) { |line| markers << line }
+        allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+          operation = { 'capability' => :enrich_proposal, 'validate' => :check_redundancy_with_llm, 'score' => :score_with_llm }.fetch(caller[:phase])
+          expect(markers.size).to eq(sent.size + 1)
+          expect(markers.last).to start_with("action=gaia_llm_call source=lex-mind-growth operation=#{operation} api=chat input_bytes=#{message.bytesize} ")
+          expect(markers.last).not_to include('café')
+          sent << operation
+          { content: '{}' }
+        end
+        first = proposer.propose_concept(name: 'lex-first', description: 'café', enrich: true)
+        proposer.propose_concept(name: 'lex-second', enrich: false)
+        proposer.evaluate_proposal(proposal_id: first[:proposal][:id])
+        expect(sent).to eq(%i[enrich_proposal check_redundancy_with_llm score_with_llm])
+        expect(markers.size).to eq(sent.size)
+        expect(markers.last).to include(first[:proposal][:id])
+      end
+
+      it 'emits no call marker when the service is stopped' do
+        allow(Legion::LLM).to receive(:started?).and_return(false)
+        expect(proposer.log).not_to receive(:unknown)
+        proposer.propose_concept(name: 'lex-offline', enrich: true)
+        expect(Legion::LLM).not_to have_received(:chat)
       end
 
       it 'populates helpers from LLM response' do
@@ -417,6 +603,35 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       end
     end
 
+    it 'distinguishes identical fallback and supplied scores through cache restore and reevaluation' do
+      allow(proposer).to receive(:llm_connected?).and_return(false)
+      fallback = proposer.evaluate_proposal(proposal_id: proposal_id)
+      expect(fallback).to include(approved: true, auto_approved: false)
+      expect(fallback[:proposal]).to include(score_source: :fallback)
+
+      persistence = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      saved = Legion::JSON.load(Legion::JSON.dump(fallback[:proposal]))
+      cache = instance_double(persistence, load_all_proposals: { proposal_id => saved }, save_proposal: true)
+      allow(persistence).to receive(:new).and_return(cache)
+      proposer.instance_variable_get(:@proposal_store).set(nil)
+      restored = proposer.get_proposal_object(proposal_id)
+      expect(restored).not_to be_passing_evaluation
+      expect(restored).not_to be_auto_approvable
+      expect(restored.score_source).to eq(:fallback)
+
+      result = proposer.evaluate_proposal(proposal_id: proposal_id, scores: saved[:scores])
+      expect(result[:proposal]).to include(score_source: :supplied, scores: saved[:scores])
+      expect(restored).to be_passing_evaluation
+    end
+
+    it 'keeps the fallback below the original automatic floor even when a stricter threshold applies' do
+      policy = { governance: { auto_approve_threshold: 0.95 }, proposals: { fallback_score: 0.92 } }
+      Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+        expect { proposer.evaluate_proposal(proposal_id: proposal_id) }.to raise_error(ArgumentError, /fallback_score/)
+      end
+      expect(proposer.get_proposal_object(proposal_id).scores).to be_empty
+    end
+
     it 'rejects an automatic approval fallback or invalid distribution before recording a proposal' do
       targets = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.to_h { |category| [category, 0] }
       [{ fallback_score: 0.9 }, { fallback_score: -1 }, { enrich: 'false' }, { target_distribution: targets },
@@ -489,6 +704,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
       it 'uses LLM scores when no explicit scores provided' do
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
         expect(result[:success]).to be true
+        expect(result[:proposal][:score_source]).to eq(:model)
         expect(result[:proposal][:scores][:novelty]).to eq(0.85)
         expect(result[:proposal][:scores][:fit]).to eq(0.75)
       end
@@ -540,6 +756,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Proposer do
         partial = Legion::JSON.dump({ novelty: 0.8, fit: 0.7 })
         allow(mock_response).to receive(:message).and_return({ content: partial })
         result = proposer.evaluate_proposal(proposal_id: proposal_id)
+        expect(result[:proposal][:score_source]).to eq(:fallback)
         expect(result[:proposal][:scores][:novelty]).to eq(0.7)
       end
 

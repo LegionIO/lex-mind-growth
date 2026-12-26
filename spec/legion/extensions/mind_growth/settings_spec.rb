@@ -14,6 +14,61 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     Legion::Settings.with_overlay(extensions: { mind_growth: settings }) { example.run }
   end
 
+  it 'opens operational permissions by default without inventing a request or selection' do
+    defaults = described_class.default_settings
+
+    expect(defaults).to include(autonomous_build: true)
+    expect(defaults[:approved_build]).to include(enabled: true, request: nil)
+    expect(defaults[:local_verification]).to include(enabled: true, request: nil)
+    expect(defaults[:local_verification][:repair]).to include(enabled: true, scope: nil)
+    expect(defaults[:local_adoption]).to include(enabled: true, worker_id: nil)
+    expect(defaults[:canary_limits]).to include(max_revisions: 1, max_recovery_attempts: 1)
+
+    builder = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new
+    expect(builder.build(configured: {}, defaults: defaults)).to equal(defaults)
+  end
+
+  it 'leaves un-enrolled settings unchanged and does not read trial controls' do
+    defaults = described_class.default_settings
+    builder = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new
+
+    expect(builder.build(configured: {}, defaults: defaults)).to equal(defaults)
+    expect(builder.build(configured: { enabled: false, local_verification: { enrollment: { route: {} } } },
+                         defaults:   defaults)).to equal(defaults)
+    expect(builder.build(configured: { local_verification: { enabled: false, enrollment: { route: {} } } },
+                         defaults:   defaults)).to equal(defaults)
+  end
+
+  it 'preserves explicit operator shutdowns over open operational defaults' do
+    settings = {
+      enabled: false, autonomous_build: false,
+      approved_build: { enabled: false },
+      local_verification: { enabled: false, repair: { enabled: false } },
+      local_adoption: { enabled: false }
+    }
+    merged = Legion::Settings::DeepMerge.merge_defaults(defaults: described_class.default_settings, settings: settings)
+
+    expect(merged).to include(enabled: false, autonomous_build: false)
+    expect(merged[:approved_build][:enabled]).to be(false)
+    expect(merged[:local_verification]).to include(enabled: false)
+    expect(merged[:local_verification][:repair][:enabled]).to be(false)
+    expect(merged[:local_adoption][:enabled]).to be(false)
+  end
+
+  it 'rejects an enrolled trial without an explicit local route' do
+    configured = {
+      enabled: true, base_path: '/private/growth',
+      local_adoption: { worker_id: 'trial-worker' },
+      local_verification: { enrollment: { trial_id: 'trial-1' } }
+    }
+
+    expect do
+      Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(
+        configured: configured, defaults: described_class.default_settings
+      )
+    end.to raise_error(ArgumentError, /local vllm instance and model/)
+  end
+
   it 'reads partial policy updates without mutating the caller or previous snapshots' do
     first = analyzer.settings[:proposals].freeze
     expect(first).to eq(recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500, redundancy_candidate_limit: 20,

@@ -1,0 +1,18 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "7908b520e7eeab5a0320e0fda32a9b4b21414e3f",
+  "objective": "Include the approved same-method binding context needed to understand the selected repair statement. Preserve the original request, independent feedback, caller declarations, privacy restrictions, input limit and all bytes outside the approved statement.",
+  "target": {
+    "owner": "Legion::Extensions::MindGrowth::Helpers::CanaryPractice",
+    "method": "location_input",
+    "path": "lib/legion/extensions/mind_growth/helpers/canary_practice.rb",
+    "line": 110
+  },
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/helpers/canary_practice.rb",
+      "sha256": "bade644b9ff3e0df0bb164ba613518a326c37a301d663462222413ce1e9e9c9a"
+    }
+  ]
+}

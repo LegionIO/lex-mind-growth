@@ -1,0 +1,307 @@
+# frozen_string_literal: true
+
+require 'bundler/setup' if ENV['BUNDLE_GEMFILE'] && $PROGRAM_NAME == __FILE__
+require 'rbconfig'
+require 'socket'
+require 'timeout'
+require 'legion/logging'
+require 'legion/settings'
+require 'legion/json/helper'
+require 'legion/llm/helper'
+require 'legion/extensions/mind_growth/helpers/successor_settings'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # A worker owns one cold binding and one reactor step. The daemon owns
+        # scheduling and the router: neither provider settings nor a candidate
+        # load path are arguments to the fresh interpreter.
+        class SuccessorWorker
+          include Legion::Settings::Helper
+          include Legion::Logging::Helper
+          include Legion::LLM::Helper
+
+          # Anonymous and inherited only by the immediate child. There is no
+          # listener, arbitrary method dispatch, or transport retry.
+          class Channel
+            include Legion::JSON::Helper
+
+            def initialize(socket:, **)
+              @socket = socket
+              @socket.close_on_exec = true
+            end
+
+            def write(**message)
+              bytes = json_dump(message)
+              raise IOError, 'Oversized Growth worker frame' if bytes.bytesize > 4_194_304
+
+              @socket.write(bytes, "\n")
+            end
+
+            def read
+              frame = @socket.gets("\n", 4_194_305)
+              raise IOError, 'Incomplete Growth worker frame' unless frame&.end_with?("\n")
+
+              message = json_load(frame)
+              raise IOError, 'Invalid Growth worker frame' unless message.is_a?(Hash)
+
+              message
+            end
+
+            def start
+              request = read
+              @connected = request.fetch(:connected)
+              request
+            end
+
+            def llm_connected? = @connected == true
+
+            def llm_structured(**options)
+              raise IOError, 'Growth dispatch already spent' unless llm_connected?
+
+              @connected = false
+              write(dispatch: options)
+              read.fetch(:reply)
+            end
+          end
+
+          def initialize(root:, **)
+            @root = root
+            @channel = Thread.current[:mind_growth_successor_channel]
+          end
+
+          def resume(selection:, **)
+            return held(reason: :successor_restart_mismatch) if @channel
+            return held(reason: :invalid_successor_selection) unless selection.is_a?(Hash) && selection[:status].to_s == 'restart_required' &&
+                                                                     selection[:reference].is_a?(Hash)
+
+            pins = selection.slice(:reference, :generation_id, :selection_id, :verification_id, :worker_id)
+            launch(task: { role: 'g1', selection: pins })
+          end
+
+          def advance(role:, job:, parent:, enrollment:, store:, **)
+            return held(reason: :invalid_successor_role) unless %i[g0 g1].include?(role)
+            return held(reason: :invalid_successor_job) unless job.is_a?(Hash) && parent.is_a?(Hash) && enrollment.is_a?(Hash)
+
+            target = job.dig(:local_verification, :request, :selected_baseline)
+            return held(reason: :invalid_successor_enrollment) if (role == :g1) && !(target.is_a?(Hash) && enrollment[:selected_reference] == target)
+
+            task = { role: role.to_s, job: job, parent: parent.slice(:kind, :id, :record_sha256), enrollment: enrollment, store: store }
+            return perform(task: task) if @channel && role == :g1
+
+            launch(task: task)
+          end
+
+          # This entry belongs only to a newly exec'd worker. Native Growth
+          # discovery reaches Canary's LocalAdoption#load_selected exactly once.
+          def self.run(socket:, **)
+            channel = Channel.new(socket: socket)
+            Thread.current[:mind_growth_successor_channel] = channel
+            request = channel.start
+            task = request.fetch(:task)
+            result = Legion::Settings.with_overlay(request.fetch(:profile)) do
+              require 'legion/data/local'
+              require 'legion/extensions/codegen'
+              require 'legion/extensions/eval'
+              discovery = task[:role] == 'g0' ? { local_adoption: { enabled: false } } : {}
+              Legion::Settings.with_overlay(extensions: { mind_growth: discovery }) do
+                require 'legion/extensions/mind_growth'
+              end
+              new(root: request.fetch(:root)).perform(task: task)
+            end
+            symbols = result.keys.select { |key| result[key].is_a?(Symbol) }
+            channel.write(result: result, symbols: symbols, pid: ::Process.pid)
+          ensure
+            Thread.current[:mind_growth_successor_channel] = nil
+            socket.close
+          end
+
+          def perform(task:, **)
+            return held(reason: :successor_worker_required) unless @channel
+            return held(reason: :invalid_successor_workspace) unless BuildWorkspace.new.resolve[:path] == @root
+
+            source = GrowthSourceStatus.new.capture
+            result = if task.key?(:selection)
+                       resume_active(selection: task.fetch(:selection))
+                     else
+                       propose(task: task, source: source)
+                     end
+            evidence = task.key?(:selection) ? :resumed_worker : :worker
+            result.merge(evidence => source.merge(role: task[:role]))
+          end
+
+          private
+
+          def resume_active(selection:)
+            require 'legion/extensions/mind_growth/helpers/growth_reactor'
+            active = LocalAdoption.new.pending_selection
+            unless active[:status] == :active && active.slice(*selection.keys) == selection && LocalAdoption.loaded&.dig(:pid) == ::Process.pid
+              return held(reason: :successor_restart_mismatch)
+            end
+
+            GrowthReactor.new(root: @root).advance(selection: active)
+          end
+
+          def propose(task:, source:)
+            require 'legion/extensions/mind_growth/helpers/successor_settings'
+            reference = task.dig(:enrollment, :selected_reference)
+            if task[:role] == 'g0'
+              return held(reason: :unexpected_selected_binding) unless source[:status] == :baseline && reference.nil?
+            elsif !reference || source.dig(:adoption, :reference) != reference || source.dig(:adoption, :pid) != ::Process.pid
+              return held(reason: :successor_restart_mismatch)
+            end
+
+            SuccessorSettings.with_job(job: task.fetch(:job)) do
+              CandidateRepair.new(router: @channel).advance_comparison(**task.slice(:parent, :enrollment, :store))
+            end
+          end
+
+          def profile
+            growth = settings.slice(:enabled, :autonomous_build, :base_path, :canary, :canary_limits, :local_adoption, :local_verification, :build)
+            evaluation = Legion::Settings.dig(:extensions, :eval)
+            review = if evaluation.is_a?(Hash)
+                       evaluation[:review]&.slice(
+                         :spec_timeout_seconds, :spec_output_bytes, :project_input_bytes, :project_file_limit,
+                         :minimum_confidence, :light_review_confidence, :auto_approve_confidence, :experiment_tie_margin, :review_models
+                       )
+                     else
+                       {}
+                     end
+            comparison = evaluation.is_a?(Hash) ? evaluation[:comparison]&.slice(:max_arms, :max_cases, :input_bytes, :record_bytes) : {}
+            validation = Legion::Settings.dig(:codegen, :self_generate, :validation)
+            validation = if validation.is_a?(Hash)
+                           validation.slice(:syntax_check, :run_specs, :llm_review, :quality_gate, :max_retries, :review_k, :review_models)
+                         else
+                           {}
+                         end
+            { extensions: { mind_growth: growth, eval: { review: review, comparison: comparison } },
+              codegen:    { self_generate: { validation: validation } } }
+          end
+
+          def launch(task:)
+            return held(reason: :successor_worker_disabled) unless successor_worker_enabled?
+
+            timeout = settings.dig(:build, :timeout_ms)
+            return held(reason: :invalid_worker_timeout) unless timeout.is_a?(Integer) && timeout.positive?
+
+            successor_worker_launch(task: task, timeout: timeout)
+          rescue IOError, SystemCallError, Legion::JSON::ParseError, Timeout::Error, KeyError, Legion::LLM::LLMError => e
+            handle_exception(e, level: :warn, operation: :launch_successor_worker)
+            held(reason: :successor_worker_failed)
+          end
+
+          def successor_worker_enabled?
+            settings[:enabled] == true && settings[:autonomous_build] == true &&
+              settings.dig(:local_adoption, :enabled) == true && !Legion::Settings.dig(:client, :shutting_down)
+          end
+
+          def successor_worker_launch(task:, timeout:)
+            reaped = false
+            parent, child = UNIXSocket.pair
+            pid = ::Process.spawn(worker_environment, RbConfig.ruby, File.expand_path(__FILE__), 3 => child,
+                                  unsetenv_others: true, close_others: true, in: File::NULL, pgroup: @channel.nil?)
+            child.close
+            response, status = Timeout.timeout(timeout.fdiv(1000)) do
+              wire = Channel.new(socket: parent)
+              wire.write(root: @root, profile: profile, task: task, connected: (@channel || self).llm_connected?)
+              [exchange(wire: wire, task: task), ::Process.wait2(pid).last]
+            end
+            reaped = true
+            return held(reason: :successor_worker_failed) unless successor_worker_response?(response: response, status: status, pid: pid)
+
+            successor_worker_result(response: response)
+          ensure
+            parent&.close
+            child&.close unless child&.closed?
+            terminate(pid: pid) if pid && !reaped
+          end
+
+          def successor_worker_response?(response:, status:, pid:)
+            status.success? && response[:pid] == pid && response[:result].is_a?(Hash)
+          end
+
+          def successor_worker_result(response:)
+            result = response.fetch(:result)
+            response.fetch(:symbols).each { |key| result[key.to_sym] = result.fetch(key.to_sym).to_sym }
+            result
+          end
+
+          def worker_environment
+            ENV.slice('HOME', 'PATH', 'RUBYLIB', 'TMPDIR', 'LANG', 'LC_ALL', 'GEM_HOME', 'GEM_PATH', 'BUNDLE_GEMFILE', 'BUNDLE_PATH', 'BUNDLE_WITHOUT')
+               .merge('LEGION_DNS_BOOTSTRAP' => 'false')
+          end
+
+          def terminate(pid:)
+            ::Process.kill('KILL', @channel ? pid : -pid)
+          rescue Errno::ESRCH => e
+            handle_exception(e, level: :debug, operation: :stop_successor_worker)
+          ensure
+            ::Process.wait(pid)
+          end
+
+          def exchange(wire:, task:)
+            message = wire.read
+            return message unless message.key?(:dispatch)
+
+            request = message.fetch(:dispatch)
+            policy = task.dig(:job, :local_verification, :repair) || settings.dig(:local_verification, :successor, :repair)
+            raise IOError, 'Unenrolled Growth dispatch' unless dispatch_allowed?(request: request, policy: policy)
+
+            # JSON preserves symbol keys, but enum values cross the pipe as strings.
+            request[:messages].first[:role] = :user
+            request[:intent][:capability] = :reasoning
+            request[:tool_choice][:mode] = :none
+            request[:caller][:requested_by].merge!(type: :service, credential: :internal)
+            reply = Legion::Settings.with_overlay(llm: { structured_output: { retry_on_parse_failure: false, max_retries: 0 } }) do
+              (@channel || self).llm_structured(**request)
+            end
+            wire.write(reply: reply)
+            wire.read
+          end
+
+          def dispatch_allowed?(request:, policy:)
+            return false unless successor_worker_dispatch_policy?(policy: policy)
+            return false unless successor_worker_dispatch_request?(request: request)
+            return false unless successor_worker_dispatch_caller?(request: request)
+
+            pins = %i[model provider instance seed temperature top_p]
+            request[:max_tokens] == settings.dig(:canary_limits, :output_tokens) &&
+              request.slice(*pins) == policy.slice(*pins).compact
+          end
+
+          def successor_worker_dispatch_policy?(policy:)
+            policy.is_a?(Hash) && policy[:enabled] == true && !Legion::Settings.dig(:client, :shutting_down)
+          end
+
+          def successor_worker_dispatch_request?(request:)
+            return false unless request.is_a?(Hash)
+            return false unless request[:messages].is_a?(Array) && request[:messages].size == 1
+            return false unless request.dig(:messages, 0, :role).to_s == 'user' &&
+                                request.dig(:messages, 0, :content).is_a?(String)
+            return false unless request[:system].is_a?(String) && request.dig(:schema, :name).to_s == 'mind_growth_edits'
+            return false unless request[:tools] == [] && request.dig(:tool_choice, :mode).to_s == 'none'
+            return false unless request.dig(:intent, :capability).to_s == 'reasoning' && request[:debate] == false
+
+            request[:maximum_attempts] == 1 && request[:include_metadata] == true
+          end
+
+          def successor_worker_dispatch_caller?(request:)
+            caller = request[:caller]
+            caller.is_a?(Hash) && caller[:source] == 'lex-mind-growth' &&
+              caller[:extension] == 'lex-mind-growth' && caller[:operation] == 'local_verification_repair' &&
+              caller.dig(:requested_by, :identity) == 'mind_growth' &&
+              caller.dig(:requested_by, :type).to_s == 'service' &&
+              caller.dig(:requested_by, :credential).to_s == 'internal'
+          end
+
+          def held(reason:) = { success: false, status: :held, reason: reason, approved: false, qualified: false }
+        end
+      end
+    end
+  end
+end
+
+if $PROGRAM_NAME == __FILE__ && !Thread.current[:mind_growth_successor_channel]
+  Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.run(socket: UNIXSocket.for_fd(3))
+end

@@ -2,12 +2,14 @@
 
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/logging'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         module FitnessEvaluator
+          include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
@@ -16,25 +18,36 @@ module Legion
           # Retain the original positional argument for callers of the published helper.
           def fitness(item = nil, extension: item, evolution: settings[:evolution], **attributes)
             validate_evolution!(evolution: evolution)
-            score(extension: extension || attributes, evolution: evolution)
+            entry = extension || attributes
+            result = score(extension: entry, evolution: evolution)
+            log.debug { "operation=fitness extension=#{entry[:name] || entry[:extension_name]} score=#{result}" }
+            result
           end
 
           def rank(rows = nil, extensions: rows, evolution: settings[:evolution], **)
             validate_evolution!(evolution: evolution)
-            extensions.map { |entry| entry.merge(fitness: score(extension: entry, evolution: evolution)) }.sort_by { |entry| -entry[:fitness] }
+            ranked = extensions.map { |entry| entry.merge(fitness: score(extension: entry, evolution: evolution)) }.sort_by { |entry| -entry[:fitness] }
+            log.debug { "operation=rank count=#{ranked.size} highest=#{ranked.first&.dig(:fitness)} lowest=#{ranked.last&.dig(:fitness)}" }
+            ranked
           end
 
           def prune_candidates(rows = nil, extensions: rows, evolution: settings[:evolution], **)
             validate_evolution!(evolution: evolution)
-            extensions.select { |entry| score(extension: entry, evolution: evolution) < evolution[:prune_threshold] }
+            selected = extensions.select { |entry| score(extension: entry, evolution: evolution) < evolution[:prune_threshold] }
+            log.debug { "operation=prune_candidates selected=#{selected.size} threshold=#{evolution[:prune_threshold]}" }
+            selected
           end
 
           def improvement_candidates(rows = nil, extensions: rows, evolution: settings[:evolution], **)
             validate_evolution!(evolution: evolution)
-            extensions.select do |entry|
+            selected = extensions.select do |entry|
               fitness = score(extension: entry, evolution: evolution)
               fitness >= evolution[:prune_threshold] && fitness < evolution[:improvement_threshold]
             end
+            log.debug do
+              "operation=improvement_candidates selected=#{selected.size} minimum=#{evolution[:prune_threshold]} threshold=#{evolution[:improvement_threshold]}"
+            end
+            selected
           end
 
           private

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "stage_kind": "independent_b_functional_qualification",
+  "source_sha256": "5cde66da491ef602d9e328bfcbd8db3707b2c104c350b066223461b307805c1d",
+  "spec_sha256": "6522ca964acb7098bcb5fbc56b443326d32d4f63bd7d874cf791ca8874394e80",
+  "required_example_count": 5,
+  "required_pending": 0,
+  "required_suite_errors": 0,
+  "checks": [
+    {"check_id": "b01", "native_rspec_id": "./spec/generated_spec.rb[1:1]", "role": "guard"},
+    {"check_id": "b02", "native_rspec_id": "./spec/generated_spec.rb[1:2]", "role": "weakness"},
+    {"check_id": "b03", "native_rspec_id": "./spec/generated_spec.rb[1:3]", "role": "guard"},
+    {"check_id": "b04", "native_rspec_id": "./spec/generated_spec.rb[1:4]", "role": "guard"},
+    {"check_id": "b05", "native_rspec_id": "./spec/generated_spec.rb[1:5]", "role": "guard"}
+  ],
+  "qualification_partition": {
+    "guard_check_ids": ["b01", "b03", "b04", "b05"],
+    "weakness_check_ids": ["b02"]
+  }
+}

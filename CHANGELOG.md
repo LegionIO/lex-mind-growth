@@ -1,5 +1,291 @@
 # Changelog
 
+## [0.3.51] - 2026-12-26
+### Added
+- Persist the owner's decision for a terminally held successor as a decision-channel receipt (`successor-owner-decision.json`), bound to the exact held verification identity. One decision per held verification (dedup via exclusive create), stale answers (a different verification identity) are rejected, and the held receipt is never modified. Recording a decision does not admit a new episode; new-episode admission stays closed until grounded check generation, freezing, and episode start are implemented.
+
+## [0.3.50] - 2026-12-26
+### Fixed
+- Guard the require-time adoption probe when the extension is disabled.
+
+## [0.3.49] - 2026-12-26
+### Fixed
+- Continue an enrolled baseline once from a verified rejection. Pin its receipt in `successor-a-episode.json`, keep the frozen controls, and park a rejected continuation in `successor-a-held.json` instead of replaying a spent repair on every tick.
+
+## [0.3.48] - 2026-12-26
+### Fixed
+- Pin the PR238 release head verified green across RSpec, RuboCop, security, dependency, lint and release checks.
+- Cover the configured local route and 65,536-token budget at the public Builder-to-Codegen boundary.
+
+## [0.3.47] - 2026-12-26
+### Fixed
+- Pin the coherent PR238 Legion LLM publication containing the security, local-budget, and native request-conversion fixes.
+
+## [0.3.46] - 2026-12-26
+### Fixed
+- Pin the verified Legion LLM conversion release that preserves max-token, local-instance, and single-attempt routing fields end to end.
+
+## [0.3.45] - 2026-12-26
+### Fixed
+- Pin the final Legion LLM security release with full route and output-budget forwarding, preserving the enrolled local Codegen contract.
+
+## [0.3.44] - 2026-12-26
+### Fixed
+- Call the current Legion LLM helper with its positional message and instruction keywords after the secure PDF extraction companion update.
+
+## [0.3.43] - 2026-12-26
+### Added
+- Raise enrolled generation and independent review requests to the pinned 65,536-token per-request limit, and forward that effective limit to Codegen FromGap.
+
+### Fixed
+- Pin the PR companion Codegen revision to the release containing the required output-token forwarding.
+- Keep Bundler Audit green by consuming the companion fix rather than weakening the security scan.
+
+## [0.3.42] - 2026-12-26
+### Added
+- Open the settled autonomous build, approved build, local verification, repair and local adoption defaults while preserving explicit `false` overrides, one-use limits, earned independent approval, and the existing rollback command.
+- Pin the Growth CI companion stack to Codegen 0.2.20, Eval 0.3.40 and Exec 0.1.16, and propagate the bundled child load path for isolated native workers without changing inert BatchVerifier delivery.
+
+### Fixed
+- Preserve natural-order builder dependency isolation, immutable growth-control fixtures, and native baseline evidence across cold-load and successor handoffs.
+- Keep isolated transfer workers inert during host discovery. Verify the actual child invocation, grade, source digests and route before accepting a correction.
+- Check both second-generation inputs and arm approvals before transfer, retain identical-edit ties without scoring, and reuse the winning review without another model request. Give an explicit rollback priority over the enrolled cycle.
+
+## [0.3.41] - 2026-12-25
+### Added
+- Track versioned approved source sets with explicit feature scopes and authenticated parent references for selection, cold loading, and rollback, preserving the existing single-source configuration.
+- Carry selected source custody through native baseline and revision verification without granting authority from caller-supplied metadata.
+- Complete the successor-on-base reactor state machine: derive the B request from the loaded generation, dispatch blinded comparisons to Eval, and consume the outcome for adoption or rollback.
+
+### Fixed
+- Isolate optional Codegen and Exec dependencies in wired-stage builder specs so natural-order runs preserve each context's declared dependency contract.
+
+## [0.3.40] - 2026-12-25
+### Added
+- Carry explicit helper and runner declarations through ordinary proposal scaffolding, and require independent project review plus native build checks on the strict approved build path before registration. Support explicitly pinned existing implementation input without overwriting it or changing legacy manual defaults.
+- Add a default-off, one-use owner command on the existing growth cycle, retaining native proposal/scaffold identity across restarts and ordinary risk, governance, and owner-review requirements.
+
+### Fixed
+- Keep approved local verification available with normal remote/MCP capability settings while retaining operation, proposal, workload, root, and review checks. Bind identified operator requests and replay to independently obtained execution context, and use actual verifier services instead of host-trust switches.
+
+## [0.3.39] - 2026-12-25
+### Added
+- Allow explicitly enrolled task input to include the original enclosing method from the approved target. Verify the source, statement selector, method span, and excerpt digest before the existing input builder; retain the original edit scope and unchanged behavior when context is absent.
+
+## [0.3.38] - 2026-12-25
+### Added
+- Let a fresh operator-scoped baseline attach one explicitly pinned rejected repair as authenticated informational history. Preserve exact prior output and opaque outcome deltas without promoting the rejected child to an active parent, renewing old grants, or exposing private evaluation/dependency bodies. Absent history retains existing behavior.
+
+## [0.3.37] - 2026-12-25
+### Added
+- Carry canonical before and candidate source identities through independent raw-source qualification and review, retaining separate deployment origin, setup, and private dependency custody.
+- Validate readonly host dependencies for approved-source use and expose a bounded, read-only input preview without granting inference, approval, or deployment authority.
+
+## [0.3.36] - 2026-12-25
+### Fixed
+- Keep canonical practice and feedback imports literal while preserving authoritative approved-source prebinding before inclusion. Verify actual source locations and one-load behavior without weakening Eval security or adding loader hooks, permissions, or generation authority.
+
+## [0.3.35] - 2026-12-25
+### Added
+- Wire explicit canonical baseline requests through native Eval with the raw approved target, separately pinned setup, and private verification-only dependencies. Bind full execution digests while keeping dependency bodies out of baseline records, proposer sources, and final model input. Preserve flat baselines and non-adopting baseline policy.
+
+## [0.3.34] - 2026-12-25
+### Added
+- Bind a minimal authenticated prebind for a model-generated repair to its approved source scope and typed verification identity. Add baseline-only canonical target enrollment with exact byte pins for a later native repair trial. Neither path selects new code; adoption still requires independent approval and the scoped worker policy.
+
+## [0.3.33] - 2026-12-25
+### Added
+- Let a later scheduled Growth cycle consume an authenticated failed baseline and create one preauthorized, scoped model correction under the existing revision and output limits. The first baseline publication never generates, and replay does not renew the model budget.
+- Reauthenticate the saved proposal, native model receipt, parent record and admission before independently grading the correction. Behavioral fixture grades remain unapproved and cannot select a generation; self-changes retain the ordinary independent review gate.
+- Carry only genuine failed and passing check identities into the existing repair input mechanism, preserving frozen source, suite and runner custody across proposal and regrade.
+
+## [0.3.32] - 2026-12-25
+### Added
+- Add an explicit opt-in native host integration support lane that uses a supplied host path and existing bundle, private worker state, Lite transport, and dynamic loopback. It proves one no-model baseline evaluation and durable replay while recording actual loaded-source hashes.
+
+## [0.3.31] - 2026-12-25
+### Added
+- Let an explicit local verification request attach opaque measured review context only from listed, authenticated execution records. Every record must retain its own matching source, prelude, suite and runner binding; an unresolved or mismatched record visibly holds the review.
+
+## [0.3.30] - 2026-12-25
+### Added
+- Record a default-disabled, no-model baseline evaluation through the normal Growth cycle using pinned source, prelude, suite and typed execution evidence. A repeat tick reuses the immutable record; failed baseline evidence remains ineligible for adoption.
+
+### Fixed
+- Make local rollback require the selected generation ID and preserve durable selection and stable-store identity evidence. Replayed rollback does not write a second selection.
+
+## [0.3.29] - 2026-12-25
+### Added
+- Add default-disabled local verification for an exact, independently assessed canary candidate. It binds the approved source, proposal, fixtures and review result into a content-addressed local record without executing the candidate.
+- Add default-disabled local adoption for a worker pinned to one verified record. A cold worker reauthenticates the staged generation before use; selection is idempotent and rollback restores the baseline.
+
+## [0.3.28] - 2026-12-24
+### Fixed
+- Keep earlier evidence for preserving passing counts when a correction fixes every count from zero matches. That correction adds no support of its own. A failed correction still stops reuse.
+
+## [0.3.27] - 2026-12-24
+### Added
+- Show the previous, observed and expected counts in the local review question for a verified failed revision. Include the passing counts to preserve.
+
+### Fixed
+- Keep a forecast paused when only part of the triggering history has expired. Wait for the configured number of correct withheld predictions before suggesting it again.
+
+## [0.3.26] - 2026-12-24
+### Added
+- Include visible parameter names in a scoped static call request when they fit the existing budget. Keep the approved statement, comparison requirements and edit permissions unchanged.
+
+## [0.3.25] - 2026-12-24
+### Added
+- Report `measurement_effect` for verified revisions with comparable counts. Status and grade logs distinguish regressions, mixed results and improvements within one rubric check while preserving the original grade and evidence.
+
+### Fixed
+- Clear locally known and indexed proposal entries together. Preserve later writes across stores in the same process and withhold confirmation when cache enumeration or deletion cannot be verified.
+
+## [0.3.24] - 2026-12-24
+### Fixed
+- Exclude the rejected operation when proposing a measured correction. If no alternative remains, preserve the failure and leave the correction budget unused. A different case still gets its full approved list.
+
+## [0.3.23] - 2026-12-24
+### Fixed
+- Preserve normal visibility for scheduled assessments. A completed grading job can report a failed proposal. Growth continues to exclude its own cycle from improvement evidence.
+
+## [0.3.22] - 2026-12-24
+### Added
+- Let the normal Growth timer assess an explicitly approved public method change using independent local Eval controls. Each job records at most one proposal or verdict. One previously authorized correction can use the verified failure after restart. Existing cases keep their manual controls.
+- Preserve a verified workflow prediction and observed delivery separately from the challenge grade and later recovery. Keep missing values unknown and existing recovery identifiers stable.
+
+## [0.3.21] - 2026-12-24
+### Added
+- On a new operator-approved measured method choice, check for independent prior repairs in the same workspace and repository. Enough verified corrections can suggest preserving successful requirements. Report the experimental reason and evidence digest without copying earlier program text, operation names or observations into the prompt.
+
+## [0.3.20] - 2026-12-24
+### Added
+- Keep already passing requirements in an authorized measured correction. Verify the observed counts on both proposals, retain the original aggregate grade and expose retained, resolved, regressed and unresolved measurements separately after restart.
+
+## [0.3.19] - 2026-12-24
+### Added
+- Let an operator restrict a measured repair to one declared method name. Bind the complete approved list before admission, have Codegen preserve the selected statement's receiver and arguments, and check the same observations at review. Existing literal edits and attempt limits stay unchanged.
+
+## [0.3.18] - 2026-12-24
+### Added
+- Bind a local measured public-call comparison to the original observations and independent controls. Permit one explicitly authorized correction only after an observed discrepancy. Preserve earlier static cases and refuse missing, stale or ambiguous measurements.
+
+## [0.3.17] - 2026-12-24
+### Added
+- Let a local operator attach one independently measured discrepancy to an already authorized public-call revision. Preserve the original controls, input budget and admission limits on restart.
+
+## [0.3.16] - 2026-12-24
+### Fixed
+- Distinguish recurring required checks in technical questions with a bounded reference to the workflow and check. Keep external labels out of the question and preserve existing review receipts.
+- Require exactly one Ruby statement after either kind of location edit. Follow the selected Eval criteria for fixture and public interface work while preserving surrounding control flow.
+
+## [0.3.15] - 2026-12-24
+### Added
+- Add a local client operation for an approved build. Require explicit owner approval or a passing supplied or model evaluation, the configured workspace and a local-only verifier. Keep the original direct builder available to existing callers.
+- On a confirmed closure, check one recurring failure against an earlier independent change in the same repository, relationship and workflow. Give the full dream one question about comparing the failed and recovered revisions under fixed tests and policy. Leave the repair unassessed.
+
+### Fixed
+- Reject writes targeting the active project, including when its parent is configured as the build root. Recheck the workspace before each stage and before saving implementation output. Keep explicit validation of trusted projects available.
+- Treat a requested phase as a constraint on the registered target. A mismatch stops before wiring or measurement.
+- Require affirmative origin checks before repository history can inform an independent action. Keep the recorded outcome and challenge attribution visible for review. Require both ends of a challenge and any earlier comparison to be screened before selecting a research question.
+- Start every new scoped edit with a literal replacement. Only an authorized revision can try a whole-statement experiment. Require the same single failure in the original source, its direct edit and independent earlier cases with distinct source fingerprints.
+- Keep unrelated failures, repeated edits on a single case and unavailable controls out of strategy selection. Retain old admissions and grades, and keep recovery or a previous experiment from reusing the same evidence.
+
+## [0.3.14] - 2026-12-24
+### Added
+- Let an operator select one Ruby statement and supply public declarations from the approved snapshot as read-only context. Eval can check a public call against an independently supplied method and reference. The proposal stays inert.
+- Use verified, repeated failures on earlier literal edits to request a statement replacement on a different revision. Keep case and attempt counts distinct, pin citations on admission and label an exact repetition without assigning it a grade.
+- Identify recurring failed checks on independent change heads for the same repository and relationship. Keep unlinked challenges distinct and preserve the supporting task, signal and proposal IDs in local review.
+- Record whether proposal scores came from a caller, the model or a fallback. Report manual decisions and cache acknowledgements separately from evaluation results.
+
+### Fixed
+- Bind every explicit comparison of a revision to the original method and exact reference bytes. A missing or changed control cannot establish recovery or inform future practice. Earlier static fixture exports remain readable without a new admission.
+- Preserve manual rejection during rescoring, approval callbacks and builds even without Exec. Keep fallback and unattributed evaluations out of score rankings and handle unscored approvals.
+- Base category recommendations and build rates on distinct completed attempts. Keep the stage and reason when a dependency is unavailable. Report those outcomes, rejections and pruning separately from measured failures.
+- Retain the original governance floors and build ceilings in extension defaults.
+
+## [0.3.13] - 2026-12-24
+### Added
+- Let an operator narrow a rejected block replacement to one statement. Require the exact reply, a matching admission and reproducible syntax failure. Codegen preserves the selected block, verifies the proposed change as data and validates the same edit on restart. One measured case gets at most one statement decision.
+
+### Fixed
+- Retain an unresolved question in local operator review when a correction was held or has no valid verdict. Only a new independent assessment can replace it or confirm resolution.
+
+## [0.3.12] - 2026-12-24
+### Added
+- Allow one operator-approved correction when Codegen independently reproduces an ambiguous diagnostic edit. Provide every distinct enclosing block, exact line numbers and the reviewed caller declaration. Apply only the full block selected by ID and path.
+- Bind the retained admission and inert proposal to the measured case, both earlier candidates, the rejected edit and its matching lines. Refuse stale inputs, extra edits or a second attempt after restart. An independent comparison still determines the outcome.
+
+## [0.3.11] - 2026-12-24
+### Added
+- Allow one explicitly scoped diagnostic intervention after an independently measured counterexample on a rejected revision. Eval supplies typed observations from the local operator's paired host controls. The model can read only the approved caller excerpt and target files. Context paths stay outside the edit schema.
+- Keep all prior artifacts and candidate IDs intact, verify their contents before saving, and assess the intervention separately. Replayed observations cannot authorize another attempt.
+
+## [0.3.10] - 2026-12-24
+### Added
+- Check Eval’s required head results and issue timeline against the independently challenged Synapse relationship. An unverified closure, unresolved checks or a later reopening cannot supply a reference. Historical intake retains its backfill marker.
+- Review complete records of repeated failures followed by a later passing check as one historical question per change. Limit the operator summary separately from the bounded pool used for dream selection.
+- Allow one optional, independently prompted correction with `canary_limits.max_revisions` set to one. Store the two inert proposals and their static assessments separately. Report which checks changed and keep unresolved questions local to the operator.
+
+### Fixed
+- Request the edit schema through the native structured helper with reasoning and tools disabled. Distinguish truncation, empty output and malformed edits before storing a proposal. Correlate request and result logs with terminal usage and stop reason.
+- Permit one opt-in recovery when a measured revision ended empty or truncated before any candidate was saved. Keep all original receipts and enforce one successful revision at most.
+- Skip previously admitted cases on repeat ticks and keep incomplete evaluations, unsupported controls and unsuccessful generation attempts visible across restarts. The default revision budget is zero.
+
+## [0.3.9] - 2026-12-24
+### Added
+- Read confirmed repository findings from optional Eval 0.3.16. Open issues prompt investigation without becoming observed failures. Keep those checks separate from partner evidence and the local conversation path.
+- Let an operator restrict autonomous growth to one approved source snapshot. Ask the normal model for bounded, literal edits, check them with Codegen 0.2.15 and save an inert JSON proposal. A separate local Eval comparison can inspect a withheld reference after generation. Neither operation executes the candidate or activates it.
+
+### Fixed
+- Dispatch the growth timer through the normal runner without starting a subtask chain. A scoped canary blocks unrelated unattended builds and cannot grade its own work.
+- Separate Synapse 0.4.44 review histories by repository, and cite a tracked failure once when both Eval and Synapse observed it.
+- Keep test workspaces outside the daemon tree even when an isolated verifier places its temporary reports inside the project. The production workspace restriction is unchanged.
+
+## [0.3.8] - 2026-12-23
+### Added
+- Review completed Tasker deliveries through the optional Synapse 0.4.43 client. Include bounded, tenant-specific workflow failures, challenges, grades and recoveries in the full dream agenda.
+- Let a local client verify an approved project with Exec 0.1.11 and its existing frozen bundle. Require the operator's configured workspace and a local-only verifier. Return the measured result without registering or activating the project.
+
+### Fixed
+- Exclude review jobs from both the Learning request and the local history window so repeated checks cannot hide the failure they measure.
+- Suppress a duplicate local question and withhold a standalone success when a relationship to the same operation is still failing. Keep repeated deliveries and reviews out of the evidence count.
+- Reject missing suite evidence, errors outside examples, timeouts, truncated results, incomplete lint runs and stale approvals. Preserve older Exec callers and leave automatic builds off by default.
+
+## [0.3.7] - 2026-12-23
+### Added
+- Review bounded local technical receipts from optional Learning 0.1.17. Two distinct failed invocations of the same runner and function produce a dream check by default. A successful task closes it. Personal practice, governance and build permissions stay separate.
+- Surface evidence IDs and a recovery question for each open check. Keep the review local with remote invocation and MCP exposure disabled.
+
+### Fixed
+- Publish a host probe and its revision together. Claim each activation atomically and keep each receiver's verification records independent during concurrent reads, rebindings and removals.
+- Stop before registration when a build dependency or implementation target is missing. Require a measured RSpec run with at least one passing example and a clean RuboCop result. Preserve the manual path for existing scaffolds.
+- Recognize capabilities implemented inside active Global Workspace and Predictive Coding runners. Skip unmeasured categories, unavailable inventories and unverified operations when suggesting work. Support named rows and gem names in retrospective coverage.
+- Use Swarm's charter ID, lookup, membership and completion results. Check actual proposals for static conflicts, report unverified fields, and refuse to rerun closed charters. Report a failed or unconfirmed operation honestly.
+- Count each reviewer once per proposal, including after loading older saved ballots. Reject a conflicting second vote and prevent replayed approvals from triggering a new quorum event.
+- Keep proposal lookups and subsequent local changes available while a cache write drains. Order cache updates on the calling thread and prevent a slow startup read from replacing a live catalog.
+- Require reported invocations and a distinct leader before recording a competition winner. An unavailable Swarm workspace or refused write no longer counts as a recorded vote.
+
+### Changed
+- Use the native `llm_chat` and `llm_connected?` helpers from `legion-llm` 0.16.61 or later. Keep routing under the host's control. Analysis and local verification still work without a running model.
+- Read Swarm consensus thresholds, trial iterations and the competition history limit from Mind Growth settings. Keep the previous public defaults available to existing callers.
+
+## [0.3.6] - 2026-12-22
+### Added
+- Recommend an untried approach for the same need when prior checks passed but every linked human report was unhelpful. Reuse Self’s scoped Synapse scores and receipt IDs. Preserve direct preferences, incomplete evidence and disabled transfer.
+- Treat a shortened Synapse report window as insufficient evidence when Self still retains the earlier checks.
+
+### Fixed
+- Explicit post-build verification checks an existing host registration and measures its function once. Standalone installs and earlier GAIA versions now report an unavailable host. Unmapped proposals stay at `:passing`.
+- Benchmark the isolated sensory phase without draining live input, modifying the active runner, or rediscovering extensions. Reject custom probe inputs, wrong targets and stale results.
+- Prevent concurrent activation of the same proposal in one process. Report activation scope as `:process` because the existing proposal cache remains best effort.
+
+### Changed
+- Emit one native `log.unknown` marker before each Mind Growth model request, including retries. Identify the operation, API, message size in bytes and existing proposal or extension context.
+- Trace composition rule changes, comparisons, scoring inputs, verification state, swarm actions and reports at their runner entry points. Distinguish static cross-extension checks from executing a phase.
+- Trace GAIA practice recommendations, forecast decisions and dream agenda gaps with their inputs, outcomes and elapsed time. Record actor scheduling, proposal risk, build stages, governance, isolated probes and process activation through Legion Logging.
+- Remove GAIA and its peer checkout list from the development bundle. The host owns the optional probe and its controlled input.
+
 ## [0.3.5] - 2026-12-18
 ### Added
 - `calibrate_forecast` pauses a repeatedly missed follow-up and requires independent correct predictions while withheld before it can influence a goal again. The analyzer consumes scoped inference grades without retaining a second journal.

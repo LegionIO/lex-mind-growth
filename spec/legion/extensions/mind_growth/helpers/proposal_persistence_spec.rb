@@ -47,6 +47,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
   end
 
   describe '#save_proposal / #load_proposal' do
+    it 'does not index or acknowledge a failed cache write' do
+      allow(Legion::Cache).to receive(:set).and_return(false)
+      expect(persistence.save_proposal({ id: 'offline' })).to be(false)
+      expect(Legion::Cache).to have_received(:set).once
+      expect(persistence.save_votes({ 'offline' => [] })).to be(false)
+    end
+
     it 'round-trips a proposal hash' do
       proposal_hash = { id: 'p-001', name: 'lex-test', module_name: 'Test',
                         category: :cognition, description: 'test', status: :approved,
@@ -82,6 +89,54 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalPersistence do
       persistence.delete_proposal('p-del')
       all_str = persistence.load_all_proposals.transform_keys(&:to_s)
       expect(all_str).not_to have_key('p-del')
+    end
+  end
+
+  describe '#delete_all_proposals' do
+    it 'combines known and indexed IDs without deleting votes or the same ID in another namespace' do
+      other = described_class.new(namespace: 'other_proposals')
+      persistence.save_proposal({ id: 'indexed' })
+      persistence.cache_set(':proposal:unlisted', Legion::JSON.dump({ id: 'unlisted' }))
+      persistence.save_votes({ 'unlisted' => [] })
+      other.save_proposal({ id: 'unlisted' })
+
+      expect(persistence.delete_all_proposals(known_ids: %w[missing unlisted])).to be(true)
+      expect(persistence.load_proposal('unlisted')).to be_nil
+      expect(persistence.load_proposal('indexed')).to be_nil
+      expect(persistence.load_votes).to eq(unlisted: [])
+      expect(other.load_proposal('unlisted')).to eq(id: 'unlisted')
+    end
+
+    it 'removes readable proposals but withholds confirmation for an invalid index' do
+      allow(persistence).to receive(:handle_exception)
+      ['{', '{}', '["item",null]'].each do |index|
+        persistence.cache_set(':proposal:item', Legion::JSON.dump({ id: 'item' }))
+        persistence.cache_set(':index', index)
+        expect(persistence.delete_all_proposals(known_ids: ['item'])).to be(false)
+        expect(persistence.cache_get(':index')).to eq(index)
+        expect(persistence.load_proposal('item')).to be_nil
+      end
+      expect(persistence).to have_received(:handle_exception).once
+    end
+
+    it 'keeps the index after an ineffective deletion and attempts the remaining IDs' do
+      %w[first second].each { |id| persistence.save_proposal({ id: id }) }
+      allow(persistence).to receive(:cache_delete).and_call_original
+      allow(persistence).to receive(:cache_delete).with(':proposal:first').and_return(true)
+
+      expect(persistence.delete_all_proposals).to be(false)
+      expect(persistence.load_proposal('first')).to eq(id: 'first')
+      expect(persistence.load_proposal('second')).to be_nil
+      expect(persistence.cache_get(':index')).to eq('["first","second"]')
+    end
+
+    it 'requires a confirmed index deletion' do
+      persistence.save_proposal({ id: 'one' })
+      allow(persistence).to receive(:cache_delete).and_call_original
+      allow(persistence).to receive(:cache_delete).with(':index').and_return(false)
+
+      expect(persistence.delete_all_proposals).to be(false)
+      expect(persistence.cache_get(':index')).to eq('["one"]')
     end
   end
 

@@ -1,0 +1,18 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "287db868735853339a4624cf6445d3bff64f6462",
+  "comparison": "static_public_interface",
+  "objective": "Preserve every admitted correction obligation.",
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/helpers/revision_feedback.rb",
+      "sha256": "5cde66da491ef602d9e328bfcbd8db3707b2c104c350b066223461b307805c1d"
+    }
+  ],
+  "owner": "Legion::Extensions::MindGrowth::Helpers::RevisionFeedback",
+  "method": "feedback_input",
+  "allowed_statement_lines": [201, 202],
+  "structural_symbol_keys": true,
+  "input_byte_limit": 131072
+}

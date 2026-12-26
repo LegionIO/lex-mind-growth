@@ -31,6 +31,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
   end
 
   describe '#run_stage!' do
+    it 'does not retry a missing dependency or advance to a later stage' do
+      calls = 0
+      pipeline.run_stage!(stage: :scaffold) do
+        calls += 1
+        { success: false, retryable: false, reason: :codegen_unavailable, error: 'missing generator' }
+      end
+      expect(calls).to eq(1)
+      expect(pipeline.errors).to contain_exactly(include(stage: :scaffold, reason: :codegen_unavailable))
+      expect(pipeline).to be_failed
+      expect(pipeline.artifacts).to be_empty
+      expect { |block| pipeline.run_stage!(stage: :implement, &block) }.not_to yield_control
+    end
+
     it 'shares the configured failure limit across stages and stops when it runs out' do
       Legion::Settings.with_overlay(extensions: { mind_growth: { build: { max_fix_attempts: 2 } } }) do
         attempts = 0
@@ -114,6 +127,69 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildPipeline do
         pipeline.advance!({ success: false, error: 'err' })
         expect(pipeline.errors.first[:at]).to be_a(Time)
       end
+    end
+
+    it 'retains the real failed check phase and counts without raw review bodies' do
+      pipeline.advance!(success: true)
+      review = { reason: :project_verification_failed, verdict: 'revise',
+                 code: 'PRIVATE_REVIEW_BODY', spec_code: 'PRIVATE_REVIEW_BODY',
+                 verification: { success: false,
+                                 rspec:   { success: true, exit_code: 0,
+                            parsed: { examples: 3, failures: 0, pending: 0, errors_outside_of_examples: 0, passed: true },
+                            stdout: 'PRIVATE_REVIEW_BODY' },
+                                 rubocop: { success: false, exit_code: 1, parsed: { files: 2, offenses: 1, clean: false },
+                              output: 'PRIVATE_REVIEW_BODY' } },
+                 reviews: { 'lib/product.rb' => { code:   'PRIVATE_REVIEW_BODY',
+                                                  stages: { syntax: { passed: true, output: 'PRIVATE_REVIEW_BODY' } } } } }
+      pipeline.advance!(success: false, reason: :project_review_failed, review: review, retryable: false)
+      diagnostic = pipeline.errors.last.fetch(:review_failure)
+      expect(diagnostic).to include(reason: 'project_verification_failed', phase: :project_lint, verdict: 'revise')
+      expect(diagnostic[:checks][:rspec]).to include(success: true, exit_code: 0,
+                                                     counts: { examples: 3, failures: 0, pending: 0, errors_outside_of_examples: 0, passed: true })
+      expect(diagnostic[:checks][:rubocop]).to eq(success: false, exit_code: 1, counts: { files: 2, offenses: 1, clean: false })
+      expect(diagnostic[:files]).to eq('lib/product.rb' => { syntax: { passed: true } })
+      expect(diagnostic.inspect).not_to include('PRIVATE_REVIEW_BODY')
+    end
+
+    it 'omits invalid reason prose and unmeasured counts instead of inventing diagnostics' do
+      pipeline.advance!(success: false, review: { reason:       'private prose is not a phase',
+                                                  verification: { rspec: { success: false, parsed: { examples: '3', failures: -1, pending: nil } } } })
+      diagnostic = pipeline.errors.last.fetch(:review_failure)
+      expect(diagnostic).not_to have_key(:reason)
+      expect(diagnostic[:checks][:rspec][:counts]).to eq({})
+      expect(diagnostic[:phase]).to eq(:project_specs)
+    end
+
+    it 'retains a later actual file failure rather than truncating earlier passing records' do
+      reviews = (1..9).to_h do |number|
+        ["lib/file_#{number}.rb", { stages: { security: { passed: number < 9 } } }]
+      end
+      pipeline.advance!(success: false, review: { reason: :source_preflight_failed, reviews: reviews })
+      diagnostic = pipeline.errors.last.fetch(:review_failure)
+      expect(diagnostic[:phase]).to eq(:security)
+      expect(diagnostic[:files].size).to eq(9)
+      expect(diagnostic[:files]['lib/file_9.rb']).to eq(security: { passed: false })
+    end
+
+    it 'forwards only actual structured failed-lint locations without source or messages' do
+      location = { path: 'lib/product.rb', cop_name: 'Layout/LineLength', line: 7, column: 3, severity: 'convention' }
+      pipeline.advance!(success: false, review: { reason:       :project_verification_failed,
+                                                  verification: { rubocop: { success: false, exit_code: 1, parsed: { files: 2, offenses: 1, clean: false,
+                    offense_locations: [location.merge(message: 'PRIVATE_LINT_BODY', source: 'PRIVATE_LINT_BODY')] } } } })
+      diagnostic = pipeline.errors.last.fetch(:review_failure)
+      expect(diagnostic[:phase]).to eq(:project_lint)
+      expect(diagnostic[:checks][:rubocop][:offense_locations]).to eq([location])
+      expect(diagnostic.inspect).not_to include('PRIVATE_LINT_BODY')
+    end
+
+    it 'does not add lint failure locations to successful checks or other check types' do
+      location = { path: 'lib/product.rb', cop_name: 'Layout/LineLength', line: 7, column: 3, severity: 'convention' }
+      pipeline.advance!(success: false, review: { reason:       :review_not_approved,
+                                                  verification: { rubocop: { success: true, parsed: { offense_locations: [location] } },
+                                                                  rspec:   { success: false, parsed: { offense_locations: [location] } } } })
+      checks = pipeline.errors.last.fetch(:review_failure).fetch(:checks)
+      expect(checks[:rubocop]).not_to have_key(:offense_locations)
+      expect(checks[:rspec]).not_to have_key(:offense_locations)
     end
 
     context 'when already complete' do

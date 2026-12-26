@@ -13,19 +13,33 @@ module Legion
             Legion::Extensions::MindGrowth::Runners::Orchestrator
           end
 
-          def runner_function
-            'run_growth_cycle'
+          def function
+            :run_growth_cycle
           end
 
           def time
             interval = settings[:growth_cycle_seconds]
             raise ArgumentError, 'growth_cycle_seconds must be a positive integer' unless interval.is_a?(Integer) && interval.positive?
 
+            log.debug { "operation=schedule_growth_cycle interval_seconds=#{interval}" }
             interval
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            settings[:autonomous_build] == true && (codegen_loaded? || exec_loaded?)
+            unless settings[:enabled] == true && settings[:autonomous_build] == true
+              log.debug { 'operation=schedule_growth_cycle enabled=false reason=autonomous_build_disabled' }
+              return false
+            end
+
+            return true unless settings[:canary].nil?
+
+            provider = codegen_loaded? || exec_loaded?
+            if provider
+              log.debug { 'operation=schedule_growth_cycle enabled=true reason=build_provider_available' }
+            else
+              log.warn 'operation=schedule_growth_cycle enabled=false reason=missing_codegen_and_exec'
+            end
+            provider
           end
 
           def run_now?
@@ -33,11 +47,11 @@ module Legion
           end
 
           def use_runner?
-            false
+            true
           end
 
           def check_subtask?
-            true
+            false
           end
 
           def generate_task?

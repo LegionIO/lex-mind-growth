@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
@@ -11,13 +13,14 @@ module Legion
     module MindGrowth
       module Runners
         module Retrospective
+          include Legion::Logging::Helper
+
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
 
           extend self
 
           BUILT_STATUSES       = %i[passing wired active].freeze
-          FAILED_STATUSES      = %i[build_failed rejected pruned].freeze
           IN_PROGRESS_STATUSES = %i[proposed evaluating approved building testing].freeze
           SUCCEEDED_STATUSES   = BUILT_STATUSES
 
@@ -29,18 +32,24 @@ module Legion
             limit = retrospective[:session_limit]
             recent = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: limit)
 
-            built       = recent[:proposals].select { |p| BUILT_STATUSES.include?(p[:status]) }
-            failed      = recent[:proposals].select { |p| FAILED_STATUSES.include?(p[:status]) }
+            built = recent[:proposals].select { |p| BUILT_STATUSES.include?(p[:status]) }
+            unavailable, failed = build_failures(proposals: recent[:proposals])
+            rejected    = recent[:proposals].select { |p| p[:status] == :rejected }
+            pruned      = recent[:proposals].select { |p| p[:status] == :pruned }
             in_progress = recent[:proposals].select { |p| IN_PROGRESS_STATUSES.include?(p[:status]) }
+            log.debug { "operation=session_report recent=#{recent[:proposals].size} built=#{built.size} failed=#{failed.size} in_progress=#{in_progress.size}" }
 
             {
               success:      true,
               summary:      {
-                total_proposals: proposals[:stats][:total],
-                by_status:       proposals[:stats][:by_status],
-                recent_built:    built.map { |p| { id: p[:id], name: p[:name], status: p[:status] } },
-                recent_failed:   failed.map { |p| { id: p[:id], name: p[:name], status: p[:status] } },
-                in_progress:     in_progress.map { |p| { id: p[:id], name: p[:name], status: p[:status] } }
+                total_proposals:    proposals[:stats][:total],
+                by_status:          proposals[:stats][:by_status],
+                recent_built:       built.map { |p| { id: p[:id], name: p[:name], status: p[:status] } },
+                recent_failed:      failed.map { |p| { id: p[:id], name: p[:name], status: p[:status] } },
+                recent_unavailable: unavailable.map { |p| p.slice(:id, :name, :status, :unavailable_stage) },
+                recent_rejected:    rejected.map { |p| p.slice(:id, :name, :status) },
+                recent_pruned:      pruned.map { |p| p.slice(:id, :name, :status) },
+                in_progress:        in_progress.map { |p| { id: p[:id], name: p[:name], status: p[:status] } }
               },
               generated_at: Time.now.utc
             }
@@ -56,6 +65,7 @@ module Legion
             avg_fitness = ranked.empty? ? 0.0 : (ranked.sum { |e| e[:fitness] } / ranked.size).round(3)
             prune_count = ranked.count { |e| e[:fitness] < evolution[:prune_threshold] }
             healthy_count = ranked.count { |e| e[:fitness] >= evolution[:improvement_threshold] }
+            log.debug { "operation=trend_analysis extensions=#{ranked.size} healthy=#{healthy_count} prune_candidates=#{prune_count}" }
 
             {
               success:      true,
@@ -77,25 +87,31 @@ module Legion
             retrospective = settings[:retrospective]
             validate_retrospective!(retrospective: retrospective)
             all_proposals = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: retrospective[:analysis_limit])
-            proposals = all_proposals[:proposals]
+            proposals = all_proposals[:proposals].uniq { |proposal| proposal[:id] || proposal[:name] }
 
-            failed = proposals.select { |p| p[:status] == :build_failed }
+            unavailable, failed = build_failures(proposals: proposals)
             rejected = proposals.select { |p| p[:status] == :rejected }
             succeeded = proposals.select { |p| SUCCEEDED_STATUSES.include?(p[:status]) }
 
-            # Category success rates
-            category_stats = compute_category_stats(proposals)
+            # Unbuilt concepts and review decisions cannot grade a build.
+            attempts = succeeded + failed
+            category_stats = compute_category_stats(attempts)
 
             # Extract patterns from failures
             failure_patterns = extract_failure_patterns(failed)
+            log.debug do
+              "operation=learning_extraction proposals=#{proposals.size} failed=#{failed.size} rejected=#{rejected.size} succeeded=#{succeeded.size}"
+            end
 
             {
               success:      true,
               learnings:    {
                 total_analyzed:     proposals.size,
-                success_rate:       proposals.empty? ? 0.0 : (succeeded.size.to_f / proposals.size).round(3),
+                builds_attempted:   attempts.size,
+                unavailable_builds: unavailable.size,
+                success_rate:       attempts.empty? ? 0.0 : succeeded.size.fdiv(attempts.size).round(3),
                 rejection_rate:     proposals.empty? ? 0.0 : (rejected.size.to_f / proposals.size).round(3),
-                build_failure_rate: proposals.empty? ? 0.0 : (failed.size.to_f / proposals.size).round(3),
+                build_failure_rate: attempts.empty? ? 0.0 : failed.size.fdiv(attempts.size).round(3),
                 category_stats:     category_stats,
                 failure_patterns:   failure_patterns,
                 recommendations:    generate_recommendations(category_stats, failure_patterns, retrospective: retrospective)
@@ -105,6 +121,10 @@ module Legion
           end
 
           private
+
+          def build_failures(proposals:)
+            proposals.select { |proposal| proposal[:status] == :build_failed }.partition { |proposal| proposal[:unavailable_stage] }
+          end
 
           def validate_retrospective!(retrospective:)
             validate_counts!(section: :retrospective, values: retrospective,

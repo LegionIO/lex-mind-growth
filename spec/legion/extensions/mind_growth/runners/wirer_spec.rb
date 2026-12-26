@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'support/phase_probe'
+
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
   subject(:wirer) { described_class }
 
@@ -88,444 +90,222 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Wirer do
     end
   end
 
+  include_context 'a demonstrated sensory phase'
+
+  let(:extension) { registered[:extension_name] }
+  let(:wiring) { probe_target.merge(extension_name: extension) }
+
+  it 'logs published verification changes and leaves the live phase untouched' do
+    messages = []
+    allow(wirer.log).to receive(:info) do |message|
+      messages << [message, wirer.wiring_status[:enabled_count]]
+    end
+    expect(wirer.wire_extension(**wiring)).to include(success: true)
+    expect(wirer.disable_extension(extension_name: extension)).to include(status: :disabled)
+    expect(wirer.enable_extension(extension_name: extension)).to include(status: :enabled)
+    expect(messages).to match([[a_string_including('operation=disable_extension', 'scope=verification'), 0],
+                               [a_string_including('operation=enable_extension', 'scope=verification'), 1]])
+    expect(executions).to be_empty
+  end
+
   describe '.wire_extension' do
-    context 'when GAIA is not available' do
-      before { hide_const('Legion::Gaia') }
+    it 'requires a host operation even if an older host has a registry' do
+      allocator.probe = nil
+      stub_const('Legion::Gaia', Module.new)
+      expect(Legion::Gaia).not_to receive(:registry)
+      expect(wirer.wire_extension(**wiring)).to include(success: false, reason: :gaia_not_available)
+      expect(wirer.wiring_status).to include(wired_count: 0)
+    end
 
-      it 'returns failure with gaia_not_available reason' do
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:gaia_not_available)
+    it 'verifies the registered tuple without executing it or changing GAIA' do
+      stub_const('Legion::Gaia', Module.new)
+      expect(Legion::Gaia).not_to receive(:registry)
+      result = wirer.wire_extension(**wiring, extra: true)
+      expect(result).to include(success: true, extension: extension, phase: :sensory_processing, fn: :filter_signals,
+                                scope: :verification, revision: be_a(Integer))
+      expect(executions).to be_empty
+      expect(wirer.wiring_status(extra: true)).to include(success: true, wired_count: 1, enabled_count: 1,
+                                                          extensions: { extension => include(phase: :sensory_processing,
+                                                                                             fn: :filter_signals, enabled: true,
+                                                                                             wired_at: an_instance_of(Time)) })
+    end
+
+    it 'rejects a mismatched extension, phase, runner, or function' do
+      [
+        [{ extension_name: nil }, :invalid_extension],
+        [{ extension_name: 'lex-other' }, :phase_not_registered],
+        [{ phase: :memory_retrieval }, :phase_not_registered],
+        [{ phase: :unscheduled }, :invalid_phase],
+        [{ ext_module: :Other }, :runner_not_found],
+        [{ runner_module: :Other }, :runner_not_found],
+        [{ fn: :to_s }, :method_not_found]
+      ].each do |change, reason|
+        expect(wirer.wire_extension(**wiring, **change)).to include(success: false, reason: reason)
+      end
+      expect(wirer.wiring_status[:extensions]).to be_empty
+      expect(executions).to be_empty
+    end
+
+    it 'rejects an incomplete or mismatched descriptor from a host' do
+      [nil, {}, registered.merge(phase: :prediction_engine), registered.merge(fn: ''), registered.except(:runner),
+       registered.merge(conflicting: true), registered.merge(extension_name: ' ')].each do |bad|
+        allocator.probe = ->(**) { bad }
+        expect(wirer.wire_extension(**wiring)).to include(success: false, reason: :phase_not_registered)
+      end
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
+    end
+
+    it 'refuses invalid host bindings' do
+      expect { allocator.probe = Object.new }.to raise_error(ArgumentError, /probe/)
+    end
+
+    it 'honors a disabled extension without calling the host' do
+      allocator.probe = ->(**) { raise 'must not be called' }
+      Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: false } }) do
+        expect(wirer.wire_extension(**wiring)).to include(success: false, reason: :disabled)
       end
     end
 
-    context 'when GAIA is available' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true }) }
-      let(:fake_runner) { Module.new { def think(**) = { success: true } } }
-      let(:fake_phase_wiring) do
-        pw = Module.new
-        allow(pw).to receive(:resolve_runner_class).and_return(fake_runner)
-        pw
-      end
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-        stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
-      end
-
-      it 'succeeds when runner exists and method is defined' do
-        expect(Legion::Gaia::PhaseWiring).to receive(:resolve_runner_class).with(ext_sym: :Test, runner_sym: :Cognition)
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        expect(result[:success]).to be true
-        expect(result[:extension]).to eq('lex-test')
-        expect(result[:phase]).to eq(:working_memory_integration)
-        expect(result[:fn]).to eq(:think)
-      end
-
-      it 'reports a failed rediscovery without claiming a successful wiring' do
-        failure = IOError.new('registry unavailable')
-        allow(fake_registry).to receive(:rediscover).and_raise(failure)
-        expect(wirer).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :rediscover)
-        result = wirer.wire_extension(extension_name: 'lex-test', ext_module: :Test, runner_module: :Cognition, fn: :think,
-                                      phase: :working_memory_integration)
-        expect(result).to include(success: false, reason: :rediscovery_failed)
-        expect(wirer.wiring_status[:wired_count]).to eq(0)
-      end
-
-      it 'triggers rediscovery after wiring' do
-        wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        expect(fake_registry).to have_received(:rediscover)
-      end
-
-      it 'returns the rediscovery result' do
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        expect(result[:rediscovery]).to eq({ rediscovered: true })
-      end
-
-      it 'returns invalid_phase for unknown phase' do
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :nonexistent_phase
-        )
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:invalid_phase)
-      end
-
-      it 'returns runner_not_found when PhaseWiring returns nil' do
-        allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(nil)
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Missing,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:runner_not_found)
-      end
-
-      it 'returns method_not_found when method is not defined on runner' do
-        empty_runner = Module.new
-        allow(fake_phase_wiring).to receive(:resolve_runner_class).and_return(empty_runner)
-        result = wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :nonexistent_method,
-          phase:          :working_memory_integration
-        )
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:method_not_found)
-        expect(result[:method]).to eq(:nonexistent_method)
-      end
-
-      it 'stores the wiring in the registry' do
-        wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        status = wirer.wiring_status
-        expect(status[:wired_count]).to eq(1)
-        expect(status[:extensions]).to have_key('lex-test')
-      end
+    it 'sends the original registration failure to the exception handler' do
+      error = Timeout::Error.new('offline')
+      allocator.probe = ->(**) { raise error }
+      expect(wirer).to receive(:handle_exception).once.with(equal(error), level: :warn, operation: :wire_extension)
+      expect(wirer.wire_extension(**wiring)).to include(success: false, reason: :registration_unavailable)
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
     end
   end
 
-  describe '.unwire_extension' do
-    context 'when extension is not wired' do
-      it 'returns failure with not_wired reason' do
-        result = wirer.unwire_extension(extension_name: 'lex-nonexistent')
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:not_wired)
+  describe 'local verification records' do
+    it 'lets a replacement host register while the previous callback is blocked' do
+      entered = Queue.new
+      resume = Queue.new
+      allocator.probe = lambda do |**|
+        entered << true
+        raise 'callback timed out' unless resume.pop(timeout: 5)
+
+        registered
       end
+      stale = Thread.new { wirer.wire_extension(**wiring) }
+      begin
+        expect(entered.pop(timeout: 5)).to be(true)
+        allocator.probe = host_operation
+        expect(wirer.wire_extension(**wiring)).to include(success: true)
+      ensure
+        resume << true
+        stale.join
+      end
+      expect(stale.value).to include(success: false, reason: :stale_registration)
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 1)
     end
 
-    context 'when extension is wired' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true }) }
-      let(:fake_runner) { Module.new { def think(**) = { success: true } } }
-      let(:fake_phase_wiring) do
-        pw = Module.new
-        allow(pw).to receive(:resolve_runner_class).and_return(fake_runner)
-        pw
+    it 'does not enable a record replaced during a host availability check' do
+      entered = Queue.new
+      resume = Queue.new
+      blocked = false
+      allocator.probe = lambda do |**|
+        if blocked
+          entered << true
+          raise 'availability check timed out' unless resume.pop(timeout: 5)
+        end
+        registered
       end
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-        stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
-
-        wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
+      wirer.wire_extension(**wiring)
+      wirer.disable_extension(extension_name: extension)
+      blocked = true
+      delayed = Thread.new { wirer.enable_extension(extension_name: extension) }
+      begin
+        expect(entered.pop(timeout: 5)).to be(true)
+        blocked = false
+        expect(wirer.unwire_extension(extension_name: extension)).to include(success: true)
+        expect(wirer.wire_extension(**wiring)).to include(success: true)
+        expect(wirer.disable_extension(extension_name: extension)).to include(success: true)
+      ensure
+        resume << true
+        delayed.join
       end
-
-      it 'returns success' do
-        result = wirer.unwire_extension(extension_name: 'lex-test')
-        expect(result[:success]).to be true
-      end
-
-      it 'returns the extension name' do
-        result = wirer.unwire_extension(extension_name: 'lex-test')
-        expect(result[:extension]).to eq('lex-test')
-      end
-
-      it 'returns the unwired phase' do
-        result = wirer.unwire_extension(extension_name: 'lex-test')
-        expect(result[:unwired_phase]).to eq(:working_memory_integration)
-      end
-
-      it 'removes the extension from the registry' do
-        wirer.unwire_extension(extension_name: 'lex-test')
-        status = wirer.wiring_status
-        expect(status[:wired_count]).to eq(0)
-      end
-
-      it 'triggers rediscovery after unwiring' do
-        wirer.unwire_extension(extension_name: 'lex-test')
-        # rediscover called once for wire, once for unwire
-        expect(fake_registry).to have_received(:rediscover).twice
-      end
-    end
-  end
-
-  describe '.disable_extension' do
-    context 'when extension is not wired' do
-      it 'returns failure with not_wired reason' do
-        result = wirer.disable_extension(extension_name: 'lex-nonexistent')
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:not_wired)
-      end
+      expect(delayed.value).to include(success: false, reason: :not_wired)
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 0)
     end
 
-    context 'when extension is wired' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true }) }
-      let(:fake_runner) { Module.new { def think(**) = { success: true } } }
-      let(:fake_phase_wiring) do
-        pw = Module.new
-        allow(pw).to receive(:resolve_runner_class).and_return(fake_runner)
-        pw
+    it 'retains concurrent first registrations for one constructorless receiver' do
+      receiver = Object.new.extend(described_class)
+      ready = Queue.new
+      resume = Queue.new
+      waiting = true
+      targets = [wiring, wiring.merge(phase: :prediction_engine, extension_name: 'lex-agentic-inference')]
+      allocator.probe = lambda do |phase:, **|
+        if waiting
+          ready << true
+          raise 'first registration timed out' unless resume.pop(timeout: 5)
+        end
+        target = targets.find { |row| row[:phase] == phase }
+        registered.merge(phase: phase, extension_name: target[:extension_name])
       end
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-        stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
-
-        wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
+      workers = targets.map { |target| Thread.new { receiver.wire_extension(**target) } }
+      begin
+        workers.each { expect(ready.pop(timeout: 5)).to be(true) }
+      ensure
+        waiting = false
+        workers.each { resume << true }
+        workers.each(&:join)
       end
-
-      it 'returns success' do
-        result = wirer.disable_extension(extension_name: 'lex-test')
-        expect(result[:success]).to be true
-      end
-
-      it 'returns disabled status' do
-        result = wirer.disable_extension(extension_name: 'lex-test')
-        expect(result[:status]).to eq(:disabled)
-      end
-
-      it 'reflects disabled in wiring_status' do
-        wirer.disable_extension(extension_name: 'lex-test')
-        status = wirer.wiring_status
-        expect(status[:enabled_count]).to eq(0)
-        expect(status[:wired_count]).to eq(1)
-      end
-
-      it 'does not trigger rediscovery on disable' do
-        fake_registry.instance_variable_get(:@receive_message_count) || 0
-        wirer.disable_extension(extension_name: 'lex-test')
-        # rediscover was called once for wire_extension; disable should not call it again
-        expect(fake_registry).to have_received(:rediscover).once
-      end
-    end
-  end
-
-  describe '.enable_extension' do
-    context 'when extension is not wired' do
-      it 'returns failure with not_wired reason' do
-        result = wirer.enable_extension(extension_name: 'lex-nonexistent')
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:not_wired)
-      end
+      expect(workers.map(&:value)).to all(include(success: true))
+      expect(receiver.wiring_status[:extensions].keys).to match_array(targets.map { |target| target[:extension_name] })
+      expect(wirer.wiring_status[:extensions]).to be_empty
     end
 
-    context 'when extension is wired and disabled' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true }) }
-      let(:fake_runner) { Module.new { def think(**) = { success: true } } }
-      let(:fake_phase_wiring) do
-        pw = Module.new
-        allow(pw).to receive(:resolve_runner_class).and_return(fake_runner)
-        pw
-      end
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-        stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
-
-        wirer.wire_extension(
-          extension_name: 'lex-test',
-          ext_module:     :Test,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        wirer.disable_extension(extension_name: 'lex-test')
-      end
-
-      it 'returns success' do
-        result = wirer.enable_extension(extension_name: 'lex-test')
-        expect(result[:success]).to be true
-      end
-
-      it 'returns enabled status' do
-        result = wirer.enable_extension(extension_name: 'lex-test')
-        expect(result[:status]).to eq(:enabled)
-      end
-
-      it 'reflects enabled in wiring_status' do
-        wirer.enable_extension(extension_name: 'lex-test')
-        status = wirer.wiring_status
-        expect(status[:enabled_count]).to eq(1)
-      end
-
-      it 'triggers rediscovery on enable' do
-        wirer.enable_extension(extension_name: 'lex-test')
-        # called for wire + enable (not for disable)
-        expect(fake_registry).to have_received(:rediscover).twice
-      end
-    end
-  end
-
-  describe '.wiring_status' do
-    it 'returns success: true with empty registry' do
-      result = wirer.wiring_status
-      expect(result[:success]).to be true
+    it 'also isolates records on a runner receiver created without a constructor' do
+      receiver = Object.new.extend(described_class)
+      expect(receiver.wire_extension(**wiring)).to include(success: true)
+      expect(receiver.wiring_status[:wired_count]).to eq(1)
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
     end
 
-    it 'returns wired_count of zero initially' do
-      result = wirer.wiring_status
-      expect(result[:wired_count]).to eq(0)
+    it 'reports no registrations at startup' do
+      expect(wirer.wiring_status).to include(success: true, scope: :verification, wired_count: 0, enabled_count: 0, extensions: {})
+      expect(wirer.rewire_all(extra: true)).to include(success: true, checked: 0, unavailable: [])
+      expect(wirer.disable_extension(extension_name: extension)).to include(success: false, reason: :not_wired)
+      expect(wirer.enable_extension(extension_name: extension)).to include(success: false, reason: :not_wired)
+      expect(wirer.unwire_extension(extension_name: extension)).to include(success: false, reason: :not_wired)
     end
 
-    it 'returns enabled_count of zero initially' do
-      result = wirer.wiring_status
-      expect(result[:enabled_count]).to eq(0)
+    it 'tracks verification status without changing host subscriptions or running a probe' do
+      stub_const('Legion::Gaia', Module.new)
+      expect(Legion::Gaia).not_to receive(:registry)
+      2.times { expect(wirer.wire_extension(**wiring)[:success]).to be(true) }
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 1)
+      expect(wirer.disable_extension(extension_name: extension)).to include(success: true, extension: extension, status: :disabled)
+      expect(wirer.wiring_status).to include(wired_count: 1, enabled_count: 0)
+      expect(wirer.wiring_status[:extensions][extension][:enabled]).to be(false)
+      expect(wirer.enable_extension(extension_name: extension)).to include(success: true, extension: extension, status: :enabled)
+      expect(wirer.wiring_status[:extensions][extension][:enabled]).to be(true)
+      expect(wirer.rewire_all).to include(success: true, checked: 1, unavailable: [])
+      expect(wirer.unwire_extension(extension_name: extension)).to include(success: true, extension: extension,
+                                                                           unwired_phase: :sensory_processing)
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
+      expect(executions).to be_empty
     end
 
-    it 'returns empty extensions hash initially' do
-      result = wirer.wiring_status
-      expect(result[:extensions]).to be_empty
+    it 'invalidates records when a host goes away or is rebound to an identical descriptor' do
+      wirer.wire_extension(**wiring)
+      allocator.probe = nil
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
+      expect(wirer.rewire_all).to include(success: false, reason: :gaia_not_available)
+      allocator.probe = host_operation
+      expect(wirer.wiring_status[:wired_count]).to eq(0)
+      expect(wirer.rewire_all).to include(success: false, checked: 1, unavailable: [extension])
+      expect(wirer.enable_extension(extension_name: extension)).to include(success: false, reason: :stale_registration)
+      expect(wirer.wire_extension(**wiring)[:success]).to be(true)
+      expect(wirer.wiring_status[:wired_count]).to eq(1)
     end
 
-    it 'ignores unknown keyword arguments' do
-      expect { wirer.wiring_status(extra: true) }.not_to raise_error
-    end
-
-    context 'with entries in registry' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true }) }
-      let(:fake_runner) { Module.new { def think(**) = { success: true } } }
-      let(:fake_phase_wiring) do
-        pw = Module.new
-        allow(pw).to receive(:resolve_runner_class).and_return(fake_runner)
-        pw
-      end
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-        stub_const('Legion::Gaia::PhaseWiring', fake_phase_wiring)
-
-        wirer.wire_extension(
-          extension_name: 'lex-alpha',
-          ext_module:     :Alpha,
-          runner_module:  :Cognition,
-          fn:             :think,
-          phase:          :working_memory_integration
-        )
-        wirer.wire_extension(
-          extension_name: 'lex-beta',
-          ext_module:     :Beta,
-          runner_module:  :Memory,
-          fn:             :think,
-          phase:          :memory_retrieval
-        )
-      end
-
-      it 'returns correct wired_count' do
-        expect(wirer.wiring_status[:wired_count]).to eq(2)
-      end
-
-      it 'returns correct enabled_count when all enabled' do
-        expect(wirer.wiring_status[:enabled_count]).to eq(2)
-      end
-
-      it 'returns extension details in extensions hash' do
-        extensions = wirer.wiring_status[:extensions]
-        expect(extensions).to have_key('lex-alpha')
-        expect(extensions['lex-alpha'][:phase]).to eq(:working_memory_integration)
-        expect(extensions['lex-alpha'][:fn]).to eq(:think)
-        expect(extensions['lex-alpha'][:enabled]).to be true
-        expect(extensions['lex-alpha']).to have_key(:wired_at)
-      end
-
-      it 'does not expose internal fields (ext_module, runner_module)' do
-        extensions = wirer.wiring_status[:extensions]
-        expect(extensions['lex-alpha']).not_to have_key(:ext_module)
-        expect(extensions['lex-alpha']).not_to have_key(:runner_module)
-      end
-
-      it 'reduces enabled_count when one is disabled' do
-        wirer.disable_extension(extension_name: 'lex-alpha')
-        expect(wirer.wiring_status[:enabled_count]).to eq(1)
-      end
-    end
-  end
-
-  describe '.rewire_all' do
-    context 'when GAIA is not available' do
-      before { hide_const('Legion::Gaia') }
-
-      it 'returns failure with gaia_not_available reason' do
-        result = wirer.rewire_all
-        expect(result[:success]).to be false
-        expect(result[:reason]).to eq(:gaia_not_available)
-      end
-    end
-
-    context 'when GAIA is available' do
-      let(:fake_registry) { double('registry', rediscover: { rediscovered: true, count: 5 }) }
-
-      before do
-        fake_gaia = Module.new
-        allow(fake_gaia).to receive(:registry).and_return(fake_registry)
-        stub_const('Legion::Gaia', fake_gaia)
-      end
-
-      it 'returns success: true' do
-        result = wirer.rewire_all
-        expect(result[:success]).to be true
-      end
-
-      it 'triggers rediscovery' do
-        wirer.rewire_all
-        expect(fake_registry).to have_received(:rediscover)
-      end
-
-      it 'returns the rediscovery result' do
-        result = wirer.rewire_all
-        expect(result[:rediscovery]).to eq({ rediscovered: true, count: 5 })
-      end
-
-      it 'ignores unknown keyword arguments' do
-        expect { wirer.rewire_all(extra: true) }.not_to raise_error
-      end
+    it 'checks readiness again when the same host withdraws its registration' do
+      ready = true
+      allocator.probe = ->(**) { registered if ready }
+      wirer.wire_extension(**wiring)
+      ready = false
+      expect(wirer.wiring_status[:enabled_count]).to eq(0)
+      expect(wirer.rewire_all).to include(success: false, checked: 1, unavailable: [extension])
     end
   end
 end

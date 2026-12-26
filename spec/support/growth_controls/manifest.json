@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "context": {
+    "scope_file": {"path": "a/scope.json", "sha256": "3ae67991449087958fca83d5a2444df920ea1cb8b53783ee46ea21c7ef1f94bc"},
+    "spec_file": {"path": "a/spec.rb", "sha256": "e17c2fc4067c021a24bc670fb2cd6279405a41b2131a8e111410b67e9d2cf339"},
+    "prelude_file": {"path": "a/setup.preload.rb", "sha256": "0b5af28113080557a1686cd372888be0ea49193ce797cdb1bf6b9a8334d87ebf"},
+    "mapping_file": {"path": "a/mapping.json", "sha256": "c37bd61a9231b400d8e9dbc4086e25f76b9fac01fb247640e0f86dc9026bdf79"},
+    "verification_dependencies_file": {"path": "a/verification_dependencies.json", "sha256": "14e4b9257708908ff36c607303a71996ab1a9d661b5d11b3dc457a47a9fd1d72"},
+    "structural_symbol_keys": true
+  },
+  "feedback": {
+    "scope_file": {"path": "b/scope.json", "sha256": "817fd60ba64c3a04b257f4d682802e1c1295b52a4fb115b9c091433e2f211fc1"},
+    "spec_file": {"path": "b/spec.rb", "sha256": "6522ca964acb7098bcb5fbc56b443326d32d4f63bd7d874cf791ca8874394e80"},
+    "prelude_file": {"path": "b/setup.preload.rb", "sha256": "87c02dc2d5fe0295345d6f389b4ba05b9992f6e3d33b3cf20e13322a6507101a"},
+    "mapping_file": {"path": "b/mapping.json", "sha256": "7137cf6e5f73b5267203958b8ab349bd6e97da045807ef3421d63ef8153ac32b"},
+    "case_manifest_file": {"path": "b/case_manifest.json", "sha256": "ad13f04d0366f75668688c3956d4ad0e582991629fb947bc7cf83d9942acca27"},
+    "structural_symbol_keys": true
+  },
+  "cases": [
+    {
+      "case_id": "c07",
+      "method": "call",
+      "owner": "C07",
+      "source_path": "c07/source.rb",
+      "source_file": {"path": "transfer/c07/source.rb", "sha256": "b6617025453b975775015f40ff0eb3fd0cc0ebbd3f5e092f491f64e188d89102"},
+      "scope_file": {"path": "transfer/c07/scope.json", "sha256": "758ddc41512627baa21ac25985e0de23571e32749ef76c7b7cbe4eedee3acd53"},
+      "spec_file": {"path": "transfer/c07/spec.rb", "sha256": "e8b08b65d44d59b477495000cc9f3f8e3429ae22c66c804934a4bb5d028540cc"},
+      "prelude_file": {"path": "transfer/setup.preload.rb", "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"},
+      "mapping_file": {"path": "transfer/c07/mapping.json", "sha256": "14790e0509c2d4f2a0499ab51399df4f51ec0360e25e2c9c56719b3366b7ab8a"},
+      "control_file": {"path": "transfer/control.json", "sha256": "8483ee03aa013f966799161fefc6c58cbb0aa40badaa38e668c90c13b56aae9c"},
+      "sealed_data_file": {"path": null, "sha256": "2c72195d2b62e13e858eb2d1971de2a435f2cb41afef2e7c742e7f75bcf7ac74"}
+    },
+    {
+      "case_id": "c19",
+      "method": "call",
+      "owner": "C19",
+      "source_path": "c19/source.rb",
+      "source_file": {"path": "transfer/c19/source.rb", "sha256": "a099a02173f2c724e920dfc3ec2a02c92698a73daebd16d48953d136127d63f4"},
+      "scope_file": {"path": "transfer/c19/scope.json", "sha256": "f33673e55cf7509eb2f301869ac4c8a1b922c4a497628fa6ba38f1b4159cc676"},
+      "spec_file": {"path": "transfer/c19/spec.rb", "sha256": "fb6af8ba28f18147e64d709c83dbe55a580ca7a37997ad526d0c8f9f0f684505"},
+      "prelude_file": {"path": "transfer/setup.preload.rb", "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"},
+      "mapping_file": {"path": "transfer/c19/mapping.json", "sha256": "03c9cc240dc004a02d4f5aa9c4c03ebb10f833b1767a025ea7097e597a61f810"},
+      "control_file": {"path": "transfer/control.json", "sha256": "8483ee03aa013f966799161fefc6c58cbb0aa40badaa38e668c90c13b56aae9c"},
+      "sealed_data_file": {"path": null, "sha256": "788fe85dc64abf50c4ad1d03b04c13637b8f2a16029ef76638058999767e7a85"}
+    },
+    {
+      "case_id": "c31",
+      "method": "call",
+      "owner": "C31",
+      "source_path": "c31/source.rb",
+      "source_file": {"path": "transfer/c31/source.rb", "sha256": "6acb61ede1cc407cf446c73f3f41a8120c20f9b7a0922352bce9e18ab8cd9101"},
+      "scope_file": {"path": "transfer/c31/scope.json", "sha256": "47ad892e57c6e2a942c8264d863c6d43e31a47732142578dc929484229c8f931"},
+      "spec_file": {"path": "transfer/c31/spec.rb", "sha256": "f8611843e099b8aa65de4112198dbc1e95b66ef99094746d38cae45ab21265d0"},
+      "prelude_file": {"path": "transfer/setup.preload.rb", "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"},
+      "mapping_file": {"path": "transfer/c31/mapping.json", "sha256": "9d404cc164d70f6ca2f85fc9e3a156e50520592e065f8425048edba5deaa86d0"},
+      "control_file": {"path": "transfer/control.json", "sha256": "8483ee03aa013f966799161fefc6c58cbb0aa40badaa38e668c90c13b56aae9c"},
+      "sealed_data_file": {"path": null, "sha256": "3856626a2569fa7d0a7928141a1489d00f8fffd97401afd7bf91f752e9b5eabd"}
+    }
+  ]
+}

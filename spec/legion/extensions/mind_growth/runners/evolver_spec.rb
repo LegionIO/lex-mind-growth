@@ -4,7 +4,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
   subject(:evolver) { described_class }
 
   before do
-    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil)
+    Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil)
     evolver.instance_variable_set(:@status_store, nil)
     evolver.instance_variable_set(:@replacement_map, nil)
   end
@@ -170,11 +170,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       it 'attributes the service request and reads a native response without another model call' do
         client = "lex-mind-growth/#{Legion::Extensions::MindGrowth::VERSION}"
         response = double('native response', message: { content: '["review the budget"]' })
-        expect(Legion::LLM).to receive(:chat).once.with(
-          message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [], tool_choice: { mode: :none },
+        expect(evolver.log).to receive(:unknown).once.with(a_string_including('operation=llm_suggestions api=chat input_bytes=', 'lex-low')).ordered
+        request = hash_including(
+          message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [],
+          tool_choice: { mode: :none }, model: nil, provider: nil, tier: nil, escalate: false,
           caller: hash_including(class: described_class.name, client: client, user_agent: client,
                                  requested_by: hash_including(type: :service, credential: :internal))
-        ).and_return(response)
+        )
+        expect(Legion::LLM).to receive(:chat).once.with(request).ordered.and_return(response)
         expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to eq(['review the budget'])
       end
 
@@ -182,6 +185,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
         failure = IOError.new('disconnected')
         allow(Legion::LLM).to receive(:chat).and_raise(failure)
         expect(evolver).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :llm_suggestions, extension_name: 'lex-low')
+        expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
+      end
+
+      it 'warns about unusable model content and preserves the fallback' do
+        allow(Legion::LLM).to receive(:chat).and_return({ content: '  ' })
+        expect(evolver.log).to receive(:warn).with(a_string_including('operation=llm_suggestions', 'reason=missing_or_invalid_content', 'duration_ms='))
         expect(evolver.propose_improvement(extension: low_ext)[:suggestions]).to include('add error handling and input validation')
       end
 
@@ -205,8 +214,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       end
 
       it 'handles native hash responses without requiring ask' do
-        allow(Legion::LLM).to receive(:started?).and_return(true)
-        allow(Legion::LLM).to receive(:chat).and_return({ content: '["reduce latency"]' })
+        allow(Legion::LLM).to receive_messages(started?: true, chat: { content: '["reduce latency"]' })
 
         result = evolver.propose_improvement(extension: low_ext)
 
@@ -214,8 +222,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       end
     end
 
-    it 'falls back to heuristic suggestions when LLM is unavailable' do
-      hide_const('Legion::LLM')
+    it 'falls back to heuristic suggestions when the LLM service is stopped' do
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      expect(Legion::LLM).not_to receive(:chat)
       result = evolver.propose_improvement(extension: low_ext)
       expect(result[:suggestions]).to be_an(Array)
       expect(result[:suggestions]).not_to be_empty

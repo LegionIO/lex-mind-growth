@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'ripper'
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/cognitive_models'
@@ -21,34 +23,41 @@ module Legion
 
           extend self
 
+          @proposal_store = Concurrent::AtomicReference.new
+
           def analyze_gaps(existing_extensions: nil, **)
-            extensions    = existing_extensions || current_extensions
-            analysis      = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.gap_analysis(extensions)
-            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(analysis)
-            log.debug "[mind_growth:proposer] gap analysis: #{recommendations.size} recommendations"
+            profile = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.profile(existing_extensions: existing_extensions)
+            recommendations = Legion::Extensions::MindGrowth::Helpers::CognitiveModels.recommend_from_gaps(gap_results: profile[:models])
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
             limit = proposals[:recommendation_limit]
-            { success: true, models: analysis, recommendations: recommendations.first(limit) }
+            log.debug do
+              "operation=analyze_gaps extensions=#{profile[:total_extensions]} models=#{profile[:models].size} " \
+                "recommendations=#{recommendations.size} source=#{profile[:inventory_source]} limit=#{limit}"
+            end
+            profile.merge(success: true, recommendations: recommendations.first(limit))
           end
 
-          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, **)
+          def propose_concept(category: nil, description: nil, name: nil, enrich: nil, helpers: nil, runner_methods: nil, **)
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)
+            declaration = declared_interface(helpers: helpers, runner_methods: runner_methods, enrich: enrich)
+            return { success: false, error: :invalid_declaration } if declaration == false
+
             enrich = proposals[:enrich] if enrich.nil?
             cat          = category&.to_sym || suggest_category(targets: proposals[:target_distribution])
             gem_name     = name || "lex-#{SecureRandom.hex(4)}"
             mod_name     = derive_module_name(gem_name)
             desc         = description || "Proposed #{cat} extension"
 
-            redundancy = check_redundancy(gem_name, desc)
+            redundancy = check_redundancy(gem_name, desc, semantic: declaration.nil?)
             if redundancy[:redundant]
               log.info "[mind_growth:proposer] rejected redundant: #{gem_name} (#{redundancy[:score]})"
               return { success: false, error: :redundant, similar_to: redundancy[:similar_to],
                        score: redundancy[:score] }
             end
 
-            enrichment = enrich ? enrich_proposal(gem_name, cat, desc) : {}
+            enrichment = declaration || (enrich ? enrich_proposal(gem_name, cat, desc) : {})
 
             proposal = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
               name:           gem_name,
@@ -62,7 +71,7 @@ module Legion
               origin:         :manual
             )
             proposal_store.store(proposal)
-            log.info "[mind_growth:proposer] proposed: #{proposal.name} (#{cat})"
+            log.info "operation=propose_concept proposal_id=#{proposal.id} extension=#{proposal.name} category=#{cat} status=#{proposal.status}"
             { success: true, proposal: proposal.to_h }
           end
 
@@ -70,15 +79,18 @@ module Legion
             proposal = proposal_store.get(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
+            score_source = scores ? :supplied : :model
             eval_scores = scores || score_with_llm(proposal)
             unless eval_scores
               proposals = settings[:proposals]
               validate_proposals!(proposals: proposals)
+              score_source = :fallback
               eval_scores = Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |key| [key, proposals[:fallback_score]] }
+              log.debug { "operation=evaluate_proposal proposal_id=#{proposal_id} reason=no_model_scores fallback_score=#{proposals[:fallback_score]}" }
             end
-            proposal.evaluate!(eval_scores)
+            proposal.evaluate!(scores: eval_scores, score_source: score_source)
             proposal_store.update(proposal)
-            log.info "[mind_growth:proposer] evaluated #{proposal.name}: #{proposal.status}"
+            log.info "operation=evaluate_proposal proposal_id=#{proposal_id} extension=#{proposal.name} status=#{proposal.status} score_source=#{score_source}"
             { success: true, proposal: proposal.to_h, approved: proposal.status == :approved,
               auto_approved: proposal.auto_approvable? }
           end
@@ -90,33 +102,98 @@ module Legion
               limit = limits[:list_limit]
             end
             proposals = status ? proposal_store.by_status(status).first(limit) : proposal_store.recent(limit: limit)
+            log.debug { "operation=list_proposals status=#{status || :all} limit=#{limit} returned=#{proposals.size}" }
             { success: true, proposals: proposals.map(&:to_h), count: proposals.size }
           end
 
           def proposal_stats(**)
-            { success: true, stats: proposal_store.stats }
+            stats = proposal_store.stats
+            log.debug { "operation=proposal_stats total=#{stats[:total]} statuses=#{stats[:by_status]}" }
+            { success: true, stats: stats }
           end
 
           def get_proposal_object(id)
-            proposal_store.get(id)
+            proposal = proposal_store.get(id)
+            log.debug { "operation=get_proposal_object proposal_id=#{id} found=#{!proposal.nil?}" }
+            proposal
           end
 
           def persist_proposal(proposal)
+            log.debug { "operation=persist_proposal proposal_id=#{proposal.id} status=#{proposal.status}" }
             proposal_store.update(proposal)
           end
 
           private
 
-          def proposal_store
-            @proposal_store ||= Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
+          def declared_interface(helpers:, runner_methods:, enrich:)
+            return if helpers.nil? && runner_methods.nil?
+            return false unless enrich == false
+
+            helper_rows = declared_helpers(values: helpers.nil? ? [] : helpers)
+            runner_rows = declared_methods(values: runner_methods.nil? ? [] : runner_methods)
+            return false unless helper_rows && runner_rows && (helper_rows.any? || runner_rows.any?)
+
+            { helpers: helper_rows, runner_methods: runner_rows }
           end
 
-          def current_extensions
-            if defined?(Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS)
-              Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS
-            else
-              []
+          def declared_helpers(values:)
+            return unless values.is_a?(Array)
+
+            rows = values.map do |value|
+              item = declaration_fields(value: value, allowed: %i[name methods])
+              next unless item && declaration_name?(value: item[:name])
+
+              methods = declared_methods(values: item.fetch(:methods, []))
+              { name: item[:name].dup, methods: methods } if methods
             end
+            rows if unique_declaration?(rows: rows)
+          end
+
+          def declared_methods(values:)
+            return unless values.is_a?(Array)
+
+            rows = values.map do |value|
+              item = declaration_fields(value: value, allowed: %i[name params])
+              next unless item && declaration_name?(value: item[:name])
+
+              params = item.fetch(:params, [])
+              next unless params.is_a?(Array) && params.uniq == params && params.all? { |name| declaration_parameter?(value: name) }
+
+              { name: item[:name].dup, params: params.map(&:dup) }
+            end
+            rows if unique_declaration?(rows: rows)
+          end
+
+          def declaration_fields(value:, allowed:)
+            return unless value.is_a?(Hash) && value.keys.all? { |key| key.is_a?(String) || key.is_a?(Symbol) }
+
+            keys = value.keys.map(&:to_sym)
+            return unless keys.uniq.size == keys.size && keys.include?(:name) && (keys - allowed).empty?
+
+            value.transform_keys(&:to_sym)
+          end
+
+          def unique_declaration?(rows:)
+            rows.none?(nil) && rows.map { |row| row[:name] }.uniq.size == rows.size
+          end
+
+          def declaration_name?(value:)
+            value.is_a?(String) && value.ascii_only? && value.match?(/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/) &&
+              Ripper.lex(value).dig(0, 1) == :on_ident
+          end
+
+          def declaration_parameter?(value:)
+            value.is_a?(String) && value.ascii_only? && value.match?(/\A[a-z_][a-z0-9_]*\z/) && Ripper.lex(value).dig(0, 1) == :on_ident
+          end
+
+          def proposal_store
+            current = @proposal_store.get
+            return current if current
+
+            # A slow initial rehydration must never replace a live store.
+            created = Legion::Extensions::MindGrowth::Helpers::ProposalStore.new
+            @proposal_store.compare_and_set(nil, created)
+            @proposal_store.get
           end
 
           def derive_module_name(gem_name)
@@ -141,7 +218,7 @@ module Legion
           end
 
           def enrich_proposal(name, category, description)
-            return {} unless llm_available?
+            return {} unless llm_connected?
 
             data = model_json(
               prompt: enrichment_prompt(name, category, description),
@@ -178,7 +255,7 @@ module Legion
           end
 
           def score_with_llm(proposal)
-            return nil unless llm_available?
+            return nil unless llm_connected?
 
             data = model_json(
               prompt: scoring_prompt(proposal),
@@ -221,18 +298,19 @@ module Legion
             PROMPT
           end
 
-          def check_redundancy(name, description)
+          def check_redundancy(name, description, semantic: true)
             existing = proposal_store.all
             return { redundant: false } if existing.empty?
 
             exact = existing.find { |p| p.name == name }
             return { redundant: true, similar_to: exact.name, score: 1.0 } if exact
+            return { redundant: false } unless semantic
 
             check_redundancy_with_llm(name, description, existing) || { redundant: false }
           end
 
           def check_redundancy_with_llm(name, description, existing)
-            return nil unless llm_available?
+            return nil unless llm_connected?
 
             proposals = settings[:proposals]
             validate_proposals!(proposals: proposals)

@@ -15,6 +15,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Composer do
   # ─── add_composition ──────────────────────────────────────────────────────
 
   describe '.add_composition' do
+    it 'correlates each client change to a single rule ID without claiming a duplicate removal' do
+      client = Legion::Extensions::MindGrowth::Client.new
+      allow(composer.log).to receive(:info)
+      rule = client.add_composition(source_extension: 'lex-a', output_key: :result, target_extension: 'lex-b', target_method: :process)
+      expect(client.remove_composition(rule_id: rule[:rule_id])).to eq(success: true)
+      expect(client.remove_composition(rule_id: rule[:rule_id])).to eq(success: false)
+      expect(composer.log).to have_received(:info).once.with(a_string_including('operation=add_composition', "rule_id=#{rule[:rule_id]}",
+                                                                                'source=lex-a key=result target=lex-b method=process'))
+      expect(composer.log).to have_received(:info).once.with(a_string_including('operation=remove_composition', "rule_id=#{rule[:rule_id]}"))
+    end
+
     it 'returns success: true' do
       result = add_comp
       expect(result[:success]).to be true
@@ -185,7 +196,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Composer do
 
     it 'each suggestion includes rationale' do
       result = composer.suggest_compositions(extensions: [perception_ext, cognition_ext])
-      result[:suggestions].each { |s| expect(s).to have_key(:rationale) }
+      expect(result[:suggestions]).to all(have_key(:rationale))
     end
 
     it 'returns count: 0 for empty extensions' do
