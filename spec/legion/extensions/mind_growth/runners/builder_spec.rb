@@ -563,6 +563,20 @@ total_files: 1 })
                                                 maximum_attempts: 1, max_tokens: 65_536)
       end
 
+      it 'forwards the configured local route and budget to FromGap through the public build' do
+        route = { provider: :vllm, instance: :local, model: 'local-codegen' }
+        Legion::Settings.with_overlay(extensions: { mind_growth: {
+                                        local_verification: { enrollment: { route: route } },
+                                        canary_limits:      { output_tokens: 65_536 }
+                                      } }) do
+          builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
+        end
+
+        expect(from_gap_calls).to include(include(file_path: a_string_ending_with('example.rb'),
+                                                  provider: :vllm, instance: :local, model: 'local-codegen',
+                                                  maximum_attempts: 1, max_tokens: 65_536))
+      end
+
       it 'includes proposal context in call' do
         allow(Legion::Extensions::Codegen::Runners::FromGap).to receive(:implement_stub)
           .and_return({ success: true, code: generated_code, file_path: 'test.rb' })

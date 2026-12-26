@@ -3,6 +3,7 @@
 ## [0.3.48] - 2026-12-26
 ### Fixed
 - Pin the PR238 release head verified green across RSpec, RuboCop, security, dependency, lint and release checks.
+- Cover the configured local route and 65,536-token budget at the public Builder-to-Codegen boundary.
 
 ## [0.3.47] - 2026-12-26
 ### Fixed
