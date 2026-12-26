@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.46] - 2026-12-26
+### Fixed
+- Pin the verified Legion LLM conversion release that preserves max-token, local-instance, and single-attempt routing fields end to end.
+
 ## [0.3.45] - 2026-12-26
 ### Fixed
 - Pin the final Legion LLM security release with full route and output-budget forwarding, preserving the enrolled local Codegen contract.
