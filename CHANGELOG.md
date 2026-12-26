@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.51] - 2026-12-26
+### Added
+- Persist the owner's decision for a terminally held successor as a decision-channel receipt (`successor-owner-decision.json`), bound to the exact held verification identity. One decision per held verification (dedup via exclusive create), stale answers (a different verification identity) are rejected, and the held receipt is never modified. Recording a decision does not admit a new episode; new-episode admission stays closed until grounded check generation, freezing, and episode start are implemented.
+
 ## [0.3.50] - 2026-12-26
 ### Fixed
 - Guard the require-time adoption probe when the extension is disabled.
