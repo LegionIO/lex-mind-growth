@@ -443,7 +443,7 @@ total_files: 1 })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::LLM).to have_received(:chat)
           .with(hash_including(system: a_string_including('Ruby code generator'), debate: false, tools: [],
-                               tool_choice: { mode: :none }))
+                               tool_choice: { mode: :none })).at_least(:once)
       end
 
       it 'includes proposal description in prompt' do

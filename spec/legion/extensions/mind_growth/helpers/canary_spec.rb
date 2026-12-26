@@ -16,7 +16,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     { repository: 'example/project', source: 'operator', base_revision: 'b' * 40,
       objective: 'Correct the failed expectation.', files: manifest }
   end
-  let(:growth) { { autonomous_build: true, base_path: @root, canary: scope } }
+  let(:growth) do
+    { autonomous_build: true, base_path: @root, canary: scope,
+      canary_limits: { max_files: 6, max_edits: 16, input_bytes: 131_072, output_bytes: 65_536,
+                       output_tokens: 65_536, max_revisions: 1, max_recovery_attempts: 1 } }
+  end
 
   around do |example|
     Dir.mktmpdir('growth-canary', Etc.systmpdir) do |dir|
