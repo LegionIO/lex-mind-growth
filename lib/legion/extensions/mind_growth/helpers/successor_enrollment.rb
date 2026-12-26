@@ -43,6 +43,147 @@ module Legion
               output.between?(1, effective) && route.all? { |key, value| actual[key].to_s == value }
           end
 
+          EPISODE_MARKER = 'successor-a-episode.json'
+          EPISODE_HELD = 'successor-a-held.json'
+
+          def self.continuation(job:, root:)
+            request = job.dig(:local_verification, :request)
+            return { status: :held, reason: :invalid_successor_job } unless request.is_a?(Hash)
+
+            held = read_episode_file(root: root, name: EPISODE_HELD)
+            return held.merge(status: :held, reason: held[:reason].to_sym) if held
+
+            marker = read_episode_file(root: root, name: EPISODE_MARKER)
+            if marker
+              fresh = marker[:request]
+              return persist_episode_hold(root: root, reason: :invalid_successor_episode) unless valid_episode_marker?(marker: marker, request: request)
+
+              rejection = rejected_record(root: root, request: fresh)
+              if rejection
+                return persist_episode_hold(root: root, reason: :continuation_rejected,
+                                            reference: rejection[:reference])
+              end
+
+              return { status: :derived, job: continuation_job(job: job, reference: marker[:reference]).merge(
+                local_verification: job[:local_verification].merge(request: fresh)
+              ) }
+            end
+
+            rejection = rejected_record(root: root, request: request)
+            return { status: :unchanged, job: job } unless rejection
+            if request.key?(:rejected_history)
+              return persist_episode_hold(root: root, reason: :nested_rejected_history,
+                                          reference: rejection[:reference])
+            end
+
+            reference = rejection[:reference]
+            fresh = request.merge(run_id: "a-#{reference.fetch(:id)}", rejected_history: reference)
+            marker = { reference: reference, request: fresh }
+            write_episode_file(root: root, name: EPISODE_MARKER, value: marker)
+            { status: :derived, job: job.merge(local_verification: job[:local_verification].merge(request: fresh)) }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError => e
+            { status: :held, reason: :successor_episode_unavailable, error: e.message }
+          end
+
+          def self.rejected_record(root:, request:)
+            codec = new
+            paths = Dir.glob(File.join(root, 'verification-record-*.json'))
+            matches = paths.filter_map do |path|
+              bytes = File.binread(path)
+              record = codec.json_load(bytes)
+              id = File.basename(path).delete_prefix('verification-record-').delete_suffix('.json')
+              next unless id.match?(/\A[0-9a-f]{64}\z/) && record.is_a?(Hash) && record[:verification_id] == id
+              next unless Digest::SHA256.hexdigest(codec.json_dump(record.except(:verification_id))) == id
+              next unless record[:binding].is_a?(Hash) && record[:binding][:request] == request
+              next unless rejected_record?(record: record)
+              next if !request.key?(:rejected_history) && !original_evaluation?(root: root, record: record, request: request)
+
+              { reference: { kind: 'verification', id: id, record_sha256: Digest::SHA256.hexdigest(bytes) } }
+            end
+            matches.one? ? matches.first : nil
+          end
+
+          def self.original_evaluation?(root:, record:, request:)
+            parent = record.dig(:binding, :admission, :parent)
+            return false unless parent.is_a?(Hash) && parent[:kind] == 'evaluation' &&
+                                parent[:id].to_s.match?(/\A[0-9a-f]{64}\z/)
+
+            path = File.join(root, "evaluation-record-#{parent[:id]}.json")
+            return false unless File.file?(path) && File.realpath(path) == path
+
+            codec = new
+            bytes = File.binread(path)
+            evaluation = codec.json_load(bytes)
+            evaluation.is_a?(Hash) && evaluation[:evaluation_id] == parent[:id] &&
+              Digest::SHA256.hexdigest(codec.json_dump(evaluation.except(:evaluation_id))) == parent[:id] &&
+              evaluation[:classification] == 'independent_baseline' && evaluation.dig(:binding, :request) == request &&
+              !request.key?(:rejected_history)
+          end
+
+          def self.rejected_record?(record:)
+            stages = record.dig(:candidate, :stages)
+            stage = stages.is_a?(Hash) && (
+              (stages.dig(:specs, :passed) == false && stages.dig(:specs, :exit_code) == 1 && !stages.key?(:llm_review)) ||
+              (stages.dig(:specs, :passed) == true && stages.dig(:llm_review, :passed) == false && !stages[:llm_review].key?(:error)) ||
+              (stages.dig(:llm_review, :passed) == true && stages.dig(:quality_gate, :pass) == false)
+            )
+            record[:classification] == 'model_generated_repair' && record[:approved] == false &&
+              [true, false].include?(record[:qualified]) && record.dig(:execution_custody, :passed) == true &&
+              record.dig(:candidate, :passed) == false && %w[revise reject].include?(record.dig(:candidate, :verdict)) && stage
+          end
+
+          def self.valid_episode_marker?(marker:, request:)
+            reference = marker[:reference]
+            fresh = marker[:request]
+            marker.is_a?(Hash) && reference.is_a?(Hash) && reference.keys.sort == %i[id kind record_sha256] &&
+              reference[:kind] == 'verification' && reference.values_at(:id, :record_sha256).all? do |value|
+                                                      value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
+                                                    end &&
+              fresh.is_a?(Hash) && fresh[:rejected_history] == reference && fresh[:run_id].is_a?(String) &&
+              fresh[:run_id] != request[:run_id] && fresh[:trial_id] == request[:trial_id]
+          end
+
+          def self.read_episode_file(root:, name:)
+            path = File.join(root, name)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            value = new.json_load(File.binread(path))
+            value if value.is_a?(Hash)
+          end
+
+          def self.write_episode_file(root:, name:, value:)
+            path = File.join(root, name)
+            return if File.exist?(path)
+
+            File.open(path, 'wx', 0o600) { |file| file.write(new.json_dump(value)) }
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :warn, operation: :write_successor_episode)
+            nil
+          end
+
+          def self.persist_episode_hold(root:, reason:, reference: nil)
+            value = { success: false, status: :held, reason: reason }
+            value[:reference] = reference if reference
+            write_episode_file(root: root, name: EPISODE_HELD, value: value)
+            value
+          end
+
+          class << self
+            private :read_episode_file, :write_episode_file, :persist_episode_hold, :rejected_record, :rejected_record?,
+                    :valid_episode_marker?
+          end
+
+          # The startup job is immutable. Build the later A job from its
+          # original pins, never from paths or controls copied out of a receipt.
+          def self.continuation_job(job:, reference:)
+            policy = job.fetch(:local_verification)
+            request = policy.fetch(:request)
+            raise ArgumentError, 'cannot import nested repair history' if request.key?(:rejected_history)
+
+            fresh = request.merge(run_id: "a-#{reference.fetch(:id)}", rejected_history: reference)
+            job.merge(local_verification: policy.merge(request: fresh))
+          end
+
           def build(configured:, defaults:, **)
             @enrollment = configured.dig(:local_verification, :enrollment)
             return defaults unless @enrollment.is_a?(Hash) && configured[:enabled] != false &&
