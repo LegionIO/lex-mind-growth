@@ -34,8 +34,7 @@ module Legion
             # Builds a record from the given arguments plus prev_record_hash
             # (nil for the first record in a chain).
             # Raises RecordError on any invalid field.
-            # rubocop:disable Metrics/ParameterLists
-            def build(generation_id:, parent_generation_id:, base_snapshot_digest:, selection_ref:,
+            def build(generation_id:, parent_generation_id:, base_snapshot_digest:, selection_ref:, # rubocop:disable Metrics/ParameterLists
                       approval_ref:, restart_proof_ref:, rollback_target:, actor:, now:, prev_record_hash: nil)
               process_fields(
                 generation_id:        generation_id,
@@ -67,7 +66,6 @@ module Legion
               record.freeze
               record
             end
-            # rubocop:enable Metrics/ParameterLists
 
             # Re-hashes a record and raises RecordError if the stored digest
             # does not match the canonical recomputation.

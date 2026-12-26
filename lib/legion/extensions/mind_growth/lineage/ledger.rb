@@ -12,8 +12,7 @@ module Legion
             @path = ::File.expand_path(path.to_s)
           end
 
-          # rubocop:disable Metrics/ParameterLists
-          def append_record(generation_id:, parent_generation_id:, base_snapshot_digest:, selection_ref:,
+          def append_record(generation_id:, parent_generation_id:, base_snapshot_digest:, selection_ref:, # rubocop:disable Metrics/ParameterLists
                             approval_ref:, restart_proof_ref:, rollback_target:, actor:, now: ::Time.now)
             records = read
             previous = records.last
@@ -36,7 +35,6 @@ module Legion
             append_line(record)
             record[:record_hash]
           end
-          # rubocop:enable Metrics/ParameterLists
 
           def read
             return [] unless ::File.exist?(path)
