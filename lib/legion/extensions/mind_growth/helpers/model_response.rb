@@ -36,7 +36,8 @@ module Legion
             log.unknown "action=gaia_llm_call source=lex-mind-growth operation=#{operation} api=chat input_bytes=#{prompt.bytesize} " \
                         "phase=#{caller[:phase]} context=#{context}"
             response = llm_chat(
-              prompt, instructions: system, caller: caller, intent: intent
+              message: prompt, system: system, caller: caller, intent: intent, debate: false,
+              tools: [], tool_choice: { mode: :none }
             )
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
             message = response.is_a?(Hash) ? response : response&.message

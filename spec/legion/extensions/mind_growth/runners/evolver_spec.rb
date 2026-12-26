@@ -172,8 +172,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
         response = double('native response', message: { content: '["review the budget"]' })
         expect(evolver.log).to receive(:unknown).once.with(a_string_including('operation=llm_suggestions api=chat input_bytes=', 'lex-low')).ordered
         request = hash_including(
-          message: a_kind_of(String), system: a_string_including('JSON'), tools: [],
-          model: nil, provider: nil, tier: nil, escalate: false,
+          message: a_kind_of(String), system: a_string_including('JSON'), intent: nil, debate: false, tools: [],
+          tool_choice: { mode: :none }, model: nil, provider: nil, tier: nil, escalate: false,
           caller: hash_including(class: described_class.name, client: client, user_agent: client,
                                  requested_by: hash_including(type: :service, credential: :internal))
         )
