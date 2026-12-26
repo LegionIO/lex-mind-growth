@@ -265,7 +265,16 @@ module Legion
               return terminal_reactor_rejection(trace: trace) unless receipt.is_a?(Hash) && receipt[:success] == true
             end
 
-            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job) do
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return failure(trace, :successor_workspace_unavailable) unless workspace[:success]
+
+            continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.continuation(
+              job: job, root: workspace[:path]
+            )
+            return terminal_reactor_rejection(trace: trace, reason: continuation[:reason]) if continuation[:status] == :held
+
+            active_job = continuation.fetch(:job)
+            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
               run_baseline_verification(trace: trace)
             end
           end
@@ -303,10 +312,10 @@ module Legion
             comparison.merge(trace: trace)
           end
 
-          def terminal_reactor_rejection(trace:)
+          def terminal_reactor_rejection(trace:, reason: :baseline_generation_required)
             trace[:completed_at] = Time.now.utc
-            trace[:failure_reason] = :terminal_rejection
-            { success: false, status: :terminal_rejection, error: :baseline_generation_required, trace: trace }
+            trace[:failure_reason] = reason
+            { success: false, status: :terminal_rejection, error: reason, trace: trace }
           end
 
           def finish_cycle(trace:, proposed:)

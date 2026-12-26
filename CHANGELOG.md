@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.49] - 2026-12-26
+### Fixed
+- Continue an enrolled baseline once from a verified rejection. Pin its receipt in `successor-a-episode.json`, keep the frozen controls, and park a rejected continuation in `successor-a-held.json` instead of replaying a spent repair on every tick.
+
 ## [0.3.48] - 2026-12-26
 ### Fixed
 - Pin the PR238 release head verified green across RSpec, RuboCop, security, dependency, lint and release checks.

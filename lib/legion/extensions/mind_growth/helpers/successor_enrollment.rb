@@ -13,6 +13,7 @@ module Legion
         # selector has authenticated the worker's complete implementation.
         class SuccessorEnrollment
           include Legion::JSON::Helper
+          include Legion::Logging::Helper
 
           ROOT = File.realpath('../../../../..', __dir__)
           CONTROLS = File.join(ROOT, 'spec/support/growth_controls')
