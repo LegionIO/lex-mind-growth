@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.48] - 2026-12-26
+### Fixed
+- Pin the PR238 release head verified green across RSpec, RuboCop, security, dependency, lint and release checks.
+
 ## [0.3.47] - 2026-12-26
 ### Fixed
 - Pin the coherent PR238 Legion LLM publication containing the security, local-budget, and native request-conversion fixes.
