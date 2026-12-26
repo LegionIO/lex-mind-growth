@@ -528,10 +528,13 @@ total_files: 1 })
 
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-codegen-test-#{SecureRandom.hex(4)}") }
       let(:generated_code) { "# frozen_string_literal: true\n\nmodule Impl; end\n" }
+      let(:from_gap_calls) { [] }
 
       before do
+        calls = from_gap_calls
         from_gap_mod = Module.new do
-          def self.implement_stub(file_path:, **)
+          define_singleton_method(:implement_stub) do |file_path:, **kwargs|
+            calls << { file_path: file_path, **kwargs }
             { success: true, code: "# frozen_string_literal: true\n\nmodule Impl; end\n", file_path: file_path }
           end
         end
@@ -553,13 +556,11 @@ total_files: 1 })
       after { FileUtils.rm_rf(ext_dir) }
 
       it 'delegates to FromGap.implement_stub with the pinned route budget' do
-        allow(Legion::Extensions::Codegen::Runners::FromGap).to receive(:implement_stub)
-          .and_return({ success: true, code: generated_code, file_path: 'test.rb' })
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
-        expect(builder.send(:codegen_options)).to eq(provider: nil, instance: nil, model: nil,
-                                                     maximum_attempts: 1, max_tokens: 65_536)
-        expect(Legion::Extensions::Codegen::Runners::FromGap).to have_received(:implement_stub)
-          .with(hash_including(file_path: a_string_ending_with('example.rb')))
+        expect(from_gap_calls.size).to eq(1)
+        expect(from_gap_calls.first).to include(file_path: a_string_ending_with('example.rb'),
+                                                provider: nil, instance: nil, model: nil,
+                                                maximum_attempts: 1, max_tokens: 65_536)
       end
 
       it 'includes proposal context in call' do
