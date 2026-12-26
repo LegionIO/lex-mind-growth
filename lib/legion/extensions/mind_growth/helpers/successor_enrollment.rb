@@ -17,6 +17,7 @@ module Legion
           ROOT = File.realpath('../../../../..', __dir__)
           CONTROLS = File.join(ROOT, 'spec/support/growth_controls')
           FEATURE_SET = 'mind_growth_context_v1'
+          MAX_OUTPUT_TOKENS = 65_536
           STATEMENTS = { context: [110].freeze, feedback: [201, 202].freeze }.freeze
           INPUTS = { scope: :scope_file, spec: :spec_file, prelude: :prelude_file, suite: :mapping_file }.freeze
           CASE_FILES = %i[spec_file prelude_file mapping_file control_file source_file scope_file sealed_data_file].freeze

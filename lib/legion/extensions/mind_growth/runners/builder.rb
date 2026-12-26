@@ -298,10 +298,9 @@ module Legion
             return { success: false, error: :stale_workspace } unless yield
             return implement_with_model(file_path, proposal, &) unless codegen_from_gap_available?
 
-            result = Legion::Extensions::Codegen::Runners::FromGap.implement_stub(
-              file_path: file_path,
-              context:   proposal_context(proposal)
-            )
+            result = Legion::Extensions::Codegen::Runners::FromGap.implement_stub(file_path: file_path,
+                                                                                  context:   proposal_context(proposal),
+                                                                                  **codegen_options)
             return { success: false, error: result[:error] || result[:reason] } unless result[:success] == true
             return { success: false, error: 'missing model implementation' } unless result[:code].is_a?(String) && !result[:code].strip.empty?
 
