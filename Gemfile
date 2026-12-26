@@ -10,6 +10,7 @@ group :test do
   gem 'rubocop', '~> 1.75'
   gem 'rubocop-legion', '~> 0.1.7'
   gem 'rubocop-rake'
+  gem 'rubocop-rspec'
   gem 'simplecov'
 end
 

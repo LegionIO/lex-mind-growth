@@ -7,8 +7,15 @@
 
 ### Fixed
 - Preserve natural-order builder dependency isolation, immutable growth-control fixtures, and native baseline evidence across cold-load and successor handoffs.
+- Keep isolated transfer workers inert during host discovery. Verify the actual child invocation, grade, source digests and route before accepting a correction.
+- Check both second-generation inputs and arm approvals before transfer, retain identical-edit ties without scoring, and reuse the winning review without another model request. Give an explicit rollback priority over the enrolled cycle.
 
+## [0.3.41] - 2026-12-25
+### Added
+- Track versioned approved source sets with explicit feature scopes and authenticated parent references for selection, cold loading, and rollback, preserving the existing single-source configuration.
+- Carry selected source custody through native baseline and revision verification without granting authority from caller-supplied metadata.
 - Complete the successor-on-base reactor state machine: derive the B request from the loaded generation, dispatch blinded comparisons to Eval, and consume the outcome for adoption or rollback.
+
 ### Fixed
 - Isolate optional Codegen and Exec dependencies in wired-stage builder specs so natural-order runs preserve each context's declared dependency contract.
 
