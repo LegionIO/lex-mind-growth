@@ -7,6 +7,7 @@ require 'concurrent'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/local_adoption_sources'
 
 module Legion
   module Extensions
@@ -18,6 +19,7 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::JSON::Helper
+          include Legion::Extensions::MindGrowth::Helpers::LocalAdoptionSources
 
           TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
           FEEDBACK_TARGET = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
@@ -34,6 +36,8 @@ module Legion
           def select(verification_id:, **)
             prepare!
             authorize!(verification_id: verification_id)
+            return select_source_set(verification_id: verification_id) if source_set_policy?
+
             verified!(verification_id: verification_id)
             locked do
               previous = selection
@@ -65,6 +69,8 @@ module Legion
 
           def rollback(expected_generation_id: nil, **)
             prepare!
+            return rollback_source_set(expected_generation_id: expected_generation_id) if source_set_policy?
+
             locked do
               previous = selection
               raise Rejected, 'An expected generation identity is required' unless checksum?(value: expected_generation_id)
@@ -97,11 +103,58 @@ module Legion
             { success: false, status: :held, reason: :adoption_rejected, error: e.message }
           end
 
+          # Read the durable selection and compare it with this process's
+          # already-bound receipt. Selection itself never loads Ruby.
+          def pending_selection(**)
+            prepare!
+            return source_set_pending_selection if source_set_policy?
+
+            pointer = selection
+            authorize!(verification_id: pointer[:verification_id]) if pointer
+            verified!(verification_id: pointer[:verification_id]) if pointer
+            status = selection_status(pointer: pointer)
+            result = evidence(pointer: pointer, status: status).merge(reference: nil)
+            raise SecurityError, 'The selected generation changed while reading' unless selection == pointer
+
+            result
+          rescue Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :pending_local_generation)
+            { success: false, status: :held, reason: :adoption_rejected, error: e.message }
+          end
+
+          # Return the registered original source set. This is a read-only G0
+          # snapshot and is independent of the durable selected pointer.
+          def baseline_snapshot(**)
+            prepare!(reading: true)
+            return unless source_set_policy?
+
+            source_set_baseline
+          rescue Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :baseline_local_generation)
+            nil
+          end
+
           # Invalid selected bytes stop startup; no fallback can conceal them.
           def load_selected(**)
-            return { success: true, loaded: false, status: :disabled } unless settings[:local_adoption][:enabled] == true
+            policy = settings[:local_adoption]
+            return { success: true, loaded: false, status: :disabled } if policy.is_a?(Hash) && policy[:enabled] == false
+
+            if adoption_command_absent?(policy: policy)
+              @policy = policy
+              result = evidence(pointer: nil, status: :baseline).merge(loaded: false, loaded_path: baseline_path,
+                                                                       loaded_sha256: Digest::SHA256.file(baseline_path).hexdigest,
+                                                                       pid: ::Process.pid)
+              self.class.record_loaded(result: result)
+              return result
+            end
 
             prepare!
+            if source_set_policy?
+              result = ApprovedSourceSet.deep_freeze(load_source_set)
+              self.class.record_loaded(result: result)
+              return result
+            end
+
             pointer = selection
             if pointer && pointer[:generation_id]
               authorize!(verification_id: pointer[:verification_id])
@@ -132,11 +185,45 @@ module Legion
 
           private
 
-          def prepare!
+          def adoption_command_absent?(policy:)
+            policy.is_a?(Hash) && policy[:enabled] == true && policy[:mode] == 'explicit' &&
+              policy[:worker_id].nil? && policy[:verification_id].nil? && policy[:scope_sha256].nil? &&
+              policy[:feature_set].nil? && policy[:source_scopes].nil? &&
+              policy[:rollback] == { enabled: false, expected_generation_id: nil } && !adoption_store_present?
+          end
+
+          def adoption_store_present?
+            base_path = settings[:base_path]
+            return false unless base_path.is_a?(String)
+
+            path = File.join(File.expand_path(base_path), 'local-adoption')
+            File.directory?(path) && !Dir.empty?(path)
+          end
+
+          def selection_status(pointer:)
+            loaded = self.class.loaded
+            return :baseline if pointer.nil? && !loaded&.dig(:loaded)
+
+            expected = { pid: ::Process.pid, worker_store_path: @root, worker_id: @policy[:worker_id],
+                         selection_id: pointer&.fetch(:selection_id), generation_id: pointer&.fetch(:generation_id),
+                         verification_id: pointer&.fetch(:verification_id), loaded: !pointer.nil? }
+            return :restart_required unless loaded && loaded.slice(*expected.keys) == expected
+
+            pointer ? :active : :baseline
+          end
+
+          def canary_scope_available?
+            return true if settings[:canary].is_a?(Hash)
+
+            enrollment = settings[:local_verification]
+            enrollment.is_a?(Hash) && enrollment.dig(:enrollment, :job, :canary).is_a?(Hash)
+          end
+
+          def prepare!(reading: false)
             @policy = settings[:local_adoption]
-            unless @policy.is_a?(Hash) && @policy[:enabled] == true && @policy[:worker_id].is_a?(String) &&
+            unless @policy.is_a?(Hash) && (reading || @policy[:enabled] == true) && @policy[:worker_id].is_a?(String) &&
                    @policy[:worker_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/) && %w[explicit verified_scope].include?(@policy[:mode]) &&
-                   settings[:enabled] == true && settings[:autonomous_build] == true && settings[:canary].is_a?(Hash)
+                   settings[:enabled] == true && settings[:autonomous_build] == true && canary_scope_available?
               raise Rejected, 'A scoped local adoption policy is required'
             end
 
@@ -145,15 +232,25 @@ module Legion
 
             @root = workspace[:path]
             @directory = File.join(@root, 'local-adoption', @policy[:worker_id])
+            @source_set_engine = nil
+            @source_set_authority = nil
             validate_mode!
           end
 
           def validate_mode!
-            if @policy[:mode] == 'explicit'
+            if @policy[:feature_set] || @policy[:source_scopes]
+              unless source_set_policy? && @policy[:mode] == 'verified_scope' && @policy[:source_scopes].is_a?(Hash)
+                raise Rejected, 'An enrolled source-set policy is required'
+              end
+
+              source_set_engine
+            elsif @policy[:mode] == 'explicit'
               raise Rejected, 'An explicit verification pin is required' unless checksum?(value: @policy[:verification_id])
             elsif !checksum?(value: @policy[:scope_sha256])
               raise Rejected, 'A preapproved generated scope is required'
             end
+          rescue ApprovedSourceSet::Rejected => e
+            raise Rejected, e.message
           end
 
           def authorize!(verification_id:)
@@ -280,7 +377,7 @@ module Legion
             return unless File.exist?(path)
 
             row = json_load(read!(path: path))
-            unless row.is_a?(Hash) && row[:selection_id] == digest(value: row.except(:selection_id)) &&
+            unless row.is_a?(Hash) && row[:selection_id] == selection_digest(value: row.except(:selection_id)) &&
                    checksum?(value: row[:verification_id]) && (row[:generation_id].nil? || checksum?(value: row[:generation_id]))
               raise SecurityError, 'Invalid generation selection'
             end
@@ -312,11 +409,13 @@ module Legion
           end
 
           def publish(pointer:)
-            row = pointer.merge(selection_id: digest(value: pointer))
-            write_once(path: File.join(@directory, "selection-#{row[:selection_id]}.json"), bytes: json_dump(row))
+            row = pointer.merge(selection_id: selection_digest(value: pointer))
+            bytes = pointer[:schema_version] == 2 ? canonical_source_json(value: row) : json_dump(row)
+            write_once(path: File.join(@directory, "selection-#{row[:selection_id]}.json"), bytes: bytes)
+            File.open(@directory, File::RDONLY, &:fsync)
             temporary = File.join(@directory, "selected-#{SecureRandom.hex(12)}.tmp")
             File.open(temporary, 'wx', 0o600) do |file|
-              file.write(json_dump(row))
+              file.write(bytes)
               file.flush
               file.fsync
             end
@@ -331,7 +430,7 @@ module Legion
             manifest = id ? generation(pointer: selected) : {}
             provenance = manifest.fetch(:provenance, {})
             { success: true, status: status, worker_id: @policy[:worker_id], generation_id: id,
-              worker_store_path: @root, selection_path: selection_path, selection_id: selected[:selection_id],
+              worker_store_path: @root, selection_path: @directory && selection_path, selection_id: selected[:selection_id],
               parent_generation_id: manifest[:parent_generation_id], rollback_target: selected[:rollback_target],
               rolled_back_from: selected[:rolled_back_from], classification: provenance[:classification],
               producer_generation_id: provenance[:generation_id], producer_parent: provenance[:parent], producer_artifact_sha256: provenance[:artifact_sha256],

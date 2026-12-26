@@ -79,6 +79,57 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanonicalSnapshotCustody
     expect(valid).to be(false)
   end
 
+  context 'with selected execution sources from the reader boundary' do
+    let(:path) { 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb' }
+    let(:dependency) do
+      { path: 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb', source: 'FUTURE_PRIVATE_SENTINEL',
+        sha256: sha('FUTURE_PRIVATE_SENTINEL') }
+    end
+    let(:selected_state) do
+      klass = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet
+      reader = instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification, verified: nil)
+      set = klass.new(feature_set: 'mind_growth_context_v1', source_scopes: {}, authority: reader)
+      base = set.baseline(sources: { path => source, dependency[:path] => dependency[:source] })
+      set.with_reference(state: base, reference: { worker_id: 'comparison-worker', generation_id: sha('generation'),
+                                                  selection_id: sha('selection'), manifest_sha256: sha('manifest') })
+    end
+
+    before do
+      record[:binding][:request].delete(:verification_dependencies_path)
+      record[:binding][:request].delete(:verification_dependencies_sha256)
+      record[:binding][:request][:selected_baseline] = selected_state[:reference]
+      record[:binding][:selected_baseline] = Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: selected_state)
+    end
+
+    def selected_valid(bytes = nil)
+      described_class.new.valid?(record: record, kind: 'evaluation', sources: { path => source }, setup: setup,
+                                 verification_dependencies: bytes, snapshot_helper_sha256: helper_sha, selected_snapshot: selected_state)
+    end
+
+    it 'binds private dependencies directly without a file handoff or proposer source' do
+      expect(selected_valid).to be(true)
+      expect(record[:binding][:request]).not_to have_key(:verification_dependencies_path)
+      expect(Legion::JSON.dump(record)).not_to include('FUTURE_PRIVATE_SENTINEL')
+    end
+
+    it 'checks an explicit manifest rather than dropping or replacing a mismatch' do
+      record[:binding][:request].merge!(verification_dependencies_path: '/private/operator.json', verification_dependencies_sha256: sha(document))
+      expect(selected_valid(document)).to be(true)
+      altered = dependency.merge(source: 'different bytes', sha256: sha('different bytes'))
+      bytes = Legion::JSON.dump({ schema_version: 1, readonly_sources: [altered] })
+      record[:binding][:request][:verification_dependencies_sha256] = sha(bytes)
+      expect(selected_valid(bytes)).to be(false)
+    end
+
+    it 'requires a complete manifest pair and the same selected reference' do
+      record[:binding][:request][:verification_dependencies_path] = '/private/incomplete.json'
+      expect(selected_valid).to be(false)
+      record[:binding][:request].delete(:verification_dependencies_path)
+      record[:binding][:request][:selected_baseline] = selected_state[:reference].merge(selection_id: sha('another selection'))
+      expect(selected_valid).to be(false)
+    end
+  end
+
   it 'preserves flat and untyped verification boundaries' do
     expect(valid(kind: 'verification')).to be(false)
     record[:binding][:request][:source_layout] = 'flat'

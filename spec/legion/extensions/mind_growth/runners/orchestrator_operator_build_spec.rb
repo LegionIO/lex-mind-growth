@@ -3,19 +3,13 @@
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local owner build dispatch' do
   let(:helper) { instance_double(Legion::Extensions::MindGrowth::Helpers::OperatorBuildCommand) }
 
-  it 'defaults the owner command to disabled' do
-    expect(Legion::Extensions::MindGrowth.default_settings[:approved_build]).to eq(enabled: false, request: nil)
-  end
-
-  it 'keeps the existing actor path and never falls through to proposal generation after a rejected command' do
-    allow(Legion::Extensions::MindGrowth::Helpers::OperatorBuildCommand).to receive(:new).and_return(helper)
-    allow(helper).to receive(:run).and_return(success: false, status: 'task.failed', error: :operator_review_scope_mismatch)
-    expect(Legion::Extensions::MindGrowth::Runners::Proposer).not_to receive(:propose_concept)
+  it 'does not dispatch an owner command when capability has no request command' do
     Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: true, autonomous_build: true,
                                                                approved_build: { enabled: true, request: nil } } }) do
-      result = described_class.run_growth_cycle(force: true, approved_build: { enabled: false })
-      expect(result).to include(success: false, status: 'task.failed', error: :operator_review_scope_mismatch)
-      expect(result[:trace][:steps]).to contain_exactly(include(step: :approved_build))
+      trace = { started_at: Time.now.utc, steps: [] }
+      growth = described_class.settings
+      expect(Legion::Extensions::MindGrowth::Helpers::OperatorBuildCommand).not_to receive(:new)
+      expect(described_class.send(:run_local_growth_request, trace: trace, growth: growth)).to be_nil
     end
   end
 

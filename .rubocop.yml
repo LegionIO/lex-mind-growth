@@ -11,3 +11,8 @@ Metrics/BlockLength:
   Exclude:
     - spec/**/*
     - integration/**/*
+# Byte-pinned frozen experiment inputs; autocorrection would invalidate the fixtures.
+AllCops:
+  Exclude:
+    - spec/support/growth_controls/**/*
+    - tmp/**/*

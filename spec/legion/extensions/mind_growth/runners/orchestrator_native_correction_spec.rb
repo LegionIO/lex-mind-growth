@@ -112,6 +112,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'native co
     expect { described_class.run_growth_cycle }.to raise_error(ArgumentError, /input_action/)
   end
 
+  it 'pins selected metadata only within the existing thread-local job execution' do
+    reference = { worker_id: 'source-worker', generation_id: 'd' * 64, selection_id: 'e' * 64, manifest_sha256: 'f' * 64 }
+    effective = request.merge(selected_baseline: reference)
+    metadata = { reference: reference, feature_set: 'mind_growth_context_v1', source_set_sha256: 'c' * 64, source_digests: {}, authorities: {} }
+    resolver = instance_double(Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest)
+    allow(Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest).to receive(:new).and_return(resolver)
+    allow(resolver).to receive(:resolve).with(request: request).and_return(success: true, request: effective, selected_baseline: metadata)
+    expect(verifier).to receive(:verify).with(request: effective, canary: nil) do
+      expect(described_class.settings[:local_verification][:request]).to eq(effective)
+      expect(Thread.new { described_class.settings[:local_verification][:request] }.value).not_to eq(effective)
+      baseline
+    end
+    result = described_class.run_growth_cycle(selected_baseline: 'untrusted argument')
+    expect(result[:trace][:steps].first).to eq(metadata.merge(step: :selected_baseline))
+    expect(result).to include(success: true, verification: baseline)
+    expect(described_class.settings[:local_verification][:request]).to eq(request)
+  end
+
   it 'does not let force or task arguments replace the startup repair opt-in' do
     baseline[:replayed] = true
     repair_policy[:enabled] = false

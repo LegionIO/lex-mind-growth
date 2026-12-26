@@ -32,8 +32,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     stub_const('Legion::Extensions::Codegen::Client', Class.new)
     allow(Legion::Extensions::Codegen::Client).to receive(:new).and_return(editor)
     allow(editor).to receive(:apply_proposal).with(sources: { path => source }, edits: edits).and_return(success: true, sources: { path => revised })
-    allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured).and_return(response)
+    allow(Legion::LLM).to receive_messages(started?: true, structured: response)
   end
 
   it 'uses the normal route, writes one inert proposal, and leaves the original untouched' do
@@ -246,7 +245,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     let(:repair) { response.merge(data: { edits: repair_edits }) }
 
     around do |example|
-      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 1 } } }) { example.run }
+      Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 1, max_recovery_attempts: 0 } } }) { example.run }
     end
 
     before do

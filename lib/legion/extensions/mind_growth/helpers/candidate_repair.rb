@@ -7,7 +7,7 @@ require 'legion/json/helper'
 require 'legion/llm'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
-
+require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 module Legion
   module Extensions
     module MindGrowth
@@ -20,6 +20,65 @@ module Legion
           include Legion::JSON::Helper
           include Legion::LLM::Helper
 
+          def initialize(router: nil, **)
+            @router = router
+          end
+
+          def llm_connected?(**)
+            return @router.llm_connected? if @router
+
+            super
+          end
+
+          def llm_structured(**)
+            return @router.llm_structured(**) if @router
+
+            super
+          end
+
+          def advance_comparison(parent:, enrollment:, store:, **)
+            return held(reason: :invalid_comparison_enrollment) unless enrollment.is_a?(Hash)
+            return held(reason: :comparison_dispatch_required) unless settings.dig(:local_verification, :input_action) == 'dispatch'
+
+            archive = comparison_store(store: store)
+            return held(reason: :invalid_comparison_store) unless archive
+
+            if comparison_archive_present?(store: archive, enrollment: enrollment)
+              return restore_comparison(parent: parent, enrollment: enrollment, store: archive) ||
+                     held(reason: :invalid_comparison_archive)
+            end
+
+            identity = comparison_parent_identity(parent: parent, enrollment: enrollment)
+            return held(reason: :invalid_comparison_parent) unless identity
+
+            attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
+            context = attempt.prepare(enrollment: enrollment)
+            return held(reason: :invalid_comparison_attempt) unless context
+
+            prepared = prepare(parent: identity)
+            return prepared unless prepared[:success]
+            return held(reason: :comparison_parent_changed) unless @parent[:record_sha256] == enrollment.dig(:parent, :record_sha256)
+
+            @native_root = @root
+            @root = archive
+            @comparison_execution = context
+            @binding[:comparison_execution] = context
+            # Keep the exact admitted user bytes in the private arm archive,
+            # never in the blind plan or another proposer's input.
+            @binding[:comparison_input] = @input
+            @artifact = File.join(@root, "repair-#{@parent_id}.json")
+            @marker = File.join(@root, "repair-attempt-#{@parent_id}.json")
+            if File.exist?(@artifact) || File.exist?(@marker)
+              return restore_comparison(parent: parent, enrollment: enrollment,
+                                        store: archive) || held(reason: :invalid_comparison_archive)
+            end
+
+            dispatch_repair
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, Legion::LLM::LLMError => e
+            handle_exception(e, level: :warn, operation: :comparison_repair)
+            held(reason: :comparison_repair_error)
+          end
+
           def advance(parent:, inspect_only: false, **)
             return held(reason: :invalid_repair_action) unless [true, false].include?(inspect_only)
 
@@ -28,12 +87,8 @@ module Legion
             return prepared_input if inspect_only
             return restore if File.exist?(@artifact)
             return held(reason: :repair_already_attempted) if File.exist?(@marker)
-            return held(reason: :model_unavailable) unless llm_connected?
-            return held(reason: :repair_input_too_large) if @input.bytesize > @limits[:input_bytes]
-            return held(reason: :stale_repair_scope) unless current?
-            return held(reason: :repair_already_attempted) unless reserve
 
-            generate
+            dispatch_repair
           rescue Legion::JSON::ParseError, IOError, SystemCallError, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: :repair_verified_candidate)
             failed_advance(inspect_only: inspect_only)
@@ -57,10 +112,126 @@ module Legion
 
           private
 
+          def dispatch_repair
+            enrollment = settings.dig(:local_verification, :enrollment)
+            if enrollment && !SuccessorEnrollment.review_pinned?(validation: @parent.dig(:review_policy, :validation),
+                                                                 route: enrollment[:route], limit: @limits[:output_tokens])
+              return held(reason: :unpinned_independent_review)
+            end
+
+            return held(reason: :model_unavailable) unless llm_connected?
+            return held(reason: :repair_input_too_large) if @input.bytesize > @limits[:input_bytes]
+            return held(reason: :stale_repair_scope) unless current?
+            return held(reason: :repair_already_attempted) unless reserve
+
+            generate
+          end
+
           def failed_advance(inspect_only:)
             return persist_failure(reason: :repair_error, reply: nil) if !inspect_only && @marker && File.file?(@marker) && @artifact && !File.exist?(@artifact)
 
             held(reason: :repair_error)
+          end
+
+          def comparison_archive_present?(store:, enrollment:)
+            parent_id = enrollment.dig(:parent, :id)
+            checksum?(value: parent_id) &&
+              [File.join(store, "repair-#{parent_id}.json"), File.join(store, "repair-attempt-#{parent_id}.json")].any? { |path| File.exist?(path) }
+          end
+
+          def comparison_store(store:)
+            return unless store.is_a?(String) && !store.empty?
+
+            resolved = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve(base_path: store)
+            return unless resolved[:success] && File.directory?(resolved[:path]) && File.realpath(resolved[:path]) == resolved[:path]
+
+            resolved[:path]
+          rescue IOError, SystemCallError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :resolve_comparison_store)
+            nil
+          end
+
+          def comparison_parent_identity(parent:, enrollment:)
+            return unless parent.is_a?(Hash) && enrollment.is_a?(Hash)
+            return unless enrollment[:parent].is_a?(Hash) && parent.slice(:kind, :id, :record_sha256) == enrollment[:parent]
+            return unless parent[:kind] == 'evaluation' && checksum?(value: parent[:id]) && checksum?(value: parent[:record_sha256])
+
+            parent.slice(:kind, :id)
+          end
+
+          def restore_comparison(parent:, enrollment:, store:)
+            return unless parent.is_a?(Hash) && enrollment.is_a?(Hash)
+
+            proposal_path = File.join(store, "repair-#{enrollment.dig(:parent, :id)}.json")
+            admission_path = File.join(store, "repair-attempt-#{enrollment.dig(:parent, :id)}.json")
+            proposal, admission, proposal_bytes = comparison_records(proposal_path: proposal_path, admission_path: admission_path)
+            return unless proposal
+
+            identity = comparison_parent_identity(parent: parent, enrollment: enrollment)
+            return unless identity
+
+            actual_parent = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**identity)
+            return unless actual_parent && actual_parent[:record_sha256] == parent[:record_sha256]
+
+            context = proposal.dig(:binding, :comparison_execution)
+            attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
+            return unless context && context[:arm_id] == enrollment[:arm_id] && context[:case_id] == enrollment[:case_id]
+            return unless attempt.valid?(context: context, parent: actual_parent)
+            return unless attempt.mechanism_bound?(context: context, binding: proposal[:binding])
+            return unless Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
+              proposal: proposal, admission: admission, parent: actual_parent, sources: proposal[:candidate_sources]
+            )
+
+            @artifact = proposal_path
+            @marker = admission_path
+            @comparison_execution = context
+            comparison_result(record: proposal, artifact_bytes: proposal_bytes, store: store, status: :revision_ready)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError => e
+            handle_exception(e, level: :warn, operation: :restore_comparison_repair)
+            nil
+          end
+
+          def comparison_records(proposal_path:, admission_path:)
+            proposal_bytes = comparison_read(path: proposal_path)
+            admission_bytes = comparison_read(path: admission_path)
+            return unless proposal_bytes && admission_bytes
+
+            proposal = json_load(proposal_bytes)
+            admission = json_load(admission_bytes)
+            return unless proposal.is_a?(Hash) && admission.is_a?(Hash)
+            return unless proposal[:generation_id] == digest(value: proposal.except(:generation_id))
+            return unless proposal[:admission_sha256] == Digest::SHA256.hexdigest(admission_bytes)
+            return unless admission[:binding] == proposal[:binding]
+
+            [proposal, admission, proposal_bytes]
+          end
+
+          def comparison_read(path:)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+              next unless file.stat.file? && file.stat.nlink == 1
+
+              bytes = file.read((settings[:canary_limits][:input_bytes] * 8) + 1)
+              bytes if bytes && bytes.bytesize <= settings[:canary_limits][:input_bytes] * 8
+            end
+          end
+
+          def comparison_result(record:, artifact_bytes:, store:, status:)
+            metadata = record[:native_metadata]
+            path = record.dig(:binding, :request, :path)
+            source = record.dig(:candidate_sources, path) || record[:candidate_sources].values.first
+            request_id = metadata && metadata[:request_id]
+            return held(reason: :invalid_native_receipt) unless request_id.is_a?(String) && !request_id.empty? && source.is_a?(String)
+
+            reference = { kind: 'repair_generation', arm_id: @comparison_execution[:arm_id],
+                          parent: @comparison_execution[:parent], generation_id: record[:generation_id],
+                          artifact_sha256: Digest::SHA256.hexdigest(artifact_bytes),
+                          admission_sha256: record[:admission_sha256] }
+            { success: true, status: status, qualified: false, approved: false, store: store, reference: reference,
+              generation_id: record[:generation_id], candidate_sha256: Digest::SHA256.hexdigest(source),
+              input_sha256: record.dig(:binding, :input_sha256), request_id: request_id,
+              artifact: File.basename(@artifact), generation: record }
           end
 
           def prepared_input
@@ -75,6 +246,7 @@ module Legion
               input_mechanism: @binding[:input_mechanism], source: { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest } }
             result[:rejected_history] = @binding[:rejected_history] if @binding.key?(:rejected_history)
             result[:task_context] = @binding[:task_context] if @binding.key?(:task_context)
+            result[:selected_baseline] = @binding[:selected_baseline] if @binding.key?(:selected_baseline)
             result
           end
 
@@ -93,7 +265,8 @@ module Legion
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return held(reason: workspace[:error]) unless workspace[:success]
 
-            @root = workspace[:path]
+            @native_root = workspace[:path]
+            @root = @native_root
             @parent = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**@identity)
             return held(reason: :invalid_parent_verification) unless eligible_parent?
 
@@ -114,12 +287,14 @@ module Legion
             return held(reason: input[:reason]) unless input[:success]
             return held(reason: :invalid_rejected_history) unless history_input_bound?(input: input)
             return held(reason: :invalid_task_context) unless task_context_input_bound?(input: input)
+            return held(reason: :invalid_selected_baseline) unless selected_input_bound?(input: input)
 
             @binding = { parent: @identity, parent_record_sha256: @parent[:record_sha256], request: @request, source_digests: source_digests(sources: @sources),
                          policy: @policy, limits: @limits, scope_selection: { source: 'operator', bounds: @policy[:scope] },
                          input_mechanism: input[:mechanism] }
             @binding[:rejected_history] = input.dig(:mechanism, :rejected_history) if @request.key?(:rejected_history)
             @binding[:task_context] = input.dig(:mechanism, :task_context) if @request.key?(:task_context)
+            @binding[:selected_baseline] = input.dig(:mechanism, :selected_baseline) if @request.key?(:selected_baseline)
             @binding[:review_policy] = @parent[:review_policy] if canonical_parent?
             @input = input[:input]
             @binding[:input_sha256] = Digest::SHA256.hexdigest(@input)
@@ -144,6 +319,15 @@ module Legion
 
             context.is_a?(Hash) && context.keys.sort == %i[excerpt_sha256 path projection_sha256 selector source_sha256 span] &&
               context.except(:projection_sha256) == @request[:task_context] && checksum?(value: context[:projection_sha256])
+          end
+
+          def selected_input_bound?(input:)
+            selected = input.dig(:mechanism, :selected_baseline)
+            return selected.nil? unless @request.key?(:selected_baseline)
+
+            selected.is_a?(Hash) && selected.keys.sort == %i[authorities feature_set reference source_digests source_set_sha256] &&
+              selected[:reference] == @request[:selected_baseline] && selected[:feature_set].is_a?(String) &&
+              checksum?(value: selected[:source_set_sha256]) && selected[:source_digests].is_a?(Hash) && selected[:authorities].is_a?(Hash)
           end
 
           def eligible_parent?
@@ -231,8 +415,12 @@ module Legion
                        edits: reply[:data][:edits], candidate_sources: candidate, candidate_digests: source_digests(sources: candidate),
                        native_metadata: safe_metadata(reply: reply), raw: reply[:raw], raw_sha256: Digest::SHA256.hexdigest(reply[:raw]) }
             publish(record: record)
-            { success: true, status: :revision_generated, qualified: false, approved: false,
-              generation_id: record[:generation_id], parent: @identity, artifact: File.basename(@artifact) }
+            if @comparison_execution
+              comparison_result(record: record, artifact_bytes: File.binread(@artifact), store: @root, status: :revision_generated)
+            else
+              { success: true, status: :revision_generated, qualified: false, approved: false,
+                generation_id: record[:generation_id], parent: @identity, artifact: File.basename(@artifact) }
+            end
           ensure
             metadata = safe_metadata(reply: reply) || {}
             routing = metadata.fetch(:routing, {})
@@ -268,7 +456,7 @@ module Legion
             metadata = reply[:metadata]
             return false unless terminal_route?(metadata: metadata)
             return false unless metadata[:output_limit] in { requested_max_tokens: Integer => requested, effective_max_tokens: Integer => effective }
-            return false unless requested == @limits[:output_tokens] && effective.positive?
+            return false unless requested == @limits[:output_tokens] && effective.between?(1, requested)
 
             output = metadata.dig(:tokens, :output)
             output.is_a?(Integer) && output.positive? && output <= effective && reply[:raw].is_a?(String) &&
@@ -302,14 +490,21 @@ module Legion
             return false unless current_parent_review_policy?
             return false unless json_dump(@policy) == json_dump(settings[:local_verification][:repair])
             return false unless json_dump(@request) == json_dump(settings[:local_verification][:request])
-            return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root
+
+            expected_root = @native_root || @root
+            return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == expected_root
 
             parent = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**@identity)
             return false unless parent && parent[:id] == @parent_id && digest(value: parent) == digest(value: @parent)
 
+            current_input?
+          end
+
+          def current_input?
             input = Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
             input[:success] && input[:mechanism] == @binding[:input_mechanism] && input.dig(:mechanism, :rejected_history) == @binding[:rejected_history] &&
               input.dig(:mechanism, :task_context) == @binding[:task_context] &&
+              input.dig(:mechanism, :selected_baseline) == @binding[:selected_baseline] &&
               Digest::SHA256.hexdigest(input[:input]) == @binding[:input_sha256]
           end
 

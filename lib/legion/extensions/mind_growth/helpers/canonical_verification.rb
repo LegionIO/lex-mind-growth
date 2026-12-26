@@ -72,7 +72,7 @@ module Legion
           def enforce_canonical_publication(record:)
             return unless canonical_baseline_request?(request: @request)
 
-            valid = native_execution_custody?(record: record, kind: 'verification')
+            valid = native_execution_custody?(record: record, kind: 'verification', current: true)
             record[:execution_custody] = { passed: valid }
             history = !@request.key?(:rejected_history) || repair_history_join?(binding: record[:binding], parent: @repair_parent_execution)
             record[:rejected_history_custody] = { passed: history } if @request.key?(:rejected_history)

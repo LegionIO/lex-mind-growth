@@ -128,6 +128,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
   end
 
   it 'uses the configured destination and honors withdrawn operation approval before writing a model response' do
+    hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
     client.approve_proposal(proposal_id: proposal_id)
     target = File.join(project, 'lib', 'runners', 'test.rb')
     previous = "def review = :waiting\n"
@@ -240,8 +241,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::BuildWorkspace do
   it 'uses the same verifier in an approved build and stops before registration on the first refused check' do
     approve
     builder = Legion::Extensions::MindGrowth::Runners::Builder
-    allow(builder).to receive(:scaffold_stage).and_return(success: true, files: 1)
-    allow(builder).to receive(:implement_stage).and_return(success: true, files_implemented: 1)
+    allow(builder).to receive_messages(scaffold_stage: { success: true, files: 1 }, implement_stage: { success: true, files_implemented: 1 })
     expect(builder).not_to receive(:validate_stage)
     expect(builder).not_to receive(:register_stage)
     allow(verifier).to receive(:verify_project).and_return(success: false, error: :invalid_project)

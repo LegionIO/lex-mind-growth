@@ -108,8 +108,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Retrospective do
       end
 
       before do
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive(:proposal_stats).and_return(proposal_stats)
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive(:list_proposals).and_return(list_result)
+        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive_messages(proposal_stats: proposal_stats, list_proposals: list_result)
       end
 
       it 'categorises active proposals into recent_built' do

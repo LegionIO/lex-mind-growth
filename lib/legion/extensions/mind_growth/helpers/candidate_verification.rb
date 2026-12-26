@@ -8,6 +8,7 @@ require 'legion/extensions/mind_growth/helpers/measured_review_context'
 require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
 require 'legion/extensions/mind_growth/helpers/repair_verification'
 require 'legion/extensions/mind_growth/helpers/canonical_verification'
+require 'legion/extensions/mind_growth/helpers/selected_baseline_verification'
 
 module Legion
   module Extensions
@@ -23,6 +24,7 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::BaselineEvaluation
           include Legion::Extensions::MindGrowth::Helpers::RepairVerification
           include Legion::Extensions::MindGrowth::Helpers::CanonicalVerification
+          include Legion::Extensions::MindGrowth::Helpers::SelectedBaselineVerification
 
           REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
                               path spec_path spec_sha256 prelude_path prelude_sha256].freeze
@@ -136,11 +138,12 @@ module Legion
 
             fields = request[:mode] == 'baseline' ? BASELINE_FIELDS : REQUEST_FIELDS
             if request.key?(:source_layout)
-              return false unless canonical_baseline_request?(request: request)
+              extra = canonical_request_fields(request: request)
+              return false unless extra
 
-              fields += %i[source_layout verification_dependencies_path verification_dependencies_sha256]
+              fields += extra
             end
-            fields += %i[prior_evaluation_ids rejected_history task_context].select { |key| request.key?(key) }
+            fields += %i[prior_evaluation_ids rejected_history task_context selected_baseline].select { |key| request.key?(key) }
             return false unless request.size == fields.size && request.keys.all? { |key| fields.include?(key) }
             return false unless %w[operator_control generated baseline].include?(request[:mode])
             return false unless request_identity?(request: request) && request_checksums?(request: request, fields: fields)
@@ -154,8 +157,29 @@ module Legion
             %i[trial_id run_id].all? { |key| request[key].is_a?(String) && request[key].match?(/\A[\w.-]{1,128}\z/) }
           end
 
+          def canonical_request_fields(request:)
+            return unless canonical_baseline_request?(request: request)
+
+            dependency_fields = %i[verification_dependencies_path verification_dependencies_sha256]
+            return [:source_layout] + dependency_fields unless request.key?(:selected_baseline)
+
+            present = dependency_fields.select { |key| request.key?(key) }
+            [:source_layout] + present if present.empty? || present.size == dependency_fields.size
+          end
+
           def valid_supplemental_request?(request:)
-            valid_prior_evaluations?(request: request) && valid_rejected_history?(request: request) && valid_task_context?(request: request)
+            valid_prior_evaluations?(request: request) && valid_rejected_history?(request: request) &&
+              valid_task_context?(request: request) && valid_selected_baseline?(request: request)
+          end
+
+          def valid_selected_baseline?(request:)
+            return true unless request.key?(:selected_baseline)
+            return false unless canonical_baseline_request?(request: request)
+
+            reference = request[:selected_baseline]
+            reference.is_a?(Hash) && reference.keys.sort == %i[generation_id manifest_sha256 selection_id worker_id] &&
+              reference[:worker_id].is_a?(String) && reference[:worker_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/) &&
+              reference.except(:worker_id).values.all? { |value| checksum?(value: value) }
           end
 
           def valid_rejected_history?(request:)
@@ -378,6 +402,7 @@ module Legion
                        qualified: qualified, approved: approved }
             record[:before_sources] = @sources if kind == 'model_generated_repair'
             enforce_canonical_publication(record: record)
+            enforce_enrolled_review(record: record)
             record[:verification_id] = digest(value: record)
             File.open(path, 'wx', 0o600) { |file| file.write(json_dump(record)) }
             publish_record(record: record)
@@ -466,6 +491,23 @@ module Legion
             response
           end
 
+          def enforce_enrolled_review(record:)
+            return unless record[:approved] && !enrolled_review_valid?(record: record)
+
+            record[:approved] = record[:approval][:passed] = false
+            record[:approval][:reason] = 'invalid_review_receipt'
+          end
+
+          def enrolled_review_valid?(record:)
+            enrollment = settings.dig(:local_verification, :enrollment)
+            return true unless enrollment
+
+            route = enrollment[:route]
+            limit = record.dig(:binding, :limits, :output_tokens)
+            SuccessorEnrollment.review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route, limit: limit) &&
+              SuccessorEnrollment.review_observed?(review: record.dig(:candidate, :stages, :llm_review), route: route, limit: limit)
+          end
+
           def valid_approved_record?(record:, verification_id:)
             return false unless record.is_a?(Hash) && record[:verification_id] == verification_id
             return false unless digest(value: record.except(:verification_id)) == verification_id
@@ -476,7 +518,7 @@ module Legion
             return false unless record[:qualification].is_a?(Hash) && record[:qualification][:passed] == true
             return false unless record[:approval] in { passed: true, verdict: 'approve', method: 'review_generated' }
 
-            consumed_binding?(record: record)
+            enrolled_review_valid?(record: record) && consumed_binding?(record: record)
           end
 
           def consumed_binding?(record:)
@@ -510,7 +552,7 @@ module Legion
           def consumed_inputs?(binding:)
             request = binding[:request]
             names = request[:mode] == 'baseline' ? %i[scope spec prelude suite] : %i[scope proposal spec prelude]
-            names += [:verification_dependencies] if canonical_baseline_request?(request: request)
+            names += [:verification_dependencies] if request.key?(:verification_dependencies_path)
             names.each do |name|
               bytes = read(path: request[:"#{name}_path"], limit: @limits[:input_bytes])
               return false unless bytes && Digest::SHA256.hexdigest(bytes) == request[:"#{name}_sha256"]
@@ -551,6 +593,8 @@ module Legion
             return false unless settings[:canary_limits] == @limits
             return false unless json_dump(settings[:local_verification][:repair]) == json_dump(@repair_policy)
             return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root
+
+            return false unless selected_baseline_current?
 
             @watched.all? do |path, checksum|
               bytes = read(path: path, limit: @limits[:input_bytes])

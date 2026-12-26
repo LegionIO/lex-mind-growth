@@ -77,9 +77,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator do
 
     it 'adds fitness key to each extension' do
       ranked = evaluator.rank(extensions)
-      ranked.each do |e|
-        expect(e).to have_key(:fitness)
-      end
+      expect(ranked).to all(have_key(:fitness))
     end
 
     it 'does not modify original extensions' do

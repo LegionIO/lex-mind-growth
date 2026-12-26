@@ -36,7 +36,7 @@ module Legion
               @statement = inputs[:statement]
               @span = inputs[:span]
               @input_byte_limit = inputs[:input_byte_limit]
-              @structural_symbol_keys = inputs.fetch(:structural_symbol_keys, false)
+              @structural_symbol_keys = inputs.fetch(:structural_symbol_keys, true)
               @scopes = []
               @statements = []
               @selected = []

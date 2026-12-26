@@ -47,7 +47,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     worker = growth.merge(canary: probe_scope, local_verification: { enabled: false }, local_adoption: adoption_policy.merge(worker_id: worker_id))
     File.write(profile, Legion::JSON.dump({ extensions: { mind_growth: worker } }))
     File.write(evidence, Legion::JSON.dump(record))
-    script = <<~RUBY
+    script = <<~'RUBY'
       require 'legion/settings'
       Legion::Settings.load(config_file: ARGV.fetch(0))
       owners = %w[Legion::Extensions::MindGrowth::Helpers::CanaryPractice Legion::Extensions::MindGrowth::Helpers::RevisionFeedback]
@@ -64,17 +64,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
       end
       require 'legion/extensions/mind_growth/runners/orchestrator'
       observer.disable
-      canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
-      canary.instance_variable_set(:@member_edits, { first: 1, second: 2 })
+      # Exercise the actual Growth runner in a fresh copy of the measured
+      # caller fixture. Its scripted model boundary observes the offered schema.
+      output_path = ARGV.fetch(2)
+      probe = File.join(File.dirname(output_path), "probe-#{Process.pid}")
+      Dir.mkdir(probe)
+      Dir.mkdir(File.join(probe, 'case'))
+      profile_path = File.join(probe, 'profile.json')
+      ARGV.replace([profile_path, 'probe', 'letters'])
+      load File.expand_path('spec/support/measured_caller.rb')
+      measured = Legion::JSON.load(File.read("#{profile_path}.result"))
+      abort measured.inspect unless measured.dig(:state, :generated) && measured[:requests].one?
       member = Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members)
       feedback = Legion::Extensions::MindGrowth::Helpers::RevisionFeedback.instance_method(:feedback_input)
       result = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded.merge(
-        members: canary.send(:offered_members), method_path: member.source_location.first,
+        members: measured[:requests].first.fetch(:choices), method_path: member.source_location.first,
         method_sha256: Digest::SHA256.file(member.source_location.first).hexdigest,
         feedback_path: feedback.source_location.first, feedback_sha256: Digest::SHA256.file(feedback.source_location.first).hexdigest,
         load_events: loads
       )
-      File.write(ARGV.fetch(2), Legion::JSON.dump(result))
+      File.write(output_path, Legion::JSON.dump(result))
     RUBY
     output = File.join(@root, 'worker-result.json')
     _, error, status = Open3.capture3({ 'LEGION_DNS_BOOTSTRAP' => 'false' }, RbConfig.ruby, '-Ilib', '-e', script, profile, evidence, output)
@@ -112,9 +121,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     expect { adopter.load_selected }.to raise_error(SecurityError, /already bound/)
   end
 
+  it 'reports the durable selection separately from the cold process binding' do
+    expect(adopter.pending_selection).to include(success: true, status: :baseline, generation_id: nil, reference: nil)
+
+    selected = adopter.select(verification_id: verification_id)
+    pending = adopter.pending_selection
+    expect(pending).to include(success: true, status: :restart_required,
+                               generation_id: selected[:generation_id], verification_id: verification_id, reference: nil)
+    expect(Legion::Extensions::MindGrowth::Helpers::CanaryPractice.instance_method(:offered_members).source_location.first)
+      .to eq(baseline_path)
+  end
+
   it 'loads a fresh worker, survives restart and reverses after rollback' do
     before = invoke
-    expect(before).to include(loaded: false, status: 'baseline', members: %w[first second])
+    choices = %w[letters lines segments words]
+    expect(before).to include(loaded: false, status: 'baseline', members: choices)
     selected = adopter.select(verification_id: verification_id)
     first = invoke
     restarted = invoke
@@ -126,17 +147,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
       expect(worker[:feedback_path]).to eq(File.join(File.dirname(baseline_path), 'revision_feedback.rb'))
       expect(worker[:feedback_sha256]).to eq(Digest::SHA256.file(worker[:feedback_path]).hexdigest)
     end
-    expect(first).to include(loaded: true, status: 'loaded', generation_id: selected[:generation_id], members: %w[second first],
+    expect(first).to include(loaded: true, status: 'loaded', generation_id: selected[:generation_id], members: choices.reverse,
                              method_sha256: Digest::SHA256.hexdigest(candidate), selection_id: selected[:selection_id], worker_store_path: @root)
     expect(first[:method_path]).to eq(first[:loaded_path])
     expect(restarted.except(:pid)).to eq(first.except(:pid))
     expect(invoke(probe_scope: { source: 'operator', objective: 'A distinct next task.' })).to include(
-      loaded: true, generation_id: selected[:generation_id], members: %w[second first]
+      loaded: true, generation_id: selected[:generation_id], members: choices.reverse
     )
     expect([before[:pid], first[:pid], restarted[:pid]].uniq.size).to eq(3)
-    expect(invoke(worker_id: 'baseline')).to include(loaded: false, members: %w[first second])
+    expect(invoke(worker_id: 'baseline')).to include(loaded: false, members: choices)
     expect(adopter.rollback(expected_generation_id: selected[:generation_id])).to include(status: :rolled_back, generation_id: nil)
-    expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second],
+    expect(invoke).to include(loaded: false, status: 'baseline', members: choices,
                               method_sha256: Digest::SHA256.hexdigest(original))
     expect(File.read(baseline_path)).to eq(original)
     expect(File.file?(selected[:selected_manifest_path])).to be(true)
@@ -145,7 +166,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
   it 'retains baseline startup when promotion is interrupted' do
     allow(File).to receive(:rename).and_raise(Errno::EIO)
     expect { adopter.select(verification_id: verification_id) }.to raise_error(Errno::EIO)
-    expect(invoke).to include(loaded: false, status: 'baseline', members: %w[first second])
+    expect(invoke).to include(loaded: false, status: 'baseline', members: %w[letters lines segments words])
     expect(Dir.glob(File.join(@root, 'local-adoption/successor/generation-*.json')).size).to eq(1)
   end
 
@@ -270,7 +291,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
     pointer[:manifest_sha256] = Digest::SHA256.hexdigest(bytes)
     pointer[:selection_id] = checksum(pointer)
     File.write(pointer_path, Legion::JSON.dump(pointer))
-    expect(invoke).to include(loaded: true, generation_id: legacy[:generation_id], members: %w[second first])
+    expect(invoke).to include(loaded: true, generation_id: legacy[:generation_id], members: %w[words segments lines letters])
     expect(File.read(manifest)).to eq(bytes)
   end
 end

@@ -1,0 +1,135 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/comparison_baseline'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # The caller has authenticated one implementation, not an arm label.
+        # Resolve the selected practice and the case's independent grade here;
+        # neither the control catalogue nor the host's policy crosses the pipe.
+        class TransferInput
+          include Legion::JSON::Helper
+          include Legion::Logging::Helper
+
+          def initialize(root:)
+            @root = root
+            @attempt = CheckComparisonAttempt.new
+          end
+
+          def build(source:, implementation_sha256:, case_id:, baseline:, control:, parent:)
+            return held unless source.is_a?(String) && !source.empty? && Digest::SHA256.hexdigest(source) == implementation_sha256
+
+            job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: true)
+            return held unless job
+
+            TransferWorker.new(**job).invoke(source: source, implementation_sha256: implementation_sha256) || held
+          rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :build_transfer_input)
+            held
+          end
+
+          # Reopen the same native references, including historical selections,
+          # without granting another invocation or reloading an implementation.
+          def valid?(mechanism:, input_sha256:, implementation_sha256:, case_id:, baseline:, control:, parent:)
+            job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: false)
+            return false unless job
+
+            TransferWorker.new(**job).valid?(mechanism: mechanism, input_sha256: input_sha256,
+                                             implementation_sha256: implementation_sha256)
+          rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_transfer_input)
+            false
+          end
+
+          private
+
+          def resolve(parent:, baseline:, control:, case_id:, current:)
+            return unless valid_transfer_case?(baseline: baseline, control: control, case_id: case_id, parent: parent)
+
+            target = transfer_parent(parent: parent)
+            return unless target
+
+            practice = selected_practice(target: target, current: current)
+            return unless practice
+
+            grade, objective = transfer_grade(baseline: baseline, control: control, case_id: case_id, parent: parent, target: target)
+            return unless grade
+
+            { practice: practice, input_bytes: target.dig(:limits, :input_bytes),
+              task: grade.slice(:source, :path, :counts, :failed_checks, :retained_checks, :raw_source_sha256).merge(
+                objective: objective, id: grade[:id], method: control[:method]
+              ) }
+          end
+
+          def valid_transfer_case?(baseline:, control:, case_id:, parent:)
+            control.is_a?(Hash) && control[:case_id] == case_id && control[:method] == 'call' &&
+              baseline in { kind: 'comparison_baseline', case_id: ^case_id, parent: ^parent, id: String, **nil }
+          end
+
+          def transfer_parent(parent:)
+            target = @attempt.authenticated_parent(reference: parent)
+            target if target && target.dig(:request, :path) == LocalAdoption::FEEDBACK_TARGET
+          end
+
+          def transfer_grade(baseline:, control:, case_id:, parent:, target:)
+            grade = ComparisonBaseline.new(root: @root, parent: parent).read(reference: baseline, control: control)
+            return unless grade && grade[:id] == baseline[:id] && grade[:case_id] == case_id && public_grade?(grade: grade)
+            return unless grade_pins_match?(grade: grade, target: target)
+            return unless grade_source_match?(grade: grade, control: control)
+
+            objective = grade_objective(grade: grade, case_id: case_id)
+            objective ? [grade, objective] : nil
+          end
+
+          def grade_pins_match?(grade:, target:)
+            grade[:reset_sha256] == @attempt.reset_sha256(parent: target) &&
+              grade[:common_pins] == @attempt.common_pins(parent: target)
+          end
+
+          def grade_source_match?(grade:, control:)
+            grade[:path] == control[:source_path] && grade[:raw_source_sha256] == control.dig(:source_file, :sha256) &&
+              grade[:source].is_a?(String) && Digest::SHA256.hexdigest(grade[:source]) == grade[:raw_source_sha256]
+          end
+
+          def grade_objective(grade:, case_id:)
+            scope = grade[:scope]
+            return unless scope.is_a?(Hash) && scope[:objective].is_a?(String) && !scope[:objective].strip.empty?
+            return if scope.key?(:case_id) && scope[:case_id] != case_id
+
+            scope[:objective]
+          end
+
+          def public_grade?(grade:)
+            counts = grade[:counts]
+            failed = grade[:failed_checks]
+            retained = grade[:retained_checks]
+            counts.is_a?(Hash) && counts[:examples].is_a?(Integer) && counts[:examples].positive? &&
+              counts[:failures].is_a?(Integer) && counts[:failures].positive? &&
+              failed.is_a?(Array) && retained.is_a?(Array) && !failed.intersect?(retained) &&
+              failed.all? { |id| id.is_a?(String) && !id.empty? } && retained.all? { |id| id.is_a?(String) && !id.empty? }
+          end
+
+          def selected_practice(target:, current:)
+            reference = target.dig(:request, :selected_baseline)
+            return unless reference.is_a?(Hash)
+
+            snapshot = LocalAdoption.new.snapshot(reference: reference, current: current)
+            metadata = SelectedBaselineCustody.new.metadata(snapshot: snapshot)
+            return unless metadata && @attempt.digest(metadata) == @attempt.digest(target[:selected_baseline])
+            return unless metadata.dig(:authorities, LocalAdoption::TARGET, :kind) == 'verified'
+            return unless metadata.dig(:authorities, LocalAdoption::FEEDBACK_TARGET) == { kind: 'baseline' }
+
+            { source: snapshot[:sources].fetch(LocalAdoption::TARGET),
+              sha256: metadata[:source_digests].fetch(LocalAdoption::TARGET) }
+          end
+
+          def held = { success: false, status: :held, reason: :transfer_input_unavailable }
+        end
+      end
+    end
+  end
+end

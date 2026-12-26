@@ -70,7 +70,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     expect(record.to_s).not_to include(@marker)
     stage = record.dig(:evaluation, :stages, :specs)
     expect(stage[:evidence][:code_sha256]).to eq(Digest::SHA256.hexdigest(@source))
-    expect(stage[:evidence][:source_snapshot][:source_digests].keys.map(&:to_s)).to match_array([@target, @context])
+    expect(stage[:evidence][:source_snapshot][:source_digests].keys.map(&:to_s)).to contain_exactly(@target, @context)
     expect(record[:binding][:source_snapshot]).to include(target_path: @target, raw_target_sha256: Digest::SHA256.hexdigest(@source),
                                                           raw_target_bytes: @source.bytesize, setup_sha256: @request[:prelude_sha256])
     proof = described_class.new.execution_evidence(kind: 'evaluation', id: result[:evaluation_id])

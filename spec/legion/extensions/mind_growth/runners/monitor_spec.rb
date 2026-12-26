@@ -116,22 +116,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor do
 
     it 'each stat entry includes extension_name' do
       result = monitor.usage_stats(extensions: exts)
-      result[:stats].each { |s| expect(s).to have_key(:extension_name) }
+      expect(result[:stats]).to all(have_key(:extension_name))
     end
 
     it 'each stat entry includes invocation_count' do
       result = monitor.usage_stats(extensions: exts)
-      result[:stats].each { |s| expect(s).to have_key(:invocation_count) }
+      expect(result[:stats]).to all(have_key(:invocation_count))
     end
 
     it 'each stat entry includes error_rate' do
       result = monitor.usage_stats(extensions: exts)
-      result[:stats].each { |s| expect(s).to have_key(:error_rate) }
+      expect(result[:stats]).to all(have_key(:error_rate))
     end
 
     it 'each stat entry includes avg_latency_ms' do
       result = monitor.usage_stats(extensions: exts)
-      result[:stats].each { |s| expect(s).to have_key(:avg_latency_ms) }
+      expect(result[:stats]).to all(have_key(:avg_latency_ms))
     end
 
     it 'returns count: 0 for empty extensions list' do

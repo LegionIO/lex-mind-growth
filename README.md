@@ -8,6 +8,7 @@ Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. Model operations
 use the native helpers in `legion-llm` 0.16.61 or later. The Analyzer runs
 standalone. A LegionIO host discovers the extension and supplies its timer and runner
 infrastructure. GAIA remains an optional integration.
+For live read-only comparison checks, set `LEGION_MIND_GROWTH_WORKSPACE` to an absolute workspace path. The check reads comparison artifacts and `recursion-evidence.json` from that workspace; when configured, missing evidence fails the check rather than silently passing.
 
 ## What It Does
 
@@ -15,7 +16,7 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 
 1. **Analyze** — compare the consolidated `lex-agentic-self` metacognition subsystem catalog against reference model requirements to find gaps. An empty or unavailable inventory stops growth before proposal creation.
 2. **Propose** — generate concept proposals for missing capabilities, scored on novelty, fit, cognitive value, implementability, and composability. Optional LLM enrichment and redundancy checking.
-3. **Build** — scaffold, implement, test, validate and register. A missing stage or an empty test run stops the proposal before registration. Only a completed pipeline reaches `:passing`.
+3. **Build** — scaffold, implement, test, validate and register. A missing stage or an empty test run stops the proposal before registration. Only a completed pipeline reaches `:passing`. Version 0.3.41 also carries the successor-on-base reactor through cold-load handoff, blinded Eval comparison, and outcome-driven adoption or rollback.
 4. **Validate** — confirm proposal structure and fitness of live extensions
 5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning

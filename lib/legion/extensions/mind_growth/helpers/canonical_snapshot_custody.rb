@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/json/helper'
+require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
 
 module Legion
   module Extensions
@@ -17,10 +18,9 @@ module Legion
             binding = record[:binding]
             request = binding[:request]
             return false unless canonical_request?(request: request, sources: sources)
-            return false unless pinned?(bytes: verification_dependencies, expected: request[:verification_dependencies_sha256])
             return false unless helper?(verifier: binding[:verifier], expected: snapshot_helper_sha256)
 
-            dependencies = dependency_digests(document: json_load(verification_dependencies), target: request[:path])
+            dependencies = enrolled_dependencies(binding: binding, bytes: verification_dependencies, snapshot: identity[:selected_snapshot])
             return false unless dependencies && setup.is_a?(String)
 
             target = sources.fetch(request[:path])
@@ -72,7 +72,34 @@ module Legion
           def canonical_request?(request:, sources:)
             request.is_a?(Hash) && request[:mode] == 'baseline' && request[:source_layout] == 'canonical' && canonical?(request[:path]) &&
               sources.is_a?(Hash) && sources.keys == [request[:path]] && sources.values.all?(String) &&
-              request[:verification_dependencies_path].is_a?(String) && request[:verification_dependencies_path].start_with?('/')
+              dependency_request?(request: request)
+          end
+
+          def dependency_request?(request:)
+            fields = %i[verification_dependencies_path verification_dependencies_sha256]
+            return true if request.key?(:selected_baseline) && fields.none? { |key| request.key?(key) }
+
+            fields.all? { |key| request.key?(key) } && request[:verification_dependencies_path].is_a?(String) &&
+              request[:verification_dependencies_path].start_with?('/') && checksum?(request[:verification_dependencies_sha256])
+          end
+
+          def enrolled_dependencies(binding:, bytes:, snapshot:)
+            request = binding[:request]
+            if request.key?(:selected_baseline)
+              return unless Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.binding?(binding: binding, snapshot: snapshot)
+
+              expected = string_keys(snapshot[:source_digests]).except(request[:path])
+              return expected if !request.key?(:verification_dependencies_path) && bytes.nil?
+              return unless pinned?(bytes: bytes, expected: request[:verification_dependencies_sha256])
+
+              actual = dependency_digests(document: json_load(bytes), target: request[:path])
+              return actual if actual == expected
+
+              return
+            end
+            return unless pinned?(bytes: bytes, expected: request[:verification_dependencies_sha256])
+
+            dependency_digests(document: json_load(bytes), target: request[:path])
           end
 
           def helper?(verifier:, expected:)

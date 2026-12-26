@@ -4,13 +4,15 @@ require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/rejected_history_custody'
 require 'legion/extensions/mind_growth/helpers/task_context_custody'
+require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
+require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         # Provenance of an inert native proposal is distinct from permission
-        # to execute or adopt it. This helper performs no I/O or model call.
+        # to execute or adopt it. Comparison custody reopens the proposer snapshot.
         class RepairProposalCustody
           include Legion::JSON::Helper
 
@@ -18,9 +20,9 @@ module Legion
             return false unless proposal.is_a?(Hash) && admission.is_a?(Hash) && parent.is_a?(Hash)
             return false unless proposal in { classification: 'model_generated_repair', status: 'proposed', qualified: false, approved: false }
             return false unless proposal[:generation_id] == digest(proposal.except(:generation_id))
-            return false unless proposal[:admission_sha256] == digest(admission) && admission[:binding] == proposal[:binding]
-            return false unless admission[:call_id].is_a?(String) && admission[:call_id].match?(/\A[a-f0-9]{24}\z/) && admission[:started_at].is_a?(String)
-            return false unless bound_parent?(binding: proposal[:binding], parent: parent) && terminal?(proposal: proposal)
+            return false unless admission_bound?(proposal: proposal, admission: admission)
+            return false unless bound_parent?(binding: proposal[:binding], parent: parent) && comparison_bound?(binding: proposal[:binding], parent: parent) &&
+                                terminal?(proposal: proposal)
             return false unless Legion::Extensions::MindGrowth::Helpers::RejectedHistoryCustody.new.valid?(
               binding: proposal[:binding], parent: parent, projection: rejected_history
             )
@@ -33,8 +35,24 @@ module Legion
 
           private
 
+          def admission_bound?(proposal:, admission:)
+            return false unless proposal[:admission_sha256] == digest(admission) && admission[:binding] == proposal[:binding]
+
+            admission[:call_id].is_a?(String) && admission[:call_id].match?(/\A[a-f0-9]{24}\z/) && admission[:started_at].is_a?(String)
+          end
+
+          def comparison_bound?(binding:, parent:)
+            return true unless binding.key?(:comparison_execution)
+
+            context = binding[:comparison_execution]
+            attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
+            attempt.valid?(context: context, parent: parent) &&
+              attempt.mechanism_bound?(context: context, binding: binding)
+          end
+
           def bound_parent?(binding:, parent:)
             return false unless binding.is_a?(Hash) && binding[:parent] == parent.slice(:kind, :id)
+            return false unless Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.parent?(binding: binding, parent: parent)
             return false unless %w[evaluation verification].include?(parent[:kind]) && checksum?(parent[:id])
             return false unless digest(binding[:request]) == digest(parent[:request]) && digest(binding[:policy]) == digest(parent[:repair])
             return false unless binding[:limits] == parent[:limits] && checksum?(binding[:input_sha256])
@@ -60,7 +78,7 @@ module Legion
             return false unless metadata.is_a?(Hash) && metadata[:routing].is_a?(Hash)
             return false unless terminal_route?(metadata: metadata, policy: binding[:policy])
             return false unless metadata[:output_limit] in { requested_max_tokens: Integer => requested, effective_max_tokens: Integer => effective }
-            return false unless requested == binding[:limits][:output_tokens] && effective.positive?
+            return false unless requested == binding[:limits][:output_tokens] && effective.between?(1, requested)
 
             output = metadata.dig(:tokens, :output)
             output.is_a?(Integer) && output.positive? && output <= effective && proposal[:raw].is_a?(String) &&

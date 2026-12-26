@@ -67,6 +67,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope do
       expect(allowed(after: after)).to be(false)
     end
 
+    it 'defaults omitted structural symbol permission while preserving the scoped span' do
+      text = <<~RUBY
+        module Input
+          def build(context, detail)
+            data = context[:field]
+            data
+          end
+        end
+      RUBY
+      statement = 'data = context[:field]'
+      selector = { method: 'build', line: 3, sha256: Digest::SHA256.hexdigest(statement) }
+      manifest = { path: path, source_sha256: Digest::SHA256.hexdigest(text), task: scope[:task],
+                   statements: [selector], local_context: { span: { first_line: 2, last_line: 5 } } }
+
+      expect(described_class.new.descriptors(sources: { path => text }, scope: manifest)).not_to be_nil
+    end
+
     it 'rejects a widened span, extra permission fields and nonboolean grants' do
       [permission.merge(span: { first_line: 1, last_line: 6 }), permission.merge(ranked: true),
        permission.merge(structural_symbol_keys: nil)].each do |invalid|

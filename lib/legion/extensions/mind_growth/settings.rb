@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/settings'
+require 'legion/extensions/mind_growth/helpers/successor_enrollment'
 
 module Legion
   module Extensions
@@ -9,16 +10,16 @@ module Legion
       def self.default_settings(**)
         {
           enabled:              true,
-          autonomous_build:     false,
+          autonomous_build:     true,
           base_path:            nil,
           canary:               nil,
-          approved_build:       { enabled: false, request: nil },
-          local_verification:   { enabled: false, request: nil, input_action: 'dispatch',
-                                  repair: { enabled: false, scope: nil, provider: nil, instance: nil, model: nil, seed: nil,
+          approved_build:       { enabled: true, request: nil },
+          local_verification:   { enabled: true, request: nil, input_action: 'dispatch',
+                                  repair: { enabled: true, scope: nil, provider: nil, instance: nil, model: nil, seed: nil,
                                             temperature: 0.0, top_p: 1.0 } },
           local_adoption:       local_adoption_defaults,
           canary_limits:        { max_files: 6, max_edits: 16, input_bytes: 131_072, output_bytes: 65_536,
-                                  output_tokens: 8192, max_revisions: 0, max_recovery_attempts: 0 },
+                                  output_tokens: 8192, max_revisions: 1, max_recovery_attempts: 1 },
           growth_cycle_seconds: 3600,
           tick_budget_ms:       5000,
           benchmark_iterations: 5,
@@ -58,12 +59,15 @@ module Legion
       end
 
       def self.local_adoption_defaults(**)
-        { enabled: false, worker_id: nil, mode: 'explicit', verification_id: nil, scope_sha256: nil,
+        { enabled: true, worker_id: nil, mode: 'explicit', verification_id: nil, scope_sha256: nil,
+          feature_set: nil, source_scopes: nil,
           rollback: { enabled: false, expected_generation_id: nil } }
       end
     end
   end
 end
 
-# GAIA and the CLI can require individual runners before host discovery.
-Legion::Settings.get.load_module_settings(extensions: { mind_growth: Legion::Extensions::MindGrowth.default_settings })
+defaults = Legion::Extensions::MindGrowth.default_settings
+configured = Legion::Settings.get[:extensions]&.dig(:mind_growth) || {}
+defaults = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(configured: configured, defaults: defaults)
+Legion::Settings.get.load_module_settings(extensions: { mind_growth: defaults })

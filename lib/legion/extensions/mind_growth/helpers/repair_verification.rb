@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/repair_proposal_custody'
 
 module Legion
@@ -10,6 +12,8 @@ module Legion
         # inference call or a fabricated legacy Canary proposal/admission.
         module RepairVerification
           def verify_repair(parent:, generation_id:, **)
+            @repair_store_root = nil
+            @comparison_binding = nil
             require 'legion/extensions/mind_growth/helpers/candidate_repair'
 
             restored = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.proposal(parent: parent, generation_id: generation_id)
@@ -27,16 +31,179 @@ module Legion
             refused(reason: :repair_verification_error)
           end
 
+          # Both frozen B candidates need independent review before either can
+          # run on C. This receipt alone cannot pass comparison_chain?.
+          def qualify_comparison(parent:, reference:, store:, candidate_sha256:, **)
+            comparison = { reference: reference, candidate_sha256: candidate_sha256 }
+            review_comparison(parent: parent, reference: reference, store: store, comparison: comparison)
+          end
+
+          # After scoring, consume the same review. A missing receipt must not
+          # dispatch a second reviewer or turn a losing arm into a successor.
+          def verify_comparison(parent:, reference:, store:, **)
+            review_comparison(parent: parent, reference: reference, store: store, comparison: nil)
+          end
+
           private
+
+          def review_comparison(parent:, reference:, store:, comparison:)
+            @repair_store_root = nil
+            @comparison_binding = nil
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            @limits = settings[:canary_limits].dup
+            return refused(reason: workspace[:error]) unless workspace[:success]
+            return refused(reason: :invalid_parent_verification) unless valid_comparison_parent?(parent: parent)
+
+            proof = comparison_parent_proof(parent: parent)
+            return refused(reason: :invalid_parent_verification) unless proof
+
+            resolved = resolve_comparison(root: workspace[:path], comparison: comparison, reference: reference,
+                                          parent: parent, proof: proof)
+            return refused(reason: resolved[:reason]) unless resolved[:success]
+
+            comparison = resolved[:comparison]
+            arm_root = comparison_store(root: workspace[:path], comparison: comparison)
+            return refused(reason: :invalid_comparison_store) unless private_store?(path: store, expected: arm_root)
+
+            proposal, marker = admitted_proposal(admission: reference, root: arm_root)
+            return refused(reason: :invalid_repair_custody) unless proposal && marker &&
+                                                                   comparison_proposal?(proposal: proposal, marker: marker,
+                                                                                        comparison: comparison, parent: parent)
+
+            @comparison_binding = comparison.merge(store: arm_root)
+            @repair_store_root = arm_root
+            restored = { generation: proposal, artifact: "repair-#{parent[:id]}.json",
+                         artifact_sha256: reference[:artifact_sha256] }
+            prepared = prepare_repair_verification(parent: parent.slice(:kind, :id), proof: proof, restored: restored)
+            return prepared unless prepared[:success]
+
+            comparison_review_result(winner: resolved[:winner], restored: restored)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :verify_comparison)
+            refused(reason: :repair_verification_error)
+          end
+
+          def comparison_parent_proof(parent:)
+            proof = self.class.new.execution_evidence(kind: 'evaluation', id: parent[:id])
+            proof if proof && parent == proof.slice(:kind, :id, :record_sha256)
+          end
+
+          def resolve_comparison(root:, comparison:, reference:, parent:, proof:)
+            if comparison
+              return { success: false, reason: :invalid_comparison_proposal } unless comparison_reference?(
+                reference: reference, parent: parent, proof: proof
+              )
+
+              return { success: true, comparison: comparison, winner: nil }
+            end
+
+            winner = winning_comparison(root: root, proof: proof)
+            return { success: false, reason: :invalid_comparison_winner } unless winner && winner[:reference] == reference
+            return { success: false, reason: :invalid_comparison_proposal } unless comparison_reference?(
+              reference: reference, parent: parent, proof: proof
+            )
+
+            { success: true, comparison: winner.slice(:reference, :candidate_sha256), winner: winner }
+          end
+
+          def comparison_review_result(winner:, restored:)
+            return verify_restored_repair(restored: restored) unless winner
+
+            id = winner[:qualification_id]
+            record = verified(verification_id: id)
+            return refused(reason: :missing_comparison_approval) unless record && record.dig(:binding, :comparison) == @comparison_binding
+
+            result(record: record, path: "verification-record-#{id}.json")
+          end
+
+          def valid_comparison_parent?(parent:)
+            parent.is_a?(Hash) && parent.keys.sort == %i[id kind record_sha256] &&
+              parent[:kind] == 'evaluation' && checksum?(value: parent[:id]) &&
+              checksum?(value: parent[:record_sha256])
+          end
+
+          def winning_comparison(root:, proof:)
+            require 'legion/extensions/mind_growth/helpers/successor_outcome'
+            parent = proof.slice(:kind, :id, :record_sha256)
+            winner = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: root).winner(parent: parent)
+            return unless winner in { success: true, status: :win, promotable: true, reference: Hash => reference }
+            return unless comparison_reference?(reference: reference, parent: parent, proof: proof) && checksum?(value: winner[:qualification_id])
+
+            winner.slice(:plan_id, :scorecard_id, :decision_id, :candidate_sha256, :reference, :qualification_id).merge(
+              store: comparison_store(root: root, comparison: { reference: reference })
+            )
+          end
+
+          def comparison_reference?(reference:, parent:, proof:)
+            require 'legion/extensions/mind_growth/helpers/check_comparison_execution_reader'
+            require 'legion/extensions/mind_growth/helpers/local_adoption'
+            request = proof[:request]
+            return false unless canonical_baseline_request?(request: request) && request[:selected_baseline] &&
+                                request[:path] == Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
+            return false unless reference.is_a?(Hash) && reference.keys.sort == CheckComparisonExecutionReader::GENERATION_FIELDS
+            return false unless reference[:kind] == 'repair_generation' && reference[:parent] == parent
+            return false unless reference[:arm_id].is_a?(String) && reference[:arm_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/)
+
+            %i[generation_id admission_sha256 artifact_sha256].all? { |key| checksum?(value: reference[key]) }
+          end
+
+          def comparison_store(root:, comparison:)
+            File.join(root, 'comparison-arms', comparison[:reference][:arm_id])
+          end
+
+          def private_store?(path:, expected:)
+            path.is_a?(String) && path == expected && File.directory?(path) && File.realpath(path) == path
+          rescue SystemCallError => e
+            handle_exception(e, level: :warn, operation: :verify_comparison_store)
+            false
+          end
+
+          def comparison_proposal?(proposal:, marker:, comparison:, parent:)
+            return false unless comparison_proposal_identity?(proposal: proposal, parent: parent)
+
+            context = proposal[:binding][:comparison_execution]
+            request = proposal[:binding][:request]
+            return false unless comparison_context?(context: context, comparison: comparison, parent: parent)
+            return false unless comparison_request?(request: request)
+            return false unless comparison_candidate?(proposal: proposal, comparison: comparison)
+
+            comparison_archive?(proposal: proposal, marker: marker, comparison: comparison)
+          end
+
+          def comparison_proposal_identity?(proposal:, parent:)
+            proposal[:classification] == 'model_generated_repair' && proposal[:status] == 'proposed' &&
+              proposal[:qualified] == false && proposal[:approved] == false &&
+              proposal[:binding].is_a?(Hash) && proposal[:binding][:parent] == parent.slice(:kind, :id) &&
+              proposal[:binding][:comparison_execution].is_a?(Hash)
+          end
+
+          def comparison_context?(context:, comparison:, parent:)
+            context[:arm_id] == comparison[:reference][:arm_id] && context[:parent] == parent
+          end
+
+          def comparison_request?(request:)
+            request.is_a?(Hash) && request[:mode] == 'baseline' &&
+              request[:path] == Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
+          end
+
+          def comparison_candidate?(proposal:, comparison:)
+            sources = proposal[:candidate_sources]
+            sources.is_a?(Hash) &&
+              sources.keys.map(&:to_s) == [Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET] &&
+              Digest::SHA256.hexdigest(sources.values.fetch(0)) == comparison[:candidate_sha256]
+          end
+
+          def comparison_archive?(proposal:, marker:, comparison:)
+            proposal[:generation_id] == comparison[:reference][:generation_id] &&
+              proposal[:admission_sha256] == comparison[:reference][:admission_sha256] &&
+              Digest::SHA256.hexdigest(json_dump(marker)) == comparison[:reference][:admission_sha256]
+          end
 
           def prepare_repair_verification(parent:, proof:, restored:)
             return refused(reason: :growth_disabled) unless enabled? && settings[:local_verification][:enabled] == true
             return refused(reason: :unapproved_verification_request) unless json_dump(proof[:request]) == json_dump(settings[:local_verification][:request])
 
-            @request = json_load(json_dump(proof[:request]))
-            @runner_scope = json_dump(settings[:canary])
-            @repair_policy = json_load(json_dump(settings[:local_verification][:repair]))
-            @candidate = @case_id = @candidate_id = @admission = nil
+            bind_request_state(proof: proof)
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return refused(reason: workspace[:error]) unless workspace[:success]
 
@@ -55,10 +222,18 @@ module Legion
             return refused(reason: :repair_policy_drift) unless repair_policy_join?(binding: repair_verification_binding, parent: proof)
             return refused(reason: :invalid_rejected_history) unless repair_history_join?(binding: repair_verification_binding, parent: proof)
             return refused(reason: :invalid_task_context) unless repair_task_context_join?(binding: repair_verification_binding, parent: proof)
+            return refused(reason: :invalid_selected_baseline) unless selected_parent_custody?(binding: repair_verification_binding, parent: proof)
 
             @repair_candidate_digests = restored[:generation][:candidate_digests].transform_keys(&:to_s)
 
             { success: true }
+          end
+
+          def bind_request_state(proof:)
+            @request = json_load(json_dump(proof[:request]))
+            @runner_scope = json_dump(settings[:canary])
+            @repair_policy = json_load(json_dump(settings[:local_verification][:repair]))
+            @candidate = @case_id = @candidate_id = @admission = nil
           end
 
           def bind_repair_sources(proof:, restored:)
@@ -68,13 +243,15 @@ module Legion
             @repair_parent_execution = proof
             @repair_rejected_history = restored[:generation].dig(:binding, :rejected_history)
             @repair_task_context = restored[:generation].dig(:binding, :task_context)
+            @repair_selected_baseline = restored[:generation].dig(:binding, :selected_baseline)
           end
 
           def repair_chain_custody?(parent:, proof:, restored:)
             return false unless restored[:artifact] == "repair-#{parent[:id]}.json"
 
-            artifact_path = File.join(@root, restored[:artifact])
-            marker_path = File.join(@root, "repair-attempt-#{parent[:id]}.json")
+            root = @repair_store_root || @root
+            artifact_path = File.join(root, restored[:artifact])
+            marker_path = File.join(root, "repair-attempt-#{parent[:id]}.json")
             artifact = read(path: artifact_path, limit: @limits[:input_bytes] * 8)
             marker = read(path: marker_path, limit: @limits[:input_bytes] * 8)
             return false unless artifact && marker && Digest::SHA256.hexdigest(artifact) == restored[:artifact_sha256]
@@ -104,6 +281,20 @@ module Legion
               if fixture_repair?
                 assess_fixture_repair(path: path, binding: binding)
               else
+                enrollment = settings.dig(:local_verification, :enrollment)
+                if enrollment
+                  unless SuccessorEnrollment.review_pinned?(validation: @policy[:validation], route: enrollment[:route], limit: @limits[:output_tokens])
+                    return refused(reason: :unpinned_independent_review)
+                  end
+
+                  # A crash after dispatch consumes the review slot even when
+                  # the final receipt did not reach disk.
+                  return refused(reason: :review_already_attempted) if lock.size.positive?
+
+                  lock.write(digest(value: binding))
+                  lock.flush
+                  lock.fsync
+                end
                 assess(path: path, binding: binding, classification: 'model_generated_repair')
               end
             end
@@ -123,6 +314,8 @@ module Legion
                                  runner: { path: path, sha256: checksum } }
             value[:rejected_history] = @repair_rejected_history if @request.key?(:rejected_history)
             value[:task_context] = @repair_task_context if @request.key?(:task_context)
+            value[:comparison] = @comparison_binding if @comparison_binding
+            value[:selected_baseline] = @repair_selected_baseline if @request.key?(:selected_baseline)
             if canonical_baseline_request?(request: @request)
               helper = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
               @watched[helper] = Digest::SHA256.file(helper).hexdigest
@@ -218,28 +411,63 @@ module Legion
           end
 
           def consumed_repair_chain?(record:)
-            return false unless record[:before_sources].is_a?(Hash) && record[:before_sources].values.all?(String)
+            return false unless consumed_repair_sources?(record: record)
 
             admission = record.dig(:binding, :admission)
             return false unless repair_admission?(admission: admission)
 
             parent = admission[:parent]
-
             proof = self.class.new.execution_evidence(**parent)
-            return false unless proof && !%w[behavioral_revision model_generated_repair].include?(proof[:classification])
-            return false unless repair_policy_join?(binding: record[:binding], parent: proof)
-            return false unless repair_history_join?(binding: record[:binding], parent: proof)
-            return false unless repair_task_context_join?(binding: record[:binding], parent: proof)
-            return false unless digest(value: record[:before_sources]) == digest(value: proof[:sources])
-            return false unless digest(value: source_digests(sources: record[:before_sources])) == digest(value: record[:binding][:before_digests])
+            return false unless consumed_repair_parent?(record: record, proof: proof)
 
-            proposal, marker = admitted_proposal(admission: admission)
-            return false unless proposal
+            comparison = record.dig(:binding, :comparison)
+            if comparison && !comparison_chain?(comparison: comparison, admission: admission, parent: parent, verification_id: record[:verification_id])
+              return false
+            end
 
+            proposal, marker = admitted_proposal(admission: admission, root: comparison&.[](:store))
+            return false unless proposal && marker
+
+            consumed_repair_proposal?(record: record, parent: proof, proposal: proposal, marker: marker)
+          end
+
+          def consumed_repair_sources?(record:)
+            record[:before_sources].is_a?(Hash) && record[:before_sources].values.all?(String)
+          end
+
+          def consumed_repair_parent?(record:, proof:)
+            proof && !%w[behavioral_revision model_generated_repair].include?(proof[:classification]) &&
+              repair_policy_join?(binding: record[:binding], parent: proof) &&
+              repair_history_join?(binding: record[:binding], parent: proof) &&
+              repair_task_context_join?(binding: record[:binding], parent: proof) &&
+              selected_parent_custody?(binding: record[:binding], parent: proof) &&
+              digest(value: record[:before_sources]) == digest(value: proof[:sources]) &&
+              digest(value: source_digests(sources: record[:before_sources])) == digest(value: record[:binding][:before_digests])
+          end
+
+          def consumed_repair_proposal?(record:, parent:, proposal:, marker:)
             Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
-              proposal: proposal, admission: marker, parent: proof, sources: record[:candidate_sources],
-              rejected_history: repair_history_projection(parent: proof), task_context: repair_task_context_projection(parent: proof)
+              proposal: proposal, admission: marker, parent: parent, sources: record[:candidate_sources],
+              rejected_history: repair_history_projection(parent: parent), task_context: repair_task_context_projection(parent: parent)
             )
+          end
+
+          def comparison_chain?(comparison:, admission:, parent:, verification_id:)
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return false unless workspace[:success]
+
+            proof = self.class.new.execution_evidence(kind: parent[:kind], id: parent[:id])
+            return false unless proof
+
+            expected = winning_comparison(root: workspace[:path], proof: proof)
+            return false unless expected && expected[:qualification_id] == verification_id &&
+                                expected.slice(:reference, :candidate_sha256, :store) == comparison
+
+            reference = comparison[:reference]
+            admission[:generation_id] == reference[:generation_id] &&
+              admission[:artifact_sha256] == reference[:artifact_sha256] &&
+              reference[:parent].slice(:kind, :id) == parent &&
+              private_store?(path: comparison[:store], expected: comparison_store(root: workspace[:path], comparison: comparison))
           end
 
           def repair_history_projection(parent:)
@@ -291,13 +519,14 @@ module Legion
             parent.is_a?(Hash) && parent.keys.sort == %i[id kind] && %w[evaluation verification].include?(parent[:kind]) && checksum?(value: parent[:id])
           end
 
-          def admitted_proposal(admission:)
+          def admitted_proposal(admission:, root: nil)
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return unless workspace[:success]
 
             parent = admission[:parent]
-            artifact = read(path: File.join(workspace[:path], "repair-#{parent[:id]}.json"), limit: @limits[:input_bytes] * 8)
-            marker = read(path: File.join(workspace[:path], "repair-attempt-#{parent[:id]}.json"), limit: @limits[:input_bytes] * 8)
+            base = root || workspace[:path]
+            artifact = read(path: File.join(base, "repair-#{parent[:id]}.json"), limit: @limits[:input_bytes] * 8)
+            marker = read(path: File.join(base, "repair-attempt-#{parent[:id]}.json"), limit: @limits[:input_bytes] * 8)
             return unless artifact && marker && Digest::SHA256.hexdigest(artifact) == admission[:artifact_sha256]
 
             proposal = json_load(artifact)

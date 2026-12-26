@@ -62,14 +62,15 @@ module MeasuredCaller
     Dir.mkdir(File.join(root, 'source'))
     SOURCES.each { |path, text| File.write(File.join(root, 'source', path), text) }
     File.open(File.join(root, "control-#{sha(bytes)}.json"), 'wx', 0o400) { |file| file.write(bytes) }
-    { enabled: true, autonomous_build: true, base_path: root, canary: scope, canary_limits: { max_revisions: 1 } }
+    { enabled: true, autonomous_build: true, base_path: root, canary: scope,
+      canary_limits: { max_revisions: 1, max_recovery_attempts: 0 } }
   end
 end
 
 # Run each handoff in a fresh isolated Ruby process. Only the model boundary
 # is scripted. Eval and Codegen use the actual installed clients.
 profile_path, mode, member = ARGV
-settings = if mode == 'prepare'
+settings = if %w[prepare probe].include?(mode)
              profile = MeasuredCaller.prepare(root: File.join(File.dirname(profile_path), 'case'))
              File.write(profile_path, Legion::JSON.dump(profile))
              profile
@@ -89,6 +90,6 @@ end
 
 client = Legion::Extensions::MindGrowth::Client.new
 result = Legion::Settings.with_overlay(extensions: { mind_growth: settings }) do
-  mode == 'cycle' ? client.run_growth_cycle : client.growth_status
+  mode == 'prepare' ? client.growth_status : client.run_growth_cycle
 end
 File.write("#{profile_path}.result", Legion::JSON.dump({ state: result[:canary], status: result[:status], requests: requests }))

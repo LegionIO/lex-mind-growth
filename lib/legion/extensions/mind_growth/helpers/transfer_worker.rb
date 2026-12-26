@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'tmpdir'
+require 'legion/json/helper'
+require 'legion/logging'
+require 'legion/extensions/eval/helpers/source_snapshot'
+require 'legion/extensions/exec/helpers/isolated_ruby'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # Runs only the already-authenticated mechanism bytes in the native
+        # isolated Ruby child. The child receives public C data, never controls.
+        class TransferWorker
+          include Legion::JSON::Helper
+          include Legion::Logging::Helper
+
+          A_PATH = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
+          B_PATH = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
+          ENTRY_PATH = 'lib/legion/extensions/mind_growth/helpers/transfer_worker_entry.rb'
+          TIMEOUT = 30
+          OUTPUT_BYTES = 1_048_576
+
+          def initialize(practice:, task:, input_bytes:, **)
+            raise ArgumentError, 'invalid transfer practice' unless practice in { source: String, sha256: String }
+            raise ArgumentError, 'invalid transfer task' unless task.is_a?(Hash)
+
+            @practice = practice
+            @task = task
+            @input_bytes = input_bytes
+          end
+
+          def invoke(source:, implementation_sha256:)
+            return unless source.is_a?(String) && Digest::SHA256.hexdigest(source) == implementation_sha256
+            return unless @input_bytes.is_a?(Integer) && @input_bytes.positive? && Digest::SHA256.hexdigest(@practice[:source]) == @practice[:sha256]
+
+            Dir.mktmpdir('growth-transfer') do |dir|
+              snapshot = source_snapshot(source: source)
+              snapshot.stage(dir: dir, code: @practice[:source])
+              payload = json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes })
+              result = launch(dir: dir, payload: payload)
+              return parse(result: result, implementation_sha256: implementation_sha256, snapshot: snapshot, dir: dir)
+            end
+          end
+
+          def valid?(mechanism:, input_sha256:, implementation_sha256:)
+            return false unless mechanism in { pid: Integer, implementation_sha256: String, input_sha256: String,
+                                               location_input: Hash, feedback_input: Hash, ** }
+            return false unless mechanism[:pid].positive? && mechanism[:implementation_sha256] == implementation_sha256
+            return false unless mechanism[:input_sha256] == input_sha256
+
+            location = mechanism[:location_input]
+            feedback = mechanism[:feedback_input]
+            return false unless location in { owner: 'Legion::Extensions::MindGrowth::Helpers::CanaryPractice', method: 'location_input',
+                                              path: String, sha256: String, output_sha256: ^input_sha256, ** }
+            return false unless feedback in { owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input',
+                                              path: String, sha256: ^implementation_sha256, output_sha256: String,
+                                              feedback_digest: String, direct_grade: String, ** }
+            return false unless location[:path].end_with?('/lib/legion/extensions/mind_growth/helpers/canary_practice.rb') &&
+                                feedback[:path].end_with?('/lib/legion/extensions/mind_growth/helpers/revision_feedback.rb')
+
+            feedback[:direct_grade] == @task[:id] && feedback[:feedback_digest] == @task[:id] &&
+              location[:sha256] == @practice[:sha256] && grade_bound?(feedback: feedback)
+          end
+
+          private
+
+          def grade_bound?(feedback:)
+            expected = @task.slice(:counts, :failed_checks, :retained_checks).merge(
+              source: 'independent_execution', parent: { kind: 'comparison_baseline', id: @task[:id] }
+            )
+            feedback[:feedback] == expected && feedback[:external_feedback] == expected &&
+              feedback[:parent] == { comparison_baseline: @task[:id], failed_checks: @task[:failed_checks] } &&
+              feedback.dig(:scope, :objective) == @task[:objective] && feedback.dig(:scope, :location, :path) == @task[:path]
+          end
+
+          def source_snapshot(source:)
+            entry = File.binread(File.expand_path('transfer_worker_entry.rb', __dir__))
+            Legion::Extensions::Eval::Helpers::SourceSnapshot.new(
+              snapshot: { target_path:      A_PATH,
+                          readonly_sources: { B_PATH     => { source: source, sha256: Digest::SHA256.hexdigest(source) },
+                                              ENTRY_PATH => { source: entry, sha256: Digest::SHA256.hexdigest(entry) } } }
+            )
+          end
+
+          def launch(dir:, payload:)
+            load_paths = [File.join(File.realpath(dir), 'lib')] + dependency_paths
+            Legion::Extensions::Exec::Helpers::IsolatedRuby.new.launch(
+              dir: File.realpath(dir), entry: File.join(File.realpath(dir), ENTRY_PATH), input: payload,
+              load_paths: load_paths, timeout: TIMEOUT, output_bytes: OUTPUT_BYTES
+            )
+          end
+
+          def dependency_paths
+            Gem.loaded_specs.values.flat_map(&:full_require_paths).select { |path| File.directory?(path) }.uniq
+          end
+
+          def parse(result:, implementation_sha256:, snapshot:, dir:)
+            return unless result[:success] == true && result[:output].is_a?(String)
+
+            response = json_load(result[:output])
+            return unless response.is_a?(Hash) && response[:success] == true && response[:input].is_a?(String) && response[:mechanism].is_a?(Hash)
+            return unless response[:input].bytesize <= @input_bytes
+
+            mechanism = response[:mechanism]
+            return unless mechanism[:pid] == result[:pid] && valid?(mechanism: mechanism, implementation_sha256: implementation_sha256,
+                                                                    input_sha256: Digest::SHA256.hexdigest(response[:input]))
+
+            digests = snapshot.digests(dir: dir)
+            return unless digests[:code_sha256] == @practice[:sha256] && digests.dig(:source_snapshot, :source_digests, B_PATH) == implementation_sha256
+
+            mechanism[:source_snapshot] = digests[:source_snapshot]
+            { success: true, input: response[:input], mechanism: mechanism }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :parse_transfer_input)
+            nil
+          end
+        end
+      end
+    end
+  end
+end

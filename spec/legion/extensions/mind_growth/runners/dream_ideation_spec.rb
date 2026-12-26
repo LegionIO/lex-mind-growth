@@ -113,7 +113,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :type key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:type) }
+      expect(result[:items]).to all(have_key(:type))
     end
 
     it 'item type is :architectural_gap' do
@@ -123,7 +123,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :content key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:content) }
+      expect(result[:items]).to all(have_key(:content))
     end
 
     it 'each item content has :gap_name' do
@@ -143,7 +143,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :weight key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:weight) }
+      expect(result[:items]).to all(have_key(:weight))
     end
 
     it 'weight is between MIN and MAX bounds' do

@@ -9,7 +9,7 @@ group :test do
   gem 'rspec_junit_formatter'
   gem 'rubocop', '~> 1.75'
   gem 'rubocop-legion', '~> 0.1.7'
-  gem 'rubocop-rspec'
+  gem 'rubocop-rake'
   gem 'simplecov'
 end
 

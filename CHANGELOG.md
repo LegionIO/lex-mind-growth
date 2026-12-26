@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.42] - 2026-12-26
+### Added
+- Open the settled autonomous build, approved build, local verification, repair and local adoption defaults while preserving explicit `false` overrides, one-use limits, earned independent approval, and the existing rollback command.
+- Pin the Growth CI companion stack to Codegen 0.2.20, Eval 0.3.40 and Exec 0.1.16, and propagate the bundled child load path for isolated native workers without changing inert BatchVerifier delivery.
+
+### Fixed
+- Preserve natural-order builder dependency isolation, immutable growth-control fixtures, and native baseline evidence across cold-load and successor handoffs.
+
+- Complete the successor-on-base reactor state machine: derive the B request from the loaded generation, dispatch blinded comparisons to Eval, and consume the outcome for adoption or rollback.
+### Fixed
+- Isolate optional Codegen and Exec dependencies in wired-stage builder specs so natural-order runs preserve each context's declared dependency contract.
+
 ## [0.3.40] - 2026-12-25
 ### Added
 - Carry explicit helper and runner declarations through ordinary proposal scaffolding, and require independent project review plus native build checks on the strict approved build path before registration. Support explicitly pinned existing implementation input without overwriting it or changing legacy manual defaults.

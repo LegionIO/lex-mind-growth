@@ -30,13 +30,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local can
     expect(result).not_to have_key(:verification)
   end
 
-  it 'does not fall through to generating inventory proposals when verification has no canary scope' do
+  it 'does not dispatch verification when capability has no request command' do
     policy[:enabled] = true
+    policy[:request] = nil
     growth[:canary] = nil
-    expect(Legion::Extensions::MindGrowth::Runners::Proposer).not_to receive(:propose_concept)
+    trace = { started_at: Time.now.utc, steps: [] }
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).not_to receive(:new)
     expect(canary).not_to receive(:run)
 
-    expect(described_class.run_growth_cycle(force: true)).to include(success: false, error: :verification_scope_required)
+    expect(described_class.send(:run_local_growth_request, trace: trace, growth: growth)).to be_nil
   end
 
   it 'passes restored state without generating a second proposal or rewriting the receipt' do

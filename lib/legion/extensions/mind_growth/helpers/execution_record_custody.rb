@@ -35,7 +35,7 @@ module Legion
             stage = execution[:stages][:specs]
             return false unless snapshot_custody?(record: record, kind: kind, sources: sources, setup: prelude, stage: stage,
                                                   dependencies: verification_dependencies, helper_sha256: snapshot_helper_sha256,
-                                                  deployment_source: options[:deployment_source])
+                                                  deployment_source: options[:deployment_source], selected_snapshot: options[:selected_snapshot])
 
             code = assembled_code(request: request, setup: prelude, source: sources.fetch(request[:path]))
             return false unless Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new.valid?(
@@ -58,12 +58,12 @@ module Legion
             end
           end
 
-          def snapshot_custody?(record:, kind:, sources:, setup:, stage:, dependencies:, helper_sha256:, deployment_source:)
+          def snapshot_custody?(record:, kind:, sources:, setup:, stage:, dependencies:, helper_sha256:, **identity)
             request = record[:binding][:request]
             if request[:source_layout] == 'canonical'
               return Legion::Extensions::MindGrowth::Helpers::CanonicalSnapshotCustody.new.valid?(
                 record: record, kind: kind, sources: sources, setup: setup,
-                verification_dependencies: dependencies, snapshot_helper_sha256: helper_sha256, deployment_source: deployment_source
+                verification_dependencies: dependencies, snapshot_helper_sha256: helper_sha256, **identity
               )
             end
 

@@ -69,10 +69,11 @@ module Legion
               approved: execution[:passed] == true && execution[:verdict] == 'approve',
               classification: record[:classification] }
             projection[:review_policy] = record[:binding][:policy] if canonical_baseline_request?(request: record[:binding][:request])
+            projection[:selected_baseline] = record[:binding][:selected_baseline] if record[:binding].key?(:selected_baseline)
             projection
           end
 
-          def native_execution_custody?(record:, kind:)
+          def native_execution_custody?(record:, kind:, current: false)
             request = record.dig(:binding, :request)
             runner = record.dig(:binding, :verifier, :runner)
             return false unless request.is_a?(Hash) && runner in { path: String, sha256: String }
@@ -86,10 +87,11 @@ module Legion
             snapshot_inputs = canonical_custody_inputs(record: record, request: request)
             return false unless snapshot_inputs
 
-            Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody.new.valid?(
+            valid = Legion::Extensions::MindGrowth::Helpers::ExecutionRecordCustody.new.valid?(
               record: record, kind: kind, prelude: prelude, spec: spec, mapping: mapping,
               runner_sha256: Digest::SHA256.hexdigest(runner_bytes), **snapshot_inputs
             )
+            valid && selected_record_custody?(record: record, kind: kind, current: current)
           end
 
           def canonical_custody_inputs(record:, request:)
@@ -98,12 +100,17 @@ module Legion
             helper = record.dig(:binding, :verifier, :source_snapshot)
             return unless helper in { path: String, sha256: String, **nil }
 
-            dependencies = read(path: request[:verification_dependencies_path], limit: @limits[:input_bytes])
+            dependencies = (read(path: request[:verification_dependencies_path], limit: @limits[:input_bytes]) if request.key?(:verification_dependencies_path))
             helper_bytes = read(path: helper[:path], limit: @limits[:input_bytes])
             deployment_source = read(path: File.join(request[:source_root], request[:path]), limit: @limits[:input_bytes])
-            return unless dependencies && helper_bytes && deployment_source
+            return unless helper_bytes && deployment_source
+            return if request.key?(:verification_dependencies_path) && !dependencies
 
-            { verification_dependencies: dependencies, snapshot_helper_sha256: Digest::SHA256.hexdigest(helper_bytes), deployment_source: deployment_source }
+            snapshot = selected_baseline_snapshot(request: request, current: false)
+            return if request.key?(:selected_baseline) && !snapshot
+
+            { verification_dependencies: dependencies, snapshot_helper_sha256: Digest::SHA256.hexdigest(helper_bytes),
+              deployment_source: deployment_source, selected_snapshot: snapshot }
           end
         end
       end

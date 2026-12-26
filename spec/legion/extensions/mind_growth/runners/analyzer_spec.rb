@@ -68,9 +68,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer do
       result = analyzer.identify_weak_links(extensions: [healthy, weak])
       # The healthy extension should not appear as a weak link
       weak_fitnesses = result[:weak_links].map { |e| e[:fitness] }
-      weak_fitnesses.each do |f|
-        expect(f).to be < 0.4
-      end
+      expect(weak_fitnesses).to all(be < 0.4)
     end
 
     it 'returns ranked weak links' do

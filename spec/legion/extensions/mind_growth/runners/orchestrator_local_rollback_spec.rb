@@ -30,6 +30,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     expect(result).not_to have_key(:verification)
   end
 
+  it 'honors rollback before continuing an enrolled successor even when the scope is job-local' do
+    outcome = { success: true, status: :rolled_back, rolled_back_from: expected_id }
+    allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).to receive(:new).and_return(adopter)
+    allow(adopter).to receive(:rollback).with(expected_generation_id: expected_id).and_return(outcome)
+    verification = { enrollment: { job: { canary: growth[:canary] } }, successor: {} }
+    Legion::Settings.with_overlay(extensions: { mind_growth: { canary: nil, local_verification: verification } }) do
+      expect(described_class.run_growth_cycle).to include(success: true, rollback: outcome)
+    end
+  end
+
   it 'preserves a helper refusal instead of reporting a successful rollback' do
     outcome = { success: false, status: :held, reason: :adoption_rejected }
     allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).to receive(:new).and_return(adopter)

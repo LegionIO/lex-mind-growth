@@ -2,6 +2,8 @@
 
 require 'tmpdir'
 require 'fileutils'
+require 'open3'
+require 'rbconfig'
 require 'legion/extensions/codegen/helpers/statement_editor'
 require 'legion/extensions/eval'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
@@ -123,6 +125,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
 
   def verify_child(parent, child)
     described_class.new.verify_repair(parent: parent, generation_id: child.fetch(:generation_id))
+  end
+
+  def cold_read(verification_id:)
+    profile = File.join(@root, 'cold-reader-profile.json')
+    output = File.join(@root, 'cold-reader-result.json')
+    home = File.join(@root, 'cold-reader-home')
+    FileUtils.mkdir_p(home, mode: 0o700)
+    config = { extensions: { mind_growth: Legion::Settings.dig(:extensions, :mind_growth) },
+               codegen:    { self_generate: { validation: Legion::Settings.dig(:codegen, :self_generate, :validation) } } }
+    File.write(profile, Legion::JSON.dump(config))
+    environment = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_DNS_BOOTSTRAP' => 'false',
+                    'PATH' => [File.dirname(RbConfig.ruby), '/usr/bin', '/bin'].join(File::PATH_SEPARATOR),
+                    'GEM_HOME' => Gem.dir, 'GEM_PATH' => Gem.path.join(File::PATH_SEPARATOR),
+                    'BUNDLE_GEMFILE' => File.expand_path('Gemfile') }
+    _, error, status = Open3.capture3(environment, RbConfig.ruby, '-Ilib', '-Ispec', 'spec/support/cold_candidate_reader.rb',
+                                      profile, verification_id, output, unsetenv_others: true, close_others: true)
+    expect(status).to be_success, error
+    Legion::JSON.load(File.binread(output))
   end
 
   it 'runs independent raw arms with unchanged setup and retains the full candidate review policy' do
@@ -310,6 +330,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
       current = Legion::JSON.load(File.read(File.join(@root, result.fetch(:artifact))))
       expect(current[:task_context_custody]).to include(passed: true)
       expect(described_class.new.verified(verification_id: result[:verification_id])).not_to be_nil
+      original_receipt = File.binread(File.join(@root, result[:artifact]))
+      expect(cold_read(verification_id: result[:verification_id])).to eq(
+        codegen_loaded_before: false, codegen_loaded_after: true, verification_id: result[:verification_id]
+      )
+      expect(File.binread(File.join(@root, result[:artifact]))).to eq(original_receipt)
       current[:binding][:task_context][:projection_sha256] = sha('claimant supplied context')
       current[:verification_id] = sha(Legion::JSON.dump(current.except(:verification_id)))
       location = File.join(@root, "verification-record-#{current[:verification_id]}.json")

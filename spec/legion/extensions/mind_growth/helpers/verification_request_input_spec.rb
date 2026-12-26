@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
       local_context: { span: { first_line: 2, last_line: 5 }, structural_symbol_keys: false } }
   end
   let(:identity) { { kind: 'evaluation', id: 'a' * 64 } }
+  let(:successor) { nil }
   let(:request) { { mode: 'baseline', path: path } }
   let(:point) do
     editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }.new
@@ -35,7 +36,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
 
   around do |example|
     settings = { canary_limits: { input_bytes: 4096 }, local_verification: { enabled: true, request: request,
-                                                                         repair: { enabled: true, scope: scope } } }
+                                                                         repair: { enabled: true, scope: scope }, successor: successor } }
     Legion::Settings.with_overlay(extensions: { mind_growth: settings }) { example.run }
   end
 
@@ -58,6 +59,102 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
     expect(Legion::JSON.dump(mechanism)).not_to include('bound = input.value')
   end
 
+  context 'when probing a historical selected baseline' do
+    let(:successor) { { arm_id: 'arm' } }
+    let(:selected_reference) { { kind: 'source_set', generation_id: 'd' * 64, selection_id: 'e' * 64 } }
+    let(:selected_metadata) { { feature_set: 'mind_growth_context_v1', reference: selected_reference } }
+    let(:request) { super().merge(selected_baseline: selected_reference) }
+    let(:proof) { super().merge(selected_baseline: selected_metadata) }
+    let(:reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
+    let(:adoption) { instance_double(Legion::Extensions::MindGrowth::Helpers::LocalAdoption) }
+    let(:custody) { instance_double(Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody) }
+
+    before do
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
+      authenticated = proof.merge(request: request, selected_baseline: selected_metadata)
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(authenticated)
+      allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).to receive(:new).and_return(adoption)
+      allow(adoption).to receive(:snapshot).with(reference: selected_reference, current: false).and_return(selected_metadata)
+      allow(Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody).to receive(:new).and_return(custody)
+      allow(custody).to receive(:metadata).with(snapshot: selected_metadata).and_return(selected_metadata)
+    end
+
+    it 'uses the archived selected baseline only for the observation builder' do
+      result = canary.probe_verification_input(parent: identity, scope: scope)
+      expect(result).to include(success: true, observation: true)
+      expect(adoption).to have_received(:snapshot).with(reference: selected_reference, current: false)
+      expect(result[:mechanism]).to be_frozen
+    end
+  end
+
+  context 'with a real static public interface caller-parameter route' do
+    let(:reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
+    let(:source_with_extra_parameter) { source.sub('def self.call(input, sink)', 'def self.call(input, sink, context)') }
+    let(:scope_with_extra_parameter) { scope.merge(source_sha256: Digest::SHA256.hexdigest(source_with_extra_parameter)) }
+    let(:proof_with_extra_parameter) do
+      proof.merge(sources: { path => source_with_extra_parameter },
+                  scope:   proof[:scope].merge(comparison: 'static_public_interface'))
+    end
+    let(:proof) { super().merge(scope: super()[:scope].merge(comparison: 'static_public_interface')) }
+
+    before do
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(proof, proof_with_extra_parameter)
+    end
+
+    it 'changes the routed bytes only when the actual caller parameters change' do
+      base = canary.verification_request_input(parent: identity, scope: scope)
+      extra = Legion::Settings.with_overlay(
+        extensions: { mind_growth: { local_verification: { request: request,
+                                                           repair:  { enabled: true, scope: scope_with_extra_parameter } } } }
+      ) do
+        Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(
+          parent: identity, scope: scope_with_extra_parameter
+        )
+      end
+
+      expect(base).to include(success: true)
+      expect(extra).to include(success: true)
+      base_document = Legion::JSON.load(base[:input])
+      extra_document = Legion::JSON.load(extra[:input])
+      expect(base_document[:caller_parameters]).to eq(%w[input sink])
+      expect(extra_document[:caller_parameters]).to eq(%w[input sink context])
+      expect(base_document.except(:caller_parameters)).to eq(extra_document.except(:caller_parameters))
+      expect(Digest::SHA256.hexdigest(base[:input])).not_to eq(Digest::SHA256.hexdigest(extra[:input]))
+    end
+  end
+
+  context 'with normal request-input local context permission defaults' do
+    let(:reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
+
+    before do
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(proof)
+    end
+
+    it 'defaults omitted structural symbol permission while preserving explicit false' do
+      omitted = scope.merge(local_context: { span: scope[:local_context][:span] })
+      omitted_worker, omitted_result = request_for_scope(scope: omitted)
+      expect(omitted_result).to include(success: true)
+      expect(omitted_worker.instance_variable_get(:@permitted_local_context).dig(:permissions, :structural_symbol_keys)).to be(true)
+
+      explicit_worker, explicit_result = request_for_scope(scope: scope)
+      expect(explicit_result).to include(success: true)
+      expect(explicit_worker.instance_variable_get(:@permitted_local_context).dig(:permissions, :structural_symbol_keys)).to be(false)
+    end
+
+    it 'rejects missing spans, unknown permission keys and malformed flags through the normal builder' do
+      missing_span = scope.merge(local_context: { structural_symbol_keys: true })
+      unknown_key = scope.merge(local_context: scope[:local_context].merge(relevant: true))
+      malformed_flag = scope.merge(local_context: scope[:local_context].merge(structural_symbol_keys: 'yes'))
+
+      [missing_span, unknown_key, malformed_flag].each do |invalid_scope|
+        _worker, result = request_for_scope(scope: invalid_scope)
+        expect(result[:success]).to be(false)
+      end
+    end
+  end
+
   it 'clears the datum when the approved scope has no capability' do
     expect(canary.send(:prepare_permitted_local_context, scope: scope, point: point)).to be(true)
     expect(canary.send(:prepare_permitted_local_context, scope: scope.except(:local_context), point: point)).to be(true)
@@ -76,6 +173,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
     invalid = scope.merge(local_context: scope[:local_context].merge(relevant: true))
     expect(canary.send(:prepare_permitted_local_context, scope: invalid, point: point)).to be(false)
     expect(canary.instance_variable_get(:@permitted_local_context)).to be_nil
+  end
+
+  context 'with a mismatching or unsupported parent proof' do
+    let(:reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
+    let(:scope_reader) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope) }
+
+    before do
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
+      allow(Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope).to receive(:new).and_return(scope_reader)
+    end
+
+    it 'distinguishes an unverified parent from an unsupported repair scope' do
+      drifted = proof.merge(request: request.merge(mode: 'revision'))
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(drifted)
+      expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :invalid_parent_verification)
+
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(proof)
+      allow(scope_reader).to receive(:descriptors).with(sources: { path => source }, scope: scope).and_return(nil)
+      expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :unsupported_repair_scope)
+
+      allow(scope_reader).to receive(:descriptors).and_return([point])
+      mismatched = proof.merge(scope: { objective: 'Another task.' })
+      allow(reader).to receive(:execution_evidence).with(**identity).and_return(mismatched)
+      expect(canary.verification_request_input(parent: identity, scope: scope)).to include(success: false, reason: :unsupported_repair_scope)
+    end
   end
 
   context 'with optional authenticated rejected history' do
@@ -213,5 +335,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput
         end
       end
     end
+  end
+
+  def request_for_scope(scope:)
+    worker = Legion::Extensions::MindGrowth::Helpers::Canary.new
+    settings = { local_verification: { enabled: true, request: request, repair: { enabled: true, scope: scope } } }
+    result = Legion::Settings.with_overlay(extensions: { mind_growth: { local_verification: { request: nil, repair: nil } } }) do
+      Legion::Settings.with_overlay(extensions: { mind_growth: settings }) do
+        worker.verification_request_input(parent: identity, scope: scope)
+      end
+    end
+    [worker, result]
   end
 end

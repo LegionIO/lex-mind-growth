@@ -14,18 +14,22 @@ module NativeGrowthIntegration
 
     def initialize(root:, **)
       @root = root
+      @enrollment = ENV.fetch('LEGION_GROWTH_ENROLLMENT_FILE', nil)
       @source = File.read(File.join(__dir__, 'fixture.rb'))
       @checks = File.read(File.join(__dir__, 'checks.rb'))
       prepare
     end
 
     def path(name:, **) = File.join(root, name)
-    def prelude = PRELUDE
+    def code = @enrollment ? source : "#{PRELUDE}\n#{source}"
+    def enrolled? = !@enrollment.nil?
 
     private
 
     def prepare
       %w[home settings tmp data workspace/source].each { |name| FileUtils.mkdir_p(path(name: name), mode: 0o700) }
+      return prepare_enrollment if enrolled?
+
       File.write(path(name: 'workspace/source/fixture.rb'), source)
       File.write(path(name: 'checks.rb'), checks)
       File.write(path(name: 'prelude.rb'), prelude)
@@ -36,6 +40,29 @@ module NativeGrowthIntegration
       write(name: 'suite.json', value: suite)
       @request = verification_request
       write(name: 'settings/native.json', value: settings)
+    end
+
+    # Exercise the enrolled job on a disposable host without importing any
+    # router or service configuration from the operator profile.
+    def prepare_enrollment
+      require 'legion/extensions/mind_growth/settings'
+      profile = Legion::JSON.load(File.read(@enrollment))
+      growth = profile.fetch(:extensions).fetch(:mind_growth)
+      growth[:base_path] = path(name: 'workspace')
+      growth[:growth_cycle_seconds] = 2
+      growth.fetch(:local_verification).fetch(:repair)[:enabled] = false
+      growth.fetch(:local_adoption)[:enabled] = false
+      approved = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(
+        configured: growth, defaults: Legion::Extensions::MindGrowth.default_settings
+      )
+      job = approved.fetch(:local_verification).fetch(:enrollment).fetch(:job)
+      @scope = job.fetch(:canary)
+      @request = job.fetch(:local_verification).fetch(:request)
+      @source = File.read(File.join(@request[:source_root], @request[:path]))
+      @checks = File.read(@request[:spec_path])
+      configuration = settings
+      configuration[:extensions][:mind_growth] = growth
+      write(name: 'settings/native.json', value: configuration)
     end
 
     def digest(bytes) = Digest::SHA256.hexdigest(bytes)

@@ -7,6 +7,5 @@ require_relative 'driver'
 
 if $PROGRAM_NAME == __FILE__
   host = ENV.fetch('LEGION_NATIVE_HOST')
-  summary = NativeGrowthIntegration::Driver.new(host: host).run
-  $stdout.write("#{Legion::JSON.dump(summary)}\n")
+  puts NativeGrowthIntegration::Driver.new(host: host).run.to_json
 end

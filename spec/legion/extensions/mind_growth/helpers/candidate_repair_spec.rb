@@ -2,7 +2,9 @@
 
 require 'tmpdir'
 require 'legion/extensions/codegen/helpers/statement_editor'
+require 'legion/extensions/eval'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
+require 'legion/extensions/mind_growth/helpers/successor_worker'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   let(:repair) { described_class.new }
@@ -33,6 +35,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   end
   let(:task_projection) { task_grant.merge(excerpt: task_excerpt) }
   let(:task_metadata) { task_grant.merge(projection_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(task_projection))) }
+  let(:selected_reference) { { worker_id: 'source-worker', generation_id: '1' * 64, selection_id: '2' * 64, manifest_sha256: '3' * 64 } }
+  let(:selected_metadata) do
+    { reference: selected_reference, feature_set: 'mind_growth_context_v1', source_set_sha256: '4' * 64,
+      source_digests: { path => Digest::SHA256.hexdigest(source) }, authorities: {} }
+  end
   let(:reply) do
     { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
       metadata: { request_id: 'unit-native-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
@@ -51,8 +58,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   before do
     editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }
     stub_const('Legion::Extensions::Codegen::Client', editor)
-    allow(repair).to receive(:llm_connected?).and_return(true)
-    allow(repair).to receive(:llm_structured).and_return(reply)
+    allow(repair).to receive_messages(llm_connected?: true, llm_structured: reply)
     reader = double('unit authenticated execution reader')
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
     allow(reader).to receive(:execution_evidence) do
@@ -79,6 +85,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(saved[:binding][:instructions_sha256]).to eq(Digest::SHA256.hexdigest(seen[:system]))
     expect(saved[:binding]).not_to have_key(:rejected_history)
     expect(saved[:binding]).not_to have_key(:task_context)
+    expect(saved[:binding]).not_to have_key(:selected_baseline)
     expect(seen.keys & %i[provider instance model tier thinking seed temperature top_p]).to be_empty
     expect(Dir.glob(File.join(@root, '*.rb'))).to be_empty
 
@@ -178,6 +185,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     request[:task_context] = task_grant
     { success: true, input: Legion::JSON.dump({ current_parent: identity, task_context: task_projection }),
       mechanism: { request_input: { sha256: 'b' * 64 }, task_context: metadata } }
+  end
+
+  def selected_input(metadata: selected_metadata)
+    request[:source_layout] = 'canonical'
+    request[:selected_baseline] = selected_reference
+    { success: true, input: Legion::JSON.dump({ current_parent: identity, source: source }),
+      mechanism: { request_input: { sha256: 'b' * 64 }, selected_baseline: metadata } }
   end
 
   it 'never publishes a repair failure from a failed read-only preview of a spent admission' do
@@ -309,6 +323,38 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(repair).not_to have_received(:llm_structured)
   end
 
+  it 'binds the real selected-source metadata outside target-only model input' do
+    input = selected_input
+    use_history_input(input)
+    result = repair.advance(parent: identity)
+    expect(result).to include(success: true, status: :revision_generated)
+    saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
+    expect(saved[:binding][:selected_baseline]).to eq(Legion::JSON.load(Legion::JSON.dump(selected_metadata)))
+    expect(saved[:binding][:request][:selected_baseline]).to eq(selected_reference)
+    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+    expect(Legion::JSON.load(input[:input])).not_to have_key(:selected_baseline)
+  end
+
+  it 'previews selected-source metadata without another grant or admission' do
+    use_history_input(selected_input)
+    expect(repair).not_to receive(:llm_connected?)
+    expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
+                                                                            selected_baseline: selected_metadata)
+    expect(Dir.children(@root)).to be_empty
+  end
+
+  it 'refuses wrong selected parent metadata and current source-set drift' do
+    input = selected_input(metadata: selected_metadata.merge(reference: selected_reference.merge(generation_id: '0' * 64)))
+    builder = use_history_input(input)
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_selected_baseline)
+    first = selected_input
+    changed = first.merge(mechanism: first[:mechanism].merge(selected_baseline: selected_metadata.merge(source_set_sha256: '0' * 64)))
+    allow(builder).to receive(:verification_request_input).and_return(first, changed)
+    expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
+    expect(repair).not_to have_received(:llm_structured)
+    expect(Dir.children(@root)).to be_empty
+  end
+
   it 'does not spend a call when the root revision budget is zero' do
     Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
       expect(repair.advance(parent: identity)).to include(reason: :revision_not_permitted)
@@ -321,5 +367,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(repair.proposal(parent: identity, generation_id: 'c' * 64)).to include(success: false, reason: :invalid_repair_artifact)
     expect(repair).not_to have_received(:llm_structured)
     expect(Dir.glob(File.join(@root, 'repair-attempt-*'))).to be_empty
+  end
+
+  it 'delegates comparison transport only to an injected router' do
+    router = instance_double(Legion::Extensions::MindGrowth::Helpers::SuccessorWorker::Channel, llm_connected?: true)
+    allow(router).to receive(:llm_structured).and_return(reply)
+    routed = described_class.new(router: router)
+
+    expect(routed.llm_connected?).to be(true)
+    expect(routed.llm_structured(messages: [], system: 'unit')).to eq(reply)
+    expect(router).to have_received(:llm_structured).with(messages: [], system: 'unit')
   end
 end

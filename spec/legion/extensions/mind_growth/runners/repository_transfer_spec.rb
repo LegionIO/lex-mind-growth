@@ -17,8 +17,7 @@ RSpec.describe 'Independent technical checks in the next dream' do
     stub_const('Legion::Extensions::Synapse::Client', Class.new)
     allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(evaluation)
     allow(Legion::Extensions::Synapse::Client).to receive(:new).and_return(synapse)
-    allow(synapse).to receive(:issue_reviews).and_return(success: true, reviews: [])
-    allow(synapse).to receive(:workflow_reviews).and_return(success: true, checks: [route], recoveries: [])
+    allow(synapse).to receive_messages(issue_reviews: { success: true, reviews: [] }, workflow_reviews: { success: true, checks: [route], recoveries: [] })
   end
 
   def failed(number:, name: label, workflow: 'qa', conclusion: 'FAILURE')

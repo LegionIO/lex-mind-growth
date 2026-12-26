@@ -33,9 +33,12 @@ RSpec.describe 'Mind Growth with companion extensions' do
       raise 'unexpected workflow result without Data' unless approval.review_workflow[:reason] == :unavailable
       raise 'unexpected evidence without local Apollo' unless approval.review_outcomes[:reason] == :unavailable
       raise 'model must be inactive' if Legion::LLM.started?
-      raise 'unexpected build opt-in' unless check.settings[:autonomous_build] == false
+      raise 'operational build permission remained closed' unless check.settings[:autonomous_build] == true
       raise 'unexpected scope' unless check.settings[:canary].nil?
-      raise 'unexpected revision budget' unless check.settings[:canary_limits][:max_revisions] == 0
+      raise 'omitted options fabricated a request' unless check.settings[:approved_build][:request].nil? &&
+                                                        check.settings[:local_verification][:request].nil?
+      raise 'omitted options fabricated a selection' unless check.settings[:local_adoption][:worker_id].nil?
+      raise 'unexpected revision budget' unless check.settings[:canary_limits][:max_revisions] == 1
       raise 'unexpected repository claim' unless approval.review_changes[:checks].empty?
       raise 'disconnected history became independent evidence' unless approval.review_changes(independent_only: true)[:references].empty?
       unavailable = Legion::Extensions::Synapse::Client.new.issue_reviews(tenant_id: nil, since: Time.now.utc, limit: 1)

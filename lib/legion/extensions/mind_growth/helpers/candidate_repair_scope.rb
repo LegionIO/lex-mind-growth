@@ -39,6 +39,8 @@ module Legion
           TEXT
 
           def initialize(**)
+            require 'legion/extensions/codegen'
+
             @editor = Legion::Extensions::Codegen::Client.new
           end
 
@@ -72,11 +74,17 @@ module Legion
             points = descriptors(sources: sources, scope: scope)
             return false unless points && edits.is_a?(Array) && edits.any?
 
-            checked = edits.map { |edit| checked_edit(sources: sources, points: points, edit: edit, scope: scope) }
-            return false if checked.any?(nil)
+            working = sources.transform_values(&:dup)
+            edits.each do |edit|
+              checked = checked_edit(sources: working, points: points, edit: edit, scope: scope)
+              return false unless checked
 
-            result = @editor.apply_proposal(sources: sources, edits: checked)
-            result[:success] == true && result[:sources] == candidate
+              result = @editor.apply_proposal(sources: working, edits: [checked])
+              return false unless result[:success]
+
+              working = result[:sources]
+            end
+            working == candidate
           end
 
           private
@@ -127,8 +135,8 @@ module Legion
           end
 
           def context_permission?(permission:)
-            permission.is_a?(Hash) && permission.keys.sort == %i[span structural_symbol_keys] &&
-              [true, false].include?(permission[:structural_symbol_keys]) && permission[:span].is_a?(Hash) &&
+            permission.is_a?(Hash) && [%i[span], %i[span structural_symbol_keys]].include?(permission.keys.sort) &&
+              [true, false].include?(permission.fetch(:structural_symbol_keys, true)) && permission[:span].is_a?(Hash) &&
               permission[:span].keys.sort == %i[first_line last_line] && permission[:span].values.all?(Integer)
           end
 
@@ -145,11 +153,16 @@ module Legion
             return unless selector.is_a?(Hash) && selector.keys.sort == %i[line method sha256]
             return unless selector[:method].is_a?(String) && selector[:line].is_a?(Integer) && selector[:line].positive?
 
+            nested = false
             point = @editor.statement_at(sources: sources, path: path, line: selector[:line])
+            unless point[:success]
+              point = @editor.statement_at(sources: sources, path: path, line: selector[:line], nested: true)
+              nested = point[:success]
+            end
             return unless point[:success] && Digest::SHA256.hexdigest(point[:statement][:text]) == selector[:sha256]
             return unless within_method?(source: sources.fetch(path), name: selector[:method], line: selector[:line])
 
-            point.merge(method: selector[:method])
+            nested ? point.merge(method: selector[:method], nested: true) : point.merge(method: selector[:method])
           end
 
           def within_method?(source:, name:, line:)
@@ -173,14 +186,18 @@ module Legion
             path = scope[:path]
             return unless edit.is_a?(Hash) && edit[:path] == path && edit[:before].is_a?(String) && edit[:after].is_a?(String)
 
-            point = points.find { |entry| entry[:statement][:text] == edit[:before] }
-            return unless point
+            original = points.find { |entry| entry[:statement][:text] == edit[:before] }
+            return unless original
 
-            context = containing_method(source: sources.fetch(path), name: point[:method]) if scope.key?(:local_context)
+            point = @editor.statement_at(sources: sources, path: path, line: original[:statement][:line],
+                                         nested: original[:nested] == true)
+            return unless point[:success] && point[:statement][:text] == edit[:before]
+
+            context = containing_method(source: sources.fetch(path), name: original[:method]) if scope.key?(:local_context)
             return unless restricted?(before: edit[:before], after: edit[:after], context: context)
 
             result = @editor.edit_statement(sources: sources, region: point[:region], statement_id: point[:statement][:id],
-                                            operation: 'replace', code: edit[:after])
+                                            operation: 'replace', code: edit[:after], nested: original[:nested] == true)
             result[:edit] if result[:success]
           end
 

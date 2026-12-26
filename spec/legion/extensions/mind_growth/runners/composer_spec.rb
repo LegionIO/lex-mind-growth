@@ -196,7 +196,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Composer do
 
     it 'each suggestion includes rationale' do
       result = composer.suggest_compositions(extensions: [perception_ext, cognition_ext])
-      result[:suggestions].each { |s| expect(s).to have_key(:rationale) }
+      expect(result[:suggestions]).to all(have_key(:rationale))
     end
 
     it 'returns count: 0 for empty extensions' do

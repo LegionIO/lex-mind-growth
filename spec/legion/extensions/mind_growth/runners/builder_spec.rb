@@ -33,19 +33,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
   shared_context 'with completed implementation stages' do
     before do
-      allow(builder).to receive(:scaffold_stage).and_return(success: true, stage: :scaffold, files: 3)
-      allow(builder).to receive(:implement_stage).and_return(success: true, stage: :implement, files_implemented: 1, total_files: 1)
+      allow(builder).to receive_messages(scaffold_stage:  { success: true, stage: :scaffold, files: 3 },
+                                         implement_stage: { success: true, stage: :implement, files_implemented: 1,
+total_files: 1 })
     end
   end
 
   shared_context 'with completed checks' do
     before do
       stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
-      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:install).and_return(success: true)
-      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec)
-        .and_return(success: true, parsed: { examples: 4, failures: 0, pending: 1, passed: true })
-      allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rubocop)
-        .and_return(success: true, parsed: { files: 0, offenses: 0, clean: true }, stdout: '3 files inspected, no offenses detected')
+      allow(Legion::Extensions::Exec::Runners::Bundler).to receive_messages(
+        install:      { success: true },
+        exec_rspec:   { success: true, parsed: { examples: 4, failures: 0, pending: 1, passed: true } },
+        exec_rubocop: { success: true, parsed: { files: 0, offenses: 0, clean: true }, stdout: '3 files inspected, no offenses detected' }
+      )
     end
   end
 
@@ -107,8 +108,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
     it 'retains unavailable stage reasons without grading a category on missing dependencies' do
       client = Legion::Extensions::MindGrowth::Client.new
       expected = { stage: :scaffold, reason: :codegen_unavailable }
-      allow(builder).to receive(:codegen_available?).and_return(false)
-      allow(builder).to receive(:implementation_targets).and_return([])
+      allow(builder).to receive_messages(codegen_available?: false, implementation_targets: [])
       3.times do |index|
         id = client.propose_concept(name: "lex-held-#{index}", category: :memory, enrich: false).dig(:proposal, :id)
         client.approve_proposal(proposal_id: id)
@@ -171,6 +171,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
   describe 'wired stages' do
     before do
+      hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
+      hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+
       stub_const('Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry', Module.new)
       allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
         .and_return({ success: true, name: 'lex-buildable', category: 'cognition' })
@@ -218,10 +221,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: '/tmp/lex-buildable', files_created: 12, name: 'lex-buildable' })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_structure)
-          .and_return({ valid: true, missing: [], present: %w[Gemfile] })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
-          .and_return({ valid: true, issues: [] })
+        allow(Legion::Extensions::Codegen::Runners::Validate).to receive_messages(validate_structure: { valid: true, missing: [], present: %w[Gemfile] },
+                                                                                  validate_gemspec:   {
+                                                                                    valid: true, issues: []
+                                                                                  })
       end
 
       it 'delegates scaffold to codegen' do
@@ -251,8 +254,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       end
 
       it 'requires an available implementation service' do
-        allow(builder).to receive(:implementation_targets).and_return(['fixture.rb'])
-        allow(builder).to receive(:llm_connected?).and_return(false)
+        allow(builder).to receive_messages(implementation_targets: ['fixture.rb'], llm_connected?: false)
         expect(builder).not_to receive(:implement_file)
         result = builder.build_extension(proposal_id: proposal_id)
         expect(result[:pipeline][:errors]).to contain_exactly(include(stage: :implement, reason: :implementation_unavailable))
@@ -293,12 +295,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
       before do
         stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:install)
-          .and_return({ success: true, stdout: '', stderr: '', exit_code: 0 })
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec)
-          .and_return({ success: true, parsed: { examples: 10, failures: 0, pending: 0, passed: 10 } })
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rubocop)
-          .and_return({ success: true, parsed: { files: 5, offenses: 0, clean: true } })
+        allow(Legion::Extensions::Exec::Runners::Bundler).to receive_messages(
+          install:      { success: true, stdout: '', stderr: '', exit_code: 0 },
+          exec_rspec:   { success: true, parsed: { examples: 10, failures: 0, pending: 0, passed: 10 } },
+          exec_rubocop: { success: true, parsed: { files: 5, offenses: 0, clean: true } }
+        )
       end
 
       it 'runs install, rspec, and rubocop' do
@@ -365,10 +366,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: '/tmp/lex-buildable', files_created: 12 })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_structure)
-          .and_return({ valid: true, missing: [], present: %w[Gemfile .rubocop.yml] })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
-          .and_return({ valid: true, issues: [] })
+        allow(Legion::Extensions::Codegen::Runners::Validate).to receive_messages(
+          validate_structure: { valid: true, missing: [], present: %w[Gemfile .rubocop.yml] }, validate_gemspec: { valid: true, issues: [] }
+        )
       end
 
       it 'calls structure and gemspec validators' do
@@ -539,10 +539,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: File.join(ext_dir, 'lex-buildable'), files_created: 12 })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_structure)
-          .and_return({ valid: true, missing: [], present: %w[Gemfile] })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
-          .and_return({ valid: true, issues: [] })
+        allow(Legion::Extensions::Codegen::Runners::Validate).to receive_messages(validate_structure: { valid: true, missing: [], present: %w[Gemfile] },
+                                                                                  validate_gemspec:   {
+                                                                                    valid: true, issues: []
+                                                                                  })
 
         runner_dir = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners')
         FileUtils.mkdir_p(runner_dir)
@@ -621,10 +621,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
         stub_const('Legion::Extensions::Eval::Runners::CodeReview', Module.new)
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: File.join(ext_dir, 'lex-buildable'), files_created: 12 })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_structure)
-          .and_return({ valid: true, missing: [], present: %w[Gemfile] })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
-          .and_return({ valid: true, issues: [] })
+        allow(Legion::Extensions::Codegen::Runners::Validate).to receive_messages(validate_structure: { valid: true, missing: [], present: %w[Gemfile] },
+                                                                                  validate_gemspec:   {
+                                                                                    valid: true, issues: []
+                                                                                  })
 
         runner_dir = File.join(ext_dir, 'lex-buildable', 'lib', 'legion', 'extensions', 'buildable', 'runners')
         FileUtils.mkdir_p(runner_dir)
@@ -673,6 +673,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
       let(:ext_dir) { File.join(Dir.tmpdir, "lex-mind-growth-fallback-test-#{SecureRandom.hex(4)}") }
 
       before do
+        hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
+        hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+
         llm_mod = Module.new do
           def self.started? = true
           def self.chat(**) = nil
@@ -704,9 +707,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
     describe 'full wired pipeline' do
       before do
-        allow(builder).to receive(:implementation_targets).and_return(['fixture.rb'])
-        allow(builder).to receive(:llm_connected?).and_return(true)
-        allow(builder).to receive(:implement_file).and_return(success: true)
+        allow(builder).to receive_messages(implementation_targets: ['fixture.rb'], llm_connected?: true, implement_file: { success: true })
         stub_const('Legion::Extensions::Codegen::Runners::Generate', Module.new)
         stub_const('Legion::Extensions::Codegen::Runners::Validate', Module.new)
         stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
@@ -714,16 +715,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Builder do
 
         allow(Legion::Extensions::Codegen::Runners::Generate).to receive(:scaffold_extension)
           .and_return({ success: true, path: '/tmp/lex-buildable', files_created: 12 })
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:install)
-          .and_return({ success: true })
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rspec)
-          .and_return({ success: true, parsed: { examples: 5, failures: 0, pending: 0, passed: 5 } })
-        allow(Legion::Extensions::Exec::Runners::Bundler).to receive(:exec_rubocop)
-          .and_return({ success: true, parsed: { files: 3, offenses: 0, clean: true } })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_structure)
-          .and_return({ valid: true, missing: [], present: %w[Gemfile] })
-        allow(Legion::Extensions::Codegen::Runners::Validate).to receive(:validate_gemspec)
-          .and_return({ valid: true, issues: [] })
+        allow(Legion::Extensions::Exec::Runners::Bundler).to receive_messages(
+          install:      { success: true },
+          exec_rspec:   { success: true, parsed: { examples: 5, failures: 0, pending: 0, passed: 5 } },
+          exec_rubocop: { success: true, parsed: { files: 3, offenses: 0, clean: true } }
+        )
+        allow(Legion::Extensions::Codegen::Runners::Validate).to receive_messages(validate_structure: { valid: true, missing: [], present: %w[Gemfile] },
+                                                                                  validate_gemspec:   {
+                                                                                    valid: true, issues: []
+                                                                                  })
         allow(Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry).to receive(:register_extension)
           .and_return({ success: true, name: 'lex-buildable' })
       end

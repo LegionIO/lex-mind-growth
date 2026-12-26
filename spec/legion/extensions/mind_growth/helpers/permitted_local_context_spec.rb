@@ -123,6 +123,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::PermittedLocalContext do
     expect(rows_with(context: allowed, name: 'quoted').first[:source_text]).to be_nil
   end
 
+  it 'defaults omitted structural symbol permission to allow structural keys' do
+    text = <<~RUBY
+      def probe(sink, store, key)
+        indexed = store[:field]
+        named = { field: store }
+        sink.call(indexed)
+      end
+    RUBY
+    input = arguments(source: text, target: 'sink.call(indexed)').except(:structural_symbol_keys)
+    context = producer.build(**input)
+
+    expect(rows_with(context: context, name: 'indexed').first[:source_text]).to eq('indexed = store[:field]')
+    expect(rows_with(context: context, name: 'named').first[:source_text]).to eq('named = { field: store }')
+  end
+
   it 'deep-freezes an independent result without freezing or mutating caller inputs' do
     input = arguments(source: source.dup)
     input[:path] = input[:path].dup

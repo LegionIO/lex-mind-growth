@@ -26,7 +26,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
     { repository: 'example/repo', source: 'operator', base_revision: 'a' * 40, objective: 'Fix the failing call.',
       files: [{ path: path, sha256: Digest::SHA256.hexdigest(source) }], location: location, comparison: contract[:method] }
   end
-  let(:settings) { { enabled: true, autonomous_build: true, base_path: @root, canary: scope, canary_limits: { max_revisions: 1 } } }
+  let(:settings) do
+    { enabled: true, autonomous_build: true, base_path: @root, canary: scope,
+                     canary_limits: { max_revisions: 1, max_recovery_attempts: 0 } }
+  end
   let(:old_case) { 'b' * 64 }
   let(:reference) { { path => "independent review\n" } }
   let(:private_api) { location.merge(receiver: :printer, method: String.public_instance_method(:display)) }
@@ -698,7 +701,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
         end
 
         context 'with an operator-pinned assessment' do
-          include_examples 'scheduled measured comparisons'
+          it_behaves_like 'scheduled measured comparisons'
         end
 
         it 'retains the original grade and reports a regression inside a still failing check on restart' do

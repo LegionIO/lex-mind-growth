@@ -214,8 +214,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Evolver do
       end
 
       it 'handles native hash responses without requiring ask' do
-        allow(Legion::LLM).to receive(:started?).and_return(true)
-        allow(Legion::LLM).to receive(:chat).and_return({ content: '["reduce latency"]' })
+        allow(Legion::LLM).to receive_messages(started?: true, chat: { content: '["reduce latency"]' })
 
         result = evolver.propose_improvement(extension: low_ext)
 
