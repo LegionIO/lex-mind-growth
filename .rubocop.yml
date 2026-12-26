@@ -15,4 +15,5 @@ Metrics/BlockLength:
 AllCops:
   Exclude:
     - spec/support/growth_controls/**/*
+    - vendor/bundle/**/*
     - tmp/**/*
