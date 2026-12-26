@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.45] - 2026-12-26
+### Fixed
+- Pin the final Legion LLM security release with full route and output-budget forwarding, preserving the enrolled local Codegen contract.
+
 ## [0.3.44] - 2026-12-26
 ### Fixed
 - Call the current Legion LLM helper with its positional message and instruction keywords after the secure PDF extraction companion update.
