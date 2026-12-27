@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.66] - 2026-12-27
+### Fixed
+- The evaluation record produced by `build_evaluation_record` now includes `verifier.source_snapshot` (path + sha256) so `canonical_custody_inputs` in `execution_evidence` does not return nil. This was the last missing field that prevented `CandidateRepair.advance` from accepting the validated trial's baseline as an eligible parent. Added a create-once `repair-dispatched.json` marker in the trial root to enforce `max_revisions: 1` across ticks (a later tick whose 10s interval fires before the repair's model call + verification completes does not re-dispatch). Removed temporary diagnostic logs.
+
 ## [0.3.65] - 2026-12-27
 ### Fixed
 - The validated trial's repair gate now checks the baseline result directly (`success: true, replayed: true, status: baseline_recorded, assessment_status: failed`) instead of delegating to `repairable_baseline_replay?`. The enrolled-path method reads multiple settings guards (`enabled`, `autonomous_build`, `canary_limits[:max_revisions]`, `repair[:enabled]`) that may not all be surfaced in the validated-trial overlay context. The contract itself gates the repair (its existence means one repair is authorized); the baseline result is the only runtime condition.

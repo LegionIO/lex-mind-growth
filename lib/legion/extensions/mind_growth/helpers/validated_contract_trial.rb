@@ -493,10 +493,12 @@ module Legion
                         policy:              binding_snapshot[:policy] || {},
                         limits:              binding_snapshot[:limits] || contract[:limits],
                         repair:              binding_snapshot[:repair] || {},
-                        verifier:            { name:          'ValidatedContractTrial#run_baseline',
-                                               source_sha256: Digest::SHA256.file(__FILE__).hexdigest,
-                                               runner:        { path:   __FILE__,
-                                                                sha256: Digest::SHA256.file(__FILE__).hexdigest } } }
+                        verifier:            { name:            'ValidatedContractTrial#run_baseline',
+                                               source_sha256:   Digest::SHA256.file(__FILE__).hexdigest,
+                                               source_snapshot: { path:   __FILE__,
+                                                                  sha256: Digest::SHA256.file(__FILE__).hexdigest },
+                                               runner:          { path:   __FILE__,
+                                                                  sha256: Digest::SHA256.file(__FILE__).hexdigest } } }
             if request[:source_layout] == 'canonical'
               binding[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
                                             raw_target_bytes: parent_bytes.bytesize, source_digests: digests,

@@ -381,17 +381,22 @@ module Legion
                 log.info "operation=run_validated_contract step=baseline status=#{baseline[:status]} " \
                          "assessment=#{baseline[:assessment_status]} replayed=#{baseline[:replayed]} root=#{root}"
 
-                log.warn "DIAG repairable_gate: success=#{baseline[:success].inspect} replayed=#{baseline[:replayed].inspect} " \
-                         "status=#{baseline[:status].inspect} assessment=#{baseline[:assessment_status].inspect} " \
-                         "eval_id=#{baseline[:evaluation_id]&.slice(0, 16)} keys=#{baseline.keys}"
-
-                # The contract gates the repair (it exists specifically to run
-                # one repair); check the baseline result directly instead of
-                # repairable_baseline_replay? which uses enrolled-path settings
-                # guards that may not be surfaced in the validated-trial overlay.
+                # The contract gates the repair (it exists specifically to
+                # run one repair); check the baseline result directly
+                # instead of repairable_baseline_replay? which reads
+                # enrolled-path settings guards. A create-once marker
+                # enforces max_revisions: 1 across ticks.
                 repairable = baseline[:success] == true && baseline[:replayed] == true &&
                              baseline[:status].to_s == 'baseline_recorded' && baseline[:assessment_status].to_s == 'failed'
-                return run_native_correction(trace: trace, baseline: baseline) if repairable
+                repair_marker = File.join(root, 'repair-dispatched.json')
+                if repairable && !File.exist?(repair_marker)
+                  begin
+                    File.open(repair_marker, 'wx', 0o600) { |f| f.write(json_dump({ dispatched_at: Time.now.to_i })) }
+                  rescue Errno::EEXIST => _e
+                    repairable = false
+                  end
+                  return run_native_correction(trace: trace, baseline: baseline) if repairable
+                end
 
                 verification_response(trace: trace, verification: baseline)
               end
@@ -555,29 +560,21 @@ module Legion
           def run_native_correction(trace:, baseline:)
             trace[:steps] << baseline.merge(step: :local_verification)
             evaluation_id = baseline.fetch(:evaluation_id)
-            log.warn "DIAG run_native_correction: entry eval_id=#{evaluation_id&.slice(0, 16)} " \
-                     "eval_id_valid=#{evaluation_id.is_a?(String) && evaluation_id.match?(/\A[0-9a-f]{64}\z/)}"
             unless evaluation_id.is_a?(String) && evaluation_id.match?(/\A[0-9a-f]{64}\z/)
               raise ArgumentError, 'native correction requires a saved evaluation identity'
             end
 
             parent = { kind: 'evaluation', id: evaluation_id }
-            log.warn "DIAG run_native_correction: calling CandidateRepair.advance parent=#{parent} " \
-                     "input_action=#{settings.dig(:local_verification, :input_action)}"
             correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, **repair_input_options)
-            log.warn "DIAG run_native_correction: advance returned success=#{correction&.[](:success)} " \
-                     "status=#{correction&.[](:status)} reason=#{correction&.[](:reason)} keys=#{correction&.keys}"
             unless correction.is_a?(Hash) && [true, false].include?(correction[:success])
               raise ArgumentError, 'native correction must return an explicit success result'
             end
 
             correction = correction.except(:generation)
             unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
-              log.warn "DIAG run_native_correction: not revision_ready, returning verification_response"
               return verification_response(trace: trace, verification: correction, step: :local_correction)
             end
 
-            log.warn "DIAG run_native_correction: revision_ready, calling verify_native_correction gen=#{correction[:generation_id]&.slice(0, 16)}"
             verify_native_correction(trace: trace, parent: parent, correction: correction)
           end
 

@@ -128,6 +128,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     expect(result).to include(success: true)
   end
 
+  it 'does not re-fire CandidateRepair on tick 3 after the repair-dispatch marker exists' do
+    # Tick 1: baseline (creates marker file)
+    described_class.run_growth_cycle
+
+    # Tick 2: repair dispatched (creates repair-dispatched.json)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).once.and_return(repairer)
+    expect(repairer).to receive(:advance).once
+                                         .and_return(success: true, status: :revision_generated, generation_id: generation_id,
+                                                     qualified: false, approved: false)
+    described_class.run_growth_cycle
+
+    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    expect(File).to exist(File.join(trial_root, 'repair-dispatched.json'))
+
+    # Tick 3: repair marker exists — no second dispatch
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+    result = described_class.run_growth_cycle
+    expect(result).to include(success: true)
+  end
+
   it 'returns recorded without any calls when the trial is durably held' do
     trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
     FileUtils.mkdir_p(trial_root, mode: 0o700)
