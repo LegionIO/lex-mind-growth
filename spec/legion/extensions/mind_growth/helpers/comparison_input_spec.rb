@@ -141,5 +141,80 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
       g1 = v3_admission(role: :g1).merge(input_mechanism: g1_mechanism)
       expect(v3_rejection(successor: g1)).to eq(:unbound_comparison_input)
     end
+
+    context 'with public_obligations in scope and counterexample.obligations delta' do
+      let(:obligations) { { a01: 'Preserve tally mapping', a02: 'Guard retained checks' } }
+      let(:v3_scope_with_obligations) do
+        scope.merge(public_obligations: obligations)
+      end
+      let(:v3_evidence) do
+        { stages: { specs: { evidence: { examples: [
+          { id: :a01, status: 'failed' }, { id: :a02, status: 'passed' }
+        ] } } } }
+      end
+
+      def v3_obligation_proof
+        parent_hash.merge(
+          request: request,
+          repair:  { provider: 'local', model: 'unit' }.merge(scope: v3_scope_with_obligations),
+          sources: { 'target.rb' => source },
+          limits:  { input_bytes: 4096 },
+          selected_baseline: v3_selected_baseline,
+          scope:   v3_scope_with_obligations,
+          execution: v3_evidence
+        )
+      end
+
+      def v3_obligation_rejection(baseline: v3_admission(role: :g0), successor: v3_admission(role: :g1))
+        described_class.new.rejection(parent: v3_obligation_proof, bindings: { g0: baseline, g1: successor })
+      end
+
+      it 'accepts when the only delta is counterexample.obligations matching declared labels' do
+        g0_input = { statement: 'item.size', retained_checks: %w[one two], counterexample: { source: 'independent' } }
+        g1_input = { statement: 'item.size', retained_checks: %w[one two],
+                     counterexample: { source: 'independent', obligations: obligations } }
+        g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
+                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+        g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
+                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+        # Re-bind output_sha256 to the new input
+        g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
+        g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
+        g1[:input_mechanism][:request_input][:output_sha256] = g1[:input_sha256]
+        g1[:input_mechanism][:location_input][:output_sha256] = g1[:input_sha256]
+        expect(v3_obligation_rejection(baseline: g0, successor: g1)).to be_nil
+      end
+
+      it 'rejects when obligations do not match declared public_obligations' do
+        wrong = { a01: 'Wrong label', a02: 'Guard retained checks' }
+        g0_input = { statement: 'item.size', retained_checks: %w[one two], counterexample: { source: 'independent' } }
+        g1_input = { statement: 'item.size', retained_checks: %w[one two],
+                     counterexample: { source: 'independent', obligations: wrong } }
+        g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
+                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+        g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
+                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+        g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
+        g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
+        g1[:input_mechanism][:request_input][:output_sha256] = g1[:input_sha256]
+        g1[:input_mechanism][:location_input][:output_sha256] = g1[:input_sha256]
+        expect(v3_obligation_rejection(baseline: g0, successor: g1)).to eq(:comparison_obligations_changed)
+      end
+
+      it 'rejects when counterexample content changed beyond obligations' do
+        g0_input = { statement: 'item.size', retained_checks: %w[one two], counterexample: { source: 'independent' } }
+        g1_input = { statement: 'item.size', retained_checks: %w[one two],
+                     counterexample: { source: 'tampered', obligations: obligations } }
+        g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
+                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+        g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
+                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+        g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
+        g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
+        g1[:input_mechanism][:request_input][:output_sha256] = g1[:input_sha256]
+        g1[:input_mechanism][:location_input][:output_sha256] = g1[:input_sha256]
+        expect(v3_obligation_rejection(baseline: g0, successor: g1)).to eq(:comparison_obligations_changed)
+      end
+    end
   end
 end

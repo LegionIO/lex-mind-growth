@@ -22,7 +22,16 @@ module Legion
 
             before = json_load(g0[:comparison_input])
             after = json_load(g1[:comparison_input])
-            return :comparison_obligations_changed unless before.is_a?(Hash) && after.is_a?(Hash) && before <= after
+            return :comparison_obligations_changed unless before.is_a?(Hash) && after.is_a?(Hash)
+
+            # For contracts declaring public_obligations, the credited delta
+            # is the nested counterexample.obligations keyed by executed
+            # opaque ID.  Every other byte must be unchanged.
+            declared = parent.dig(:scope, :public_obligations)
+            return obligation_delta_rejection(before: before, after: after, declared: declared, parent: parent) if declared.is_a?(Hash) && !declared.empty?
+
+            # v1 path: standard top-level additions checked via permitted facts.
+            return :comparison_obligations_changed unless before <= after
             return :noncausal_comparison_input if before == after
 
             facts = permitted_facts(parent: parent)
@@ -45,6 +54,7 @@ module Legion
             first, second = [baseline, successor].map { |binding| binding[:input_mechanism] }
             first[:permitted_local_context] == second[:permitted_local_context] &&
               location_binding_match?(first: first[:location_input], second: second[:location_input], parent: parent) &&
+              preparation_binding_match?(first: first, second: second) &&
               first[:feedback_input][:sha256] == second[:feedback_input][:sha256] &&
               first[:request_input][:sha256] == second[:request_input][:sha256]
           end
@@ -84,6 +94,59 @@ module Legion
           rescue ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :debug, operation: :a_target_is_location_source)
             true
+          end
+
+          # When the input mechanism includes a prepare_verification_input
+          # trace, verify the A source file changed (sha differs) while
+          # the input state was constant (input_sha same).  Absent on
+          # v1 contracts — always passes.
+          def preparation_binding_match?(first:, second:)
+            prep_first = first[:prepare_verification_input]
+            prep_second = second[:prepare_verification_input]
+            return true unless prep_first || prep_second
+            return false unless prep_first.is_a?(Hash) && prep_second.is_a?(Hash)
+
+            prep_first[:input_sha256] == prep_second[:input_sha256] &&
+              prep_first[:sha256] != prep_second[:sha256]
+          end
+
+          # Validate the nested counterexample.obligations delta for
+          # contracts that declare public_obligations in the repair scope.
+          # The obligations must exactly match the declared labels sliced
+          # by the executed check IDs; every other byte must be unchanged.
+          def obligation_delta_rejection(before:, after:, declared:, parent:)
+            before_ce = before[:counterexample]
+            after_ce = after[:counterexample]
+            return :comparison_obligations_changed unless before_ce.is_a?(Hash) && after_ce.is_a?(Hash)
+
+            obligations = after_ce[:obligations]
+            return :noncausal_comparison_input unless obligations.is_a?(Hash) && !obligations.empty?
+            return :comparison_obligations_changed if before_ce.key?(:obligations)
+
+            # Strip obligations and require deep equality on everything else
+            stripped_ce = after_ce.except(:obligations)
+            return :comparison_obligations_changed unless stripped_ce == before_ce
+            return :comparison_obligations_changed unless after.merge(counterexample: stripped_ce) == before
+
+            # Obligations must match declared labels sliced by executed IDs
+            expected = expected_obligations(declared: declared, parent: parent)
+            return :unbound_comparison_input unless expected.is_a?(Hash) && !expected.empty?
+            return :comparison_obligations_changed unless normalized_obligations(obligations) == normalized_obligations(expected)
+
+            nil
+          end
+
+          def expected_obligations(declared:, parent:)
+            rows = Array(parent.dig(:execution, :stages, :specs, :evidence, :examples))
+            statuses = %w[failed passed].freeze
+            executed = rows.filter_map { |row| row[:id] if statuses.include?(row[:status].to_s) }
+            return if executed.empty?
+
+            declared.select { |id, _| executed.include?(id.to_s) || executed.include?(id) }
+          end
+
+          def normalized_obligations(hash)
+            hash.to_h { |k, v| [k.to_s, v.to_s] }
           end
 
           def bound?(binding:, reference:)

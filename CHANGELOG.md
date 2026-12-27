@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.80] - 2026-12-27
+
+### Changed
+- Add v3 obligation-delta path to `ComparisonInput#rejection`: when `parent[:scope][:public_obligations]` is declared, the credited delta is EXACTLY the nested `counterexample.obligations` keyed by executed opaque ID matching the declared labels sliced by failed + retained check IDs. After stripping obligations, the entire comparison input must be byte-identical (deep equality). The v1 path (`before <= after` + `additions` + `witness?`) is unchanged.
+- Add `preparation_binding_match?` to `ComparisonInput#matched?`: when the input mechanism includes a `prepare_verification_input` trace entry, verify the A source file sha differs while the input state sha is constant. Absent on v1 — always passes.
+- Add 3 obligation-delta spec examples: accepts matching obligations, rejects mismatched labels, rejects counterexample content change beyond obligations.
+
 ## [0.3.79] - 2026-12-27
 
 ### Changed
