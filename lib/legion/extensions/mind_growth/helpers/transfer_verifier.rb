@@ -54,8 +54,10 @@ module Legion
             return unassessed(case_id: case_id, reason: :invalid_sealed_data) unless checks
 
             vectors = checks.flat_map { |check| check.fetch(:vectors) }
+            denied = controller_protected_paths(sealed_data_path: sealed_data_path)
             result = @executor.call(source: source, module_name: inputs.fetch(:module_name),
-                                    payloads: vectors.map { |vector| vector.fetch(:input) })
+                                    payloads: vectors.map { |vector| vector.fetch(:input) },
+                                    protected_paths: denied)
             return unassessed(case_id: case_id, reason: result[:reason] || :isolated_execution_failed) unless result[:success] == true
 
             observations = result[:observations]
@@ -63,7 +65,8 @@ module Legion
 
             rows = compare_checks(checks: checks, observations: observations)
             { case_id: case_id, status: 'assessed', checks: rows, executed_vectors: observations.size,
-              required_vectors: vectors.size, passed: rows.all? { |row| row.fetch(:passed) } }
+              required_vectors: vectors.size, passed: rows.all? { |row| row.fetch(:passed) },
+              execution: result[:execution] }
           rescue IOError, SystemCallError, Legion::JSON::ParseError => e
             { case_id: case_id, status: 'unassessed', reason: :transfer_verification_unavailable, error: e.class.name }
           end
@@ -81,6 +84,16 @@ module Legion
                       end
 
             raise ArgumentError, 'invalid transfer check mapping'
+          end
+
+          def controller_protected_paths(sealed_data_path:)
+            paths = [@root]
+            begin
+              paths << File.realpath(File.dirname(sealed_data_path))
+            rescue IOError, SystemCallError => e
+              handle_exception(e, level: :warn, operation: :controller_protected_paths)
+            end
+            paths.uniq
           end
 
           def read_sealed(path:, expected:)
