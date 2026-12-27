@@ -454,23 +454,43 @@ module Legion
             marker_path = File.join(root, BASELINE_RECORD)
             existing = restore_validated_baseline(path: marker_path)
             if existing
-              eval_path = File.join(root, "evaluation-record-#{existing[:evaluation_id]}.json")
-              if File.file?(eval_path)
-                record = json_load(File.binread(eval_path))
-                stale = record.dig(:binding, :verifier, :source_snapshot).nil?
-              else
-                stale = true
-              end
-              return existing unless stale
+              return existing unless stale_evaluation_record?(root: root, existing: existing)
 
-              new.log.warn "DIAG run_baseline: stale eval record eval_id=#{existing[:evaluation_id]&.slice(0, 16)}; renaming markers"
-              ts = Time.now.to_i
-              File.rename(marker_path, "#{marker_path}.stale.#{ts}") if File.file?(marker_path)
-              repair_marker = File.join(root, 'repair-dispatched.json')
-              File.rename(repair_marker, "#{repair_marker}.stale.#{ts}") if File.file?(repair_marker)
-
+              invalidate_stale_markers(root: root, marker_path: marker_path)
             end
 
+            produce_fresh_baseline(contract: contract, marker_path: marker_path, binding_snapshot: binding_snapshot)
+          end
+
+          def self.stale_evaluation_record?(root:, existing:)
+            eval_path = File.join(root, "evaluation-record-#{existing[:evaluation_id]}.json")
+            return true unless File.file?(eval_path)
+
+            record = json_load(File.binread(eval_path))
+            verifier = record.dig(:binding, :verifier) || {}
+            expected = verifier_binding
+            stale = verifier[:name] != expected[:name] ||
+                    verifier.dig(:runner, :path) != expected.dig(:runner, :path) ||
+                    verifier.dig(:source_snapshot, :path) != expected.dig(:source_snapshot, :path)
+            if stale
+              v_runner = verifier.dig(:runner, :path)
+              e_runner = expected.dig(:runner, :path)
+              new.log.warn "DIAG stale_evaluation_record: eval_id=#{existing[:evaluation_id]&.slice(0, 16)} " \
+                           "name=#{verifier[:name]} runner=#{v_runner&.split('/')&.last} " \
+                           "expected_name=#{expected[:name]} expected_runner=#{e_runner&.split('/')&.last}"
+            end
+            stale
+          end
+
+          def self.invalidate_stale_markers(root:, marker_path:)
+            ts = Time.now.to_i
+            File.rename(marker_path, "#{marker_path}.stale.#{ts}") if File.file?(marker_path)
+            repair_marker = File.join(root, 'repair-dispatched.json')
+            File.rename(repair_marker, "#{repair_marker}.stale.#{ts}") if File.file?(repair_marker)
+          end
+
+          def self.produce_fresh_baseline(contract:, marker_path:, binding_snapshot:)
+            root = contract[:trial_root]
             weakness = contract[:weakness]
             package = contract[:package_path]
             control = contract[:manifest].fetch(contract[:role].to_sym)
@@ -587,6 +607,7 @@ module Legion
                     :gate_contract, :produce_validation_receipt, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas,
+                    :stale_evaluation_record?, :invalidate_stale_markers, :produce_fresh_baseline,
                     :build_evaluation_record, :verifier_binding, :write_evaluation_record,
                     :write_baseline_marker, :restore_validated_baseline, :baseline_refused
           end

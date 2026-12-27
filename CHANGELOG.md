@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.69] - 2026-12-27
+### Fixed
+- The stale-record check now compares the verifier name, runner path, and source_snapshot path against the expected `verifier_binding` values, not just `source_snapshot.nil?`. Records from v0.3.66-0.3.67 (which had `source_snapshot` present but pointing at `validated_contract_trial.rb` instead of the correct `SpecRunner`/`SourceSnapshot` locations) are now correctly flagged as stale.
+
 ## [0.3.68] - 2026-12-27
 ### Fixed
 - The evaluation record's verifier binding now uses the actual `Eval::Client#evaluate_behavior` name, `SpecRunner#run` source location as the runner, and `SourceSnapshot#stage` as `source_snapshot` — matching what `ExecutionRecordCustody#runner?` requires (line 124: `verifier[:name] == "Legion::Extensions::Eval::Client##{operation}"`). The previous binding used `ValidatedContractTrial#run_baseline` which never matched the hardcoded identity check. DIAG logs kept for live daemon tracing.
