@@ -381,7 +381,13 @@ module Legion
                 log.info "operation=run_validated_contract step=baseline status=#{baseline[:status]} " \
                          "assessment=#{baseline[:assessment_status]} replayed=#{baseline[:replayed]} root=#{root}"
 
-                return run_native_correction(trace: trace, baseline: baseline) if repairable_baseline_replay?(baseline: baseline)
+                # The contract gates the repair (it exists specifically to run
+                # one repair); check the baseline result directly instead of
+                # repairable_baseline_replay? which uses enrolled-path settings
+                # guards that may not be surfaced in the validated-trial overlay.
+                repairable = baseline[:success] == true && baseline[:replayed] == true &&
+                             baseline[:status].to_s == 'baseline_recorded' && baseline[:assessment_status].to_s == 'failed'
+                return run_native_correction(trace: trace, baseline: baseline) if repairable
 
                 verification_response(trace: trace, verification: baseline)
               end

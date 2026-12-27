@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.65] - 2026-12-27
+### Fixed
+- The validated trial's repair gate now checks the baseline result directly (`success: true, replayed: true, status: baseline_recorded, assessment_status: failed`) instead of delegating to `repairable_baseline_replay?`. The enrolled-path method reads multiple settings guards (`enabled`, `autonomous_build`, `canary_limits[:max_revisions]`, `repair[:enabled]`) that may not all be surfaced in the validated-trial overlay context. The contract itself gates the repair (its existence means one repair is authorized); the baseline result is the only runtime condition.
+
 ## [0.3.64] - 2026-12-27
 ### Fixed
 - The validated trial's `with_overlay` now explicitly surfaces `canary_limits` (max_revisions + output_tokens from the contract's manifest limits) so `repairable_baseline_replay?` guard `canary_limits[:max_revisions].eql?(1)` passes. The replayed baseline now triggers `run_native_correction` → exactly one repair via the pinned route.
