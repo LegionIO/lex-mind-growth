@@ -1,0 +1,21 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "0e21569d6261487b0d58ee4724b99775f6abd33b",
+  "comparison": "static_public_interface",
+  "objective": "Preserve every admitted tally obligation.",
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/helpers/proposal_store.rb",
+      "sha256": "9ea123920dde2cf58b5b888ba23cdce510d17b99fb41d6a62b4285304b680d3e"
+    }
+  ],
+  "owner": "Legion::Extensions::MindGrowth::Helpers::ProposalStore",
+  "method": "stats",
+  "allowed_statement_lines": [
+    109,
+    110
+  ],
+  "structural_symbol_keys": true,
+  "input_byte_limit": 131072
+}

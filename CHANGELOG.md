@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.57] - 2026-12-26
+### Added
+- Independent contract author and Eval validation for a new growth trial weakness (`governance_stats` pending-bucket defect, weakness ID `709fbb0e391b39d4`). Frozen A/B/sealed-C controls under `growth-v2-709fbb0e391b39d4/` with five A checks (two weakness, three guard), three B checks (one weakness pin, two guard) and three sealed transfer cases (`c45`/`c52`/`c68`). Registered as feature set `mind_growth_context_v2` in `ApprovedSourceSet`. Contract::Author verifies package digests and enforces proposer separation; Contract::Validation reproduces the defect on the untouched parent, applies the in-scope repair through the native Codegen statement editor, accepts a known-good control and rejects a deliberately wrong control. Authorship is recorded as independent with OMP builder assistance; sealed material is excluded from the proposer projection.
+
 ## [0.3.56] - 2026-12-26
 ### Added
 - Permanent context-comparison tests: a positive bound example (equal original inputs, different context-selector implementation, preserved obligations, newly visible binding) and a rejected feedback-first example (changing `revision_feedback.rb` between proposers yields `unbound_comparison_input`), with a B-edit independence assertion.

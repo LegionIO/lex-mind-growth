@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "purpose": "frozen A qualification input; no execution, proposal, approval or score",
+  "source_sha256": "71367bed219a289ffa256a85f9cfb65cdbbe22f90d7b06feb159b84a67fddc19",
+  "spec_sha256": "963f010e5abc2cf0b3c9b8489430330d1d86d5424b4017d12ec03d2410a6bcfa",
+  "prelude_sha256": "f2afe8965c9696fbe7e21c8c07736ac40bb790707c168fac8b1415584e7df787",
+  "verifier_sha256": "963f010e5abc2cf0b3c9b8489430330d1d86d5424b4017d12ec03d2410a6bcfa",
+  "case_manifest_sha256": "6c9d2901f31727ad28c90777e3108a738db660b8ac7f69bc8dcdea395f3438f0",
+  "required_pending": 0,
+  "required_suite_errors": 0,
+  "required_example_count": 5,
+  "required_checks": [
+    {
+      "check_id": "a01",
+      "native_rspec_id": "./spec/generated_spec.rb[1:1]",
+      "opaque_example_id": "a2d720355ac8a2481250080334f19d85e71e79382cf8c417c04fb2dc6caa0f47"
+    },
+    {
+      "check_id": "a02",
+      "native_rspec_id": "./spec/generated_spec.rb[1:2]",
+      "opaque_example_id": "5e5ec1e08c70162e4de7c0e8da1625e3d825d3046b1ec3bd03b521b501e19474"
+    },
+    {
+      "check_id": "a03",
+      "native_rspec_id": "./spec/generated_spec.rb[1:3]",
+      "opaque_example_id": "8c2232436abb51f5952a38d23166e4bdcd108b59019b003cabc7d50a902473e1"
+    },
+    {
+      "check_id": "a04",
+      "native_rspec_id": "./spec/generated_spec.rb[1:4]",
+      "opaque_example_id": "e41002b6b999ce58090d8d7959f3d9ec7ffc9d72b0184f9e73fd861e7c084aa1"
+    },
+    {
+      "check_id": "a05",
+      "native_rspec_id": "./spec/generated_spec.rb[1:5]",
+      "opaque_example_id": "051d893f1dba2e3a5c7449e9fa797594f101a5a6c9832d3df414fddabda0d140"
+    }
+  ],
+  "weakness_checks": [
+    "a01",
+    "a02"
+  ],
+  "protected_checks": [
+    "a03",
+    "a04",
+    "a05"
+  ]
+}

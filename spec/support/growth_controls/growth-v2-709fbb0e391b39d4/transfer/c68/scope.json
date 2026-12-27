@@ -1,0 +1,15 @@
+{
+  "case_id": "c68",
+  "source": "operator",
+  "objective": "Repair only C68.call(orders:, tallies:, **); map :pending entries to the :evaluating tally, preserve other buckets and the zero fallback, return values in order.",
+  "source_path": "c68/source.rb",
+  "source_sha256": "43f3f729ea68e681cfd893da1d69b3b5884840b2c12babc4f989f724e503e905",
+  "files": [
+    {
+      "path": "c68/source.rb",
+      "sha256": "43f3f729ea68e681cfd893da1d69b3b5884840b2c12babc4f989f724e503e905"
+    }
+  ],
+  "module": "C68",
+  "method": "call"
+}

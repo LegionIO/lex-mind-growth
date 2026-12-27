@@ -19,6 +19,11 @@ module Legion
                            owner: 'Legion::Extensions::MindGrowth::Helpers::CanaryPractice', method: 'location_input' },
             'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb', feature: 'feedback',
                             owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input' }
+          }, 'mind_growth_context_v2' => {
+            'context'  => { path: 'lib/legion/extensions/mind_growth/runners/governance.rb', feature: 'context',
+                            owner: 'Legion::Extensions::MindGrowth::Runners::Governance', method: 'governance_stats' },
+            'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/proposal_store.rb', feature: 'feedback',
+                            owner: 'Legion::Extensions::MindGrowth::Helpers::ProposalStore', method: 'stats' }
           } }.freeze
           STATE_FIELDS = %i[authorities feature_set reference source_digests source_set_sha256 sources].freeze
 

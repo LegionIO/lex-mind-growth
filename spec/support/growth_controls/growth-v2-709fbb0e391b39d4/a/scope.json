@@ -1,0 +1,22 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "57d9946a5e17b51a746b1b0de023da4428c4ac6d",
+  "objective": "Map each GOVERNANCE_STATUSES bucket to its underlying PROPOSAL_STATUSES tally: :pending counts the :evaluating proposals and every other status counts its own bucket.",
+  "target": {
+    "owner": "Legion::Extensions::MindGrowth::Runners::Governance",
+    "method": "governance_stats",
+    "path": "lib/legion/extensions/mind_growth/runners/governance.rb",
+    "line": 169
+  },
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/runners/governance.rb",
+      "sha256": "71367bed219a289ffa256a85f9cfb65cdbbe22f90d7b06feb159b84a67fddc19"
+    }
+  ],
+  "allowed_statement_lines": [
+    169
+  ],
+  "structural_symbol_keys": true
+}

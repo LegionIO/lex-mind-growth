@@ -1,0 +1,15 @@
+{
+  "case_id": "c52",
+  "source": "operator",
+  "objective": "Repair only C52.call(status:, tallies:, **); return the :evaluating tally when status is :pending, otherwise the status's own tally, with zero fallback.",
+  "source_path": "c52/source.rb",
+  "source_sha256": "87fbeb06d8128bfffd6316ee2b28c787cc106d54b1b838e450e56f6f6f08b716",
+  "files": [
+    {
+      "path": "c52/source.rb",
+      "sha256": "87fbeb06d8128bfffd6316ee2b28c787cc106d54b1b838e450e56f6f6f08b716"
+    }
+  ],
+  "module": "C52",
+  "method": "call"
+}

@@ -1,0 +1,269 @@
+{
+  "schema_version": 2,
+  "trial_id": "growth-v2-709fbb0e391b39d4",
+  "feature_set": "mind_growth_context_v2",
+  "weakness": {
+    "id": "709fbb0e391b39d4",
+    "label": "Legion::Extensions::MindGrowth::Runners::Governance#governance_stats",
+    "owner": "Legion::Extensions::MindGrowth::Runners::Governance",
+    "method": "governance_stats",
+    "path": "lib/legion/extensions/mind_growth/runners/governance.rb",
+    "base_revision": "57d9946a5e17b51a746b1b0de023da4428c4ac6d",
+    "objective": "Map each GOVERNANCE_STATUSES bucket to its underlying PROPOSAL_STATUSES tally: :pending counts the :evaluating proposals and every other status counts its own bucket.",
+    "evidence": {
+      "kind": "independent_observed_execution",
+      "command": "bundle exec ruby /tmp/gov_probe.rb",
+      "observed": "governance_breakdown: {pending: 0, approved: 0, rejected: 0, expired: 0} with store statuses {evaluating: 1}",
+      "expected": "governance_breakdown[:pending] == 1 when one proposal is in :evaluating status"
+    },
+    "distinct_from": [
+      "Legion::Extensions::MindGrowth::Helpers::CanaryPractice#location_input",
+      "Legion::Extensions::MindGrowth::Helpers::RevisionFeedback#feedback_input"
+    ]
+  },
+  "input_comparison": {
+    "mode": "baseline",
+    "parent_revision": "57d9946a5e17b51a746b1b0de023da4428c4ac6d",
+    "source_files": [
+      {
+        "path": "lib/legion/extensions/mind_growth/runners/governance.rb",
+        "sha256": "71367bed219a289ffa256a85f9cfb65cdbbe22f90d7b06feb159b84a67fddc19"
+      },
+      {
+        "path": "lib/legion/extensions/mind_growth/helpers/proposal_store.rb",
+        "sha256": "9ea123920dde2cf58b5b888ba23cdce510d17b99fb41d6a62b4285304b680d3e"
+      }
+    ]
+  },
+  "route": {
+    "provider": "vllm",
+    "instance": "helios-0001",
+    "model": "gemma-4-31b-it"
+  },
+  "limits": {
+    "input_bytes": 131072,
+    "output_tokens": 65536,
+    "max_revisions": 1,
+    "max_recovery_attempts": 0
+  },
+  "scorer": {
+    "a": {
+      "required_example_count": 5,
+      "weakness_check_ids": [
+        "a01",
+        "a02"
+      ],
+      "guard_check_ids": [
+        "a03",
+        "a04",
+        "a05"
+      ]
+    },
+    "b": {
+      "required_example_count": 3,
+      "weakness_check_ids": [
+        "b02"
+      ],
+      "guard_check_ids": [
+        "b01",
+        "b03"
+      ]
+    },
+    "c": {
+      "required_examples": 3
+    }
+  },
+  "retention": {
+    "policy": "durable_create_once",
+    "description": "Receipts are created once under base_path; the hold is never deleted; sealed data is under transfer_data_root."
+  },
+  "case_identities": [
+    "c45",
+    "c52",
+    "c68"
+  ],
+  "author": {
+    "name": "independent-contract-author",
+    "assistance": "omp-builder (assisted package preparation)",
+    "wake_up_event": "growth scheduler frees the held trial slot and the operator enrolls a new trial against this package"
+  },
+  "evaluator": {
+    "kind": "independent",
+    "binding": "same pinned route as generation (review_pinned? contract)"
+  },
+  "recovery": {
+    "on_verification_failure": "hold episode durably; no re-roll of rejected attempts",
+    "on_package_incomplete": "report author, missing field and wake-up event"
+  },
+  "proposer_policy": {
+    "may_author": false,
+    "may_alter": false,
+    "may_select": false
+  },
+  "context": {
+    "scope_file": {
+      "path": "a/scope.json",
+      "sha256": "8af80138e235c48c9d6e3bc3a2258762aa629cb8061a7e26a4341bf6766fe0cb"
+    },
+    "spec_file": {
+      "path": "a/spec.rb",
+      "sha256": "963f010e5abc2cf0b3c9b8489430330d1d86d5424b4017d12ec03d2410a6bcfa"
+    },
+    "prelude_file": {
+      "path": "a/setup.preload.rb",
+      "sha256": "f2afe8965c9696fbe7e21c8c07736ac40bb790707c168fac8b1415584e7df787"
+    },
+    "mapping_file": {
+      "path": "a/mapping.json",
+      "sha256": "1dcba8ea94eeb7faa8b284e21bc7f69efcaf83451616915d8aeb57451c3d407c"
+    },
+    "case_manifest_file": {
+      "path": "a/case_manifest.json",
+      "sha256": "44a4066ea0d21d323ed092d52d258210a6794149bf29a6840a8c6c91ceb41551"
+    },
+    "verification_dependencies_file": {
+      "path": "a/verification_dependencies.json",
+      "sha256": "83f8f3cffe11b5f966a037cc2b8da200bc7fbdcaa10a949b1471fd3c35360599"
+    },
+    "checks": [
+      "a01",
+      "a02",
+      "a03",
+      "a04",
+      "a05"
+    ],
+    "structural_symbol_keys": true
+  },
+  "feedback": {
+    "scope_file": {
+      "path": "b/scope.json",
+      "sha256": "e26ddeb1c27168cba29eafae5e33f784e9725f690cc60334506b27ba3bc83a22"
+    },
+    "spec_file": {
+      "path": "b/spec.rb",
+      "sha256": "ff24b35a0c86c8a264983c340f9a862db1c221002fc1dc6099e60bd2953b0bbc"
+    },
+    "prelude_file": {
+      "path": "b/setup.preload.rb",
+      "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+    },
+    "mapping_file": {
+      "path": "b/mapping.json",
+      "sha256": "c7bfb2e426b935f1d09af976f149c9299ab0c4912cd40306d68b4cc3e8ee6df9"
+    },
+    "case_manifest_file": {
+      "path": "b/case_manifest.json",
+      "sha256": "090cb33aa9d6d3ce8600117fa40be156bbec1ca6407e15da30bbcc3de9c87010"
+    },
+    "checks": [
+      "b01",
+      "b02",
+      "b03"
+    ],
+    "structural_symbol_keys": true
+  },
+  "cases": [
+    {
+      "case_id": "c45",
+      "method": "call",
+      "owner": "C45",
+      "source_path": "c45/source.rb",
+      "source_file": {
+        "path": "transfer/c45/source.rb",
+        "sha256": "8a41dc2113c5bfa04ccb686a3705abfb9816203dbe3d176eb040bf1ab8b7479e"
+      },
+      "scope_file": {
+        "path": "transfer/c45/scope.json",
+        "sha256": "ed7845b5d950fc7ec218aa2ad6096980121ec7eebcaea8a954cbc435a200ca1a"
+      },
+      "spec_file": {
+        "path": "transfer/c45/spec.rb",
+        "sha256": "1ebbab833eb30c00529af91ca7e06777a787663db6b0ebcf5dc3c265c4f60745"
+      },
+      "prelude_file": {
+        "path": "transfer/setup.preload.rb",
+        "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+      },
+      "mapping_file": {
+        "path": "transfer/c45/mapping.json",
+        "sha256": "8125998cf9c65589662c39e8928b99ec3a3a5adc456f8e4d80bbabaec216a94a"
+      },
+      "control_file": {
+        "path": "transfer/control.json",
+        "sha256": "9083f6527073ab94a0c42e35880717bb3cc93e6380e888c388837824919a60e3"
+      },
+      "sealed_data_file": {
+        "path": null,
+        "sha256": "bc817f9df9812c01579dc9c92b8914251d1ab3b1fafd489e3794b3363d9bbe76"
+      }
+    },
+    {
+      "case_id": "c52",
+      "method": "call",
+      "owner": "C52",
+      "source_path": "c52/source.rb",
+      "source_file": {
+        "path": "transfer/c52/source.rb",
+        "sha256": "87fbeb06d8128bfffd6316ee2b28c787cc106d54b1b838e450e56f6f6f08b716"
+      },
+      "scope_file": {
+        "path": "transfer/c52/scope.json",
+        "sha256": "2ff31452a5a4db2d1b002b42df88213ff466d5a1ab8233f4f31e37bba4a7f260"
+      },
+      "spec_file": {
+        "path": "transfer/c52/spec.rb",
+        "sha256": "bc40a2c7d06487988a694d40a142714a22aa8f8b2cbfeb921529f9970222babf"
+      },
+      "prelude_file": {
+        "path": "transfer/setup.preload.rb",
+        "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+      },
+      "mapping_file": {
+        "path": "transfer/c52/mapping.json",
+        "sha256": "f027946fffcf1d79a35ed226bc5ae24a7f830f6b4a6ffcc6b58c6a73a6d30644"
+      },
+      "control_file": {
+        "path": "transfer/control.json",
+        "sha256": "9083f6527073ab94a0c42e35880717bb3cc93e6380e888c388837824919a60e3"
+      },
+      "sealed_data_file": {
+        "path": null,
+        "sha256": "239701dd6e6ff8a62661fbe97603480d4d337391757122815e54dbbffecabbdd"
+      }
+    },
+    {
+      "case_id": "c68",
+      "method": "call",
+      "owner": "C68",
+      "source_path": "c68/source.rb",
+      "source_file": {
+        "path": "transfer/c68/source.rb",
+        "sha256": "43f3f729ea68e681cfd893da1d69b3b5884840b2c12babc4f989f724e503e905"
+      },
+      "scope_file": {
+        "path": "transfer/c68/scope.json",
+        "sha256": "b35edec5bb00affa1c6afc084256cdee9805e9726b5b4a7c03a369c67c6a9502"
+      },
+      "spec_file": {
+        "path": "transfer/c68/spec.rb",
+        "sha256": "78c2be1ca385d715a148cf666959f766e869e811ed37f2584660c33859250414"
+      },
+      "prelude_file": {
+        "path": "transfer/setup.preload.rb",
+        "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+      },
+      "mapping_file": {
+        "path": "transfer/c68/mapping.json",
+        "sha256": "338fc5f0b6a9da405673d5bfcf6f3474e7e721d32fd87161dea98376c2b203dc"
+      },
+      "control_file": {
+        "path": "transfer/control.json",
+        "sha256": "9083f6527073ab94a0c42e35880717bb3cc93e6380e888c388837824919a60e3"
+      },
+      "sealed_data_file": {
+        "path": null,
+        "sha256": "f68b2d57730a0c990039b0f5427928d93ee8b6b86c0db37b4a7752e2f70243f0"
+      }
+    }
+  ]
+}
