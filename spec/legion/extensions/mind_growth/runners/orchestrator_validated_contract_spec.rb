@@ -12,7 +12,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   let(:reference) { { kind: 'verification', id: 'a' * 64, record_sha256: 'b' * 64 } }
   let(:held_value) { { success: false, status: :held, reason: 'continuation_rejected', reference: reference } }
   let(:eval_id) { 'e' * 64 }
-  let(:generation_id) { 'g' * 64 }
+  let(:generation_id) { 'f' * 64 }
 
   let(:baseline) do
     { success: true, status: :baseline_recorded, assessment_status: :failed,
@@ -130,13 +130,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
   it 'does not re-fire CandidateRepair on tick 3 after the repair-dispatch marker exists' do
     # Tick 1: baseline (creates marker file)
-    described_class.run_growth_cycle
+    first = described_class.run_growth_cycle
+    parent = { kind: 'evaluation', id: first.fetch(:verification).fetch(:evaluation_id) }
 
     # Tick 2: repair dispatched (creates repair-dispatched.json)
     expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).once.and_return(repairer)
-    expect(repairer).to receive(:advance).once
-                                         .and_return(success: true, status: :revision_generated, generation_id: generation_id,
+    expect(repairer).to receive(:advance).with(parent: parent).once
+                                         .and_return(success: true, status: :revision_ready, generation_id: generation_id,
                                                      qualified: false, approved: false)
+    expect(verifier).to receive(:verify_repair).with(
+      parent: parent, generation_id: generation_id
+    ).and_return(success: true, status: :revision_evaluated, generation_id: generation_id,
+                 qualified: false, approved: false)
     described_class.run_growth_cycle
 
     trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
@@ -146,6 +151,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
     result = described_class.run_growth_cycle
     expect(result).to include(success: true)
+  end
+
+  [{ success: true, status: :revision_generated }, { success: false, status: :unavailable }].each do |correction|
+    it "does not close dispatch for #{correction[:status]} before a revision is ready" do
+      described_class.run_growth_cycle
+      expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
+      expect(repairer).to receive(:advance).and_return(correction.merge(generation_id: generation_id, qualified: false, approved: false))
+      expect(verifier).not_to receive(:verify_repair)
+
+      described_class.run_growth_cycle
+
+      trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+      expect(File).not_to exist(File.join(trial_root, 'repair-dispatched.json'))
+      expect(File).to exist(File.join(@enrolled_root, 'successor-a-held.json'))
+    end
   end
 
   it 'returns recorded without any calls when the trial is durably held' do

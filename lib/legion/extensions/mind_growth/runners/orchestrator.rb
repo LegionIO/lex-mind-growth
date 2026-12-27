@@ -609,7 +609,8 @@ module Legion
             File.open(File.join(root, 'repair-dispatched.json'), 'wx', 0o600) do |f|
               f.write(json_dump({ dispatched_at: Time.now.to_i }))
             end
-          rescue Errno::EEXIST
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :warn, operation: :write_repair_dispatch_marker)
             nil
           end
 

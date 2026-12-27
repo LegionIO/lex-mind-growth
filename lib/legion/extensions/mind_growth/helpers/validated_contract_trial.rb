@@ -385,7 +385,7 @@ module Legion
             file.merge(path: path)
           end
 
-          def self.validate_target!(role:, request:, canary:, source:, control: nil) # rubocop:disable Lint/UnusedMethodArgument
+          def self.validate_target!(role:, request:, canary:, source:, **)
             sha = Digest::SHA256.hexdigest(source)
             unless (canary in { source: 'operator', repository: 'LegionIO/lex-mind-growth',
                                 base_revision: /\A[a-f0-9]{40}\z/, objective: String }) &&
@@ -524,37 +524,16 @@ module Legion
 
           def self.build_evaluation_record(contract:, parent_bytes:, result:, binding_snapshot:)
             request = binding_snapshot[:request] || {}
-            source_snapshot_digests = build_canonical_source_snapshot_digests(request: request, parent_bytes: parent_bytes) if request[:source_layout] == 'canonical' && request.key?(:verification_dependencies_path)
+            if request[:source_layout] == 'canonical' && request.key?(:verification_dependencies_path)
+              source_snapshot_digests = build_canonical_source_snapshot_digests(request:      request,
+                                                                                parent_bytes: parent_bytes)
+            end
             sources = { contract[:weakness][:path] => parent_bytes }
             digests = sources.transform_values { |v| Digest::SHA256.hexdigest(v) }
             checks = result[:checks] || {}
             fail_count = checks.values.count { |s| s.to_s == 'failed' }
-            pass_count = checks.size - fail_count
-
-            # Build the assembled code the same way the SpecRunner does for
-            # canonical layout: just the source (no prelude prefix).
-            code = parent_bytes
-            code_sha256 = Digest::SHA256.hexdigest(code)
-            spec_sha256 = request[:spec_sha256] || ''
-
-            # Map the checks hash to the examples array format that
-            # SpecExecutionCustody expects: [{ id: opaque_sha, status: }]
-            suite_rows = load_required_checks(suite_path: request[:suite_path])
-            examples = checks.map do |rspec_id, status|
-              index = extract_example_index(value: rspec_id)
-              row = suite_rows.find { |r| extract_example_index(value: r[:native_rspec_id]) == index } if suite_rows
-              opaque_id = row && row[:opaque_example_id] ? row[:opaque_example_id] : Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
-              { id: opaque_id, status: status.to_s }
-            end
-            counts = { examples: checks.size, failures: fail_count, passed: pass_count, pending: 0, errors: 0 }
-
-            # Build the self-binding evidence block
-            evidence = { pid: ::Process.pid, exit_code: result[:exit_code],
-                         code_sha256: code_sha256, spec_sha256: spec_sha256,
-                         report_sha256: Digest::SHA256.hexdigest(json_dump(checks)),
-                         counts: counts, examples: examples }
-            evidence[:source_snapshot] = source_snapshot_digests.dig(:source_snapshot) if source_snapshot_digests
-            evidence[:evidence_sha256] = Digest::SHA256.hexdigest(json_dump(evidence))
+            evidence = evaluation_evidence(request: request, parent_bytes: parent_bytes, result: result,
+                                           checks: checks, source_snapshot_digests: source_snapshot_digests)
 
             specs = { passed: fail_count.zero?, exit_code: result[:exit_code],
                       output: "#{checks.size} examples, #{fail_count} failures",
@@ -569,7 +548,7 @@ module Legion
                              repair:              binding_snapshot[:repair] || {},
                              verifier:            verifier_binding }
             if request[:source_layout] == 'canonical'
-              snapshot_source_digests = source_snapshot_digests && source_snapshot_digests.dig(:source_snapshot, :source_digests)
+              snapshot_source_digests = source_snapshot_digests&.dig(:source_snapshot, :source_digests)
               binding_hash[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
                                                  raw_target_bytes: parent_bytes.bytesize, source_digests: snapshot_source_digests || digests,
                                                  setup_sha256: request[:prelude_sha256] }
@@ -581,6 +560,29 @@ module Legion
                        execution_custody: { passed: true, pid: ::Process.pid } }
             record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
             record
+          end
+
+          def self.evaluation_evidence(request:, parent_bytes:, result:, checks:, source_snapshot_digests:, **)
+            failed = checks.values.count { |status| status.to_s == 'failed' }
+            spec_sha256 = request[:spec_sha256] || ''
+            evidence = { pid: ::Process.pid, exit_code: result[:exit_code],
+                         code_sha256: Digest::SHA256.hexdigest(parent_bytes), spec_sha256: spec_sha256,
+                         report_sha256: Digest::SHA256.hexdigest(json_dump(checks)),
+                         counts: { examples: checks.size, failures: failed, passed: checks.size - failed, pending: 0, errors: 0 },
+                         examples: evaluation_examples(checks: checks, suite_path: request[:suite_path], spec_sha256: spec_sha256) }
+            evidence[:source_snapshot] = source_snapshot_digests[:source_snapshot] if source_snapshot_digests
+            evidence[:evidence_sha256] = Digest::SHA256.hexdigest(json_dump(evidence))
+            evidence
+          end
+
+          def self.evaluation_examples(checks:, suite_path:, spec_sha256:, **)
+            suite_rows = load_required_checks(suite_path: suite_path)
+            checks.map do |rspec_id, status|
+              index = extract_example_index(value: rspec_id)
+              row = suite_rows&.find { |item| extract_example_index(value: item[:native_rspec_id]) == index }
+              opaque_id = row && row[:opaque_example_id] ? row[:opaque_example_id] : Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
+              { id: opaque_id, status: status.to_s }
+            end
           end
 
           def self.build_canonical_source_snapshot_digests(request:, parent_bytes:)
@@ -602,7 +604,7 @@ module Legion
               source_snapshot.digests(dir: dir)
             end
           rescue StandardError => e
-            new.handle_exception(e, level: :debug, operation: :build_canonical_source_snapshot_digests)
+            new.handle_exception(e, level: :warn, operation: :build_canonical_source_snapshot_digests)
             nil
           end
 
@@ -612,7 +614,8 @@ module Legion
             suite = json_load(File.binread(suite_path))
             rows = suite.is_a?(Hash) ? suite[:required_checks] : nil
             rows.is_a?(Array) ? rows : nil
-          rescue StandardError
+          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            new.handle_exception(e, level: :warn, operation: :load_required_checks)
             nil
           end
 

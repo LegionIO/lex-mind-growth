@@ -11,8 +11,40 @@ jobs:
   ci:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
-      companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"8263740c5285865868b4b0774245e6f09f5188b0"},"legion-mcp":{"repository":"LegionIO/legion-mcp","ref":"92f4017b26706b16f0bc8e3523d62b863231b5e6"},"lex-agentic-learning":{"repository":"LegionIO/lex-agentic-learning","ref":"d0cfda8f89fcc4ba80a39f7003842ed1795a5bfd"},"lex-agentic-affect":{"repository":"LegionIO/lex-agentic-affect","ref":"fe8fa4dfe6301bcbae78320bbfffe1140426ecd2"},"lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"69f8e8e20a75ec472e5ff09ce8447099c99199e1"},"lex-agentic-self":{"repository":"LegionIO/lex-agentic-self","ref":"56d9cb892f33ef4d6e18b2c245fae713af411379"},"lex-codegen":{"repository":"LegionIO/lex-codegen","ref":"a4e6c820575a9d0b7feba0ab8891f828924853dd"},"lex-eval":{"repository":"LegionIO/lex-eval","ref":"395502d3a14ab07d213a02229832e69589478d3d"},"lex-exec":{"repository":"LegionIO/lex-exec","ref":"d5ae3b51af1a2938816bfac005df6c957153dec3"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"},"lex-synapse":{"repository":"LegionIO/lex-synapse","ref":"4d5e8b8a3f2508142f2489ce10c067e7d011d248"}}' || '{}' }}
+      companion-gems: &growth-gems >-
+        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"8263740c5285865868b4b0774245e6f09f5188b0"},"legion-mcp":{"repository":"LegionIO/legion-mcp","ref":"92f4017b26706b16f0bc8e3523d62b863231b5e6"},"lex-agentic-learning":{"repository":"LegionIO/lex-agentic-learning","ref":"d0cfda8f89fcc4ba80a39f7003842ed1795a5bfd"},"lex-agentic-affect":{"repository":"LegionIO/lex-agentic-affect","ref":"fe8fa4dfe6301bcbae78320bbfffe1140426ecd2"},"lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"69f8e8e20a75ec472e5ff09ce8447099c99199e1"},"lex-agentic-self":{"repository":"LegionIO/lex-agentic-self","ref":"56d9cb892f33ef4d6e18b2c245fae713af411379"},"lex-codegen":{"repository":"LegionIO/lex-codegen","ref":"26bc81e745df4df59e572a5f05e07cc8b1827dba"},"lex-eval":{"repository":"LegionIO/lex-eval","ref":"b7f7c8fd4d499056b9f9a737b574ccc3eeedf2e8"},"lex-exec":{"repository":"LegionIO/lex-exec","ref":"4dfe5318fed3a73f4acb88784854f3f27e5f6c78"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"},"lex-synapse":{"repository":"LegionIO/lex-synapse","ref":"4d5e8b8a3f2508142f2489ce10c067e7d011d248"}}' || '{}' }}
+
+  native-isolation:
+    name: Native isolation (Ruby ${{ matrix.ruby }})
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.4', '4.0']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out growth companions
+        uses: LegionIO/.github/actions/companion-gems@ef14bb68db4bc530509f5c31b1de364a5575a16b
+        with:
+          repositories: *growth-gems
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Run full suite with native transfer isolation
+        run: |
+          test -x /usr/bin/sandbox-exec
+          mkdir -p tmp
+          bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_stdout.txt 2> tmp/rspec_stderr.txt
+      - name: Retain native suite reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-growth-ruby-${{ matrix.ruby }}
+          path: |
+            tmp/rspec_*.txt
+            tmp/rspec_results.json
 
   excluded-files:
     uses: LegionIO/.github/.github/workflows/excluded-files.yml@main
@@ -20,8 +52,7 @@ jobs:
   security:
     uses: LegionIO/.github/.github/workflows/security-scan.yml@main
     with:
-      companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"legion-llm":{"repository":"LegionIO/legion-llm","ref":"8263740c5285865868b4b0774245e6f09f5188b0"},"legion-mcp":{"repository":"LegionIO/legion-mcp","ref":"92f4017b26706b16f0bc8e3523d62b863231b5e6"},"lex-agentic-learning":{"repository":"LegionIO/lex-agentic-learning","ref":"d0cfda8f89fcc4ba80a39f7003842ed1795a5bfd"},"lex-agentic-affect":{"repository":"LegionIO/lex-agentic-affect","ref":"fe8fa4dfe6301bcbae78320bbfffe1140426ecd2"},"lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"69f8e8e20a75ec472e5ff09ce8447099c99199e1"},"lex-agentic-self":{"repository":"LegionIO/lex-agentic-self","ref":"56d9cb892f33ef4d6e18b2c245fae713af411379"},"lex-codegen":{"repository":"LegionIO/lex-codegen","ref":"a4e6c820575a9d0b7feba0ab8891f828924853dd"},"lex-eval":{"repository":"LegionIO/lex-eval","ref":"395502d3a14ab07d213a02229832e69589478d3d"},"lex-exec":{"repository":"LegionIO/lex-exec","ref":"d5ae3b51af1a2938816bfac005df6c957153dec3"},"lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"},"lex-synapse":{"repository":"LegionIO/lex-synapse","ref":"4d5e8b8a3f2508142f2489ce10c067e7d011d248"}}' || '{}' }}
+      companion-gems: *growth-gems
 
   version-changelog:
     uses: LegionIO/.github/.github/workflows/version-changelog.yml@main
@@ -34,7 +65,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/stale.yml@main
 
   release:
-    needs: [ci, excluded-files]
+    needs: [ci, native-isolation, excluded-files]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: LegionIO/.github/.github/workflows/release.yml@main
     secrets:

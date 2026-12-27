@@ -55,16 +55,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferVerifier do
       result = described_class.new.verify(case_id: 'c07', source: source, source_sha256: Digest::SHA256.hexdigest(source),
                                           sealed_data_path: path, sealed_data_sha256: digest)
 
+      isolation_available = Legion::Extensions::Exec::Helpers::IsolatedRuby.sandbox_available?
+      expect(isolation_available).to be(true) if RUBY_PLATFORM.include?('darwin')
+      unless isolation_available
+        expect(result).to include(case_id: 'c07', status: 'unassessed', reason: :isolation_unavailable)
+        expect(result).not_to have_key(:execution)
+        next
+      end
+
       expect(result).to include(case_id: 'c07', status: 'assessed', executed_vectors: 7,
                                 required_vectors: 7, passed: true)
       expect(result.fetch(:checks)).to eq([{ id: 'c07.a', passed: true }, { id: 'c07.b', passed: true },
                                            { id: 'c07.c', passed: true }])
       execution = result[:execution]
-      if execution
-        expect(execution).to include(boundary: :seatbelt, protected_paths: be_an(Array))
-        expect(execution.fetch(:pid)).to be_a(Integer).and(be > 0)
-        expect(execution.fetch(:profile_sha256)).to match(/\A[0-9a-f]{64}\z/)
-      end
+      expect(execution).to include(boundary: :seatbelt, protected_paths: be_an(Array))
+      expect(execution.fetch(:pid)).to be_a(Integer).and(be > 0)
+      expect(execution.fetch(:profile_sha256)).to match(/\A[0-9a-f]{64}\z/)
     end
   end
 end
