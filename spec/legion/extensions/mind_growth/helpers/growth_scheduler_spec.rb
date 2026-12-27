@@ -94,6 +94,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     result_a = reconcile(readers: forward)
     expect(result_a[:success]).to be(true)
     expect(result_a[:status]).to eq(:reserved)
+    expect(result_a[:state][:reserved][:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
+    expect(result_a[:state][:reserved][:parent]).to eq(reference)
+    expect(result_a[:state][:reserved][:workspace]).to eq(@root)
 
     # Clean root for second run
     File.delete(File.join(@root, described_class::STATE_FILE))
@@ -101,6 +104,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     result_b = reconcile(readers: reversed)
     expect(result_b[:success]).to be(true)
     expect(result_b[:state][:reserved][:id]).to eq(result_a[:state][:reserved][:id])
+    expect(result_b[:state][:reserved][:reservation_id]).to eq(result_a[:state][:reserved][:reservation_id])
     expect(result_b[:state][:reserved][:alternatives].map { |a| a[:id] })
       .to eq(result_a[:state][:reserved][:alternatives].map { |a| a[:id] })
   end
@@ -208,6 +212,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     expect(second[:success]).to be(true)
     expect(second[:status]).to eq(:recorded)
     expect(second[:state][:reserved][:id]).to eq(first[:state][:reserved][:id])
+    expect(second[:state][:reserved][:reservation_id]).to eq(first[:state][:reserved][:reservation_id])
     expect(File.binread(state_path)).to eq(bytes_after_first)
 
     # Third call: still recorded
@@ -328,5 +333,72 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     result = reconcile(readers: readers)
     expect(result[:success]).to be(false)
     expect(result[:reason]).to eq(:no_confirmed_unrecovered_weakness)
+  end
+
+  # --- reservation identity ---
+
+  it 'derives the reservation id deterministically from the hold reference and weakness' do
+    id_a = scheduler.reservation_id(reference: reference, weakness_id: '709fbb0e391b39d4')
+    id_b = scheduler.reservation_id(reference: reference, weakness_id: '709fbb0e391b39d4')
+    expect(id_a).to eq(id_b)
+    expect(id_a).to match(/\Aprep-[0-9a-f]{16}\z/)
+    expect(scheduler.reservation_id(reference: nil, weakness_id: '709fbb0e391b39d4')).not_to eq(id_a)
+  end
+
+  # --- admissibility of a genuinely new failure ---
+
+  describe 'admissibility of a genuinely new failure' do
+    let(:enrolled_repository) { 'LegionIO/lex-mind-growth' }
+    let(:job) do
+      { canary: { source: 'operator', repository: enrolled_repository, objective: 'test' },
+        local_verification: { request: { mode: 'baseline', path: context_feature[:path],
+                                          trial_id: 't1', run_id: 'context' },
+                              repair: { enabled: true } } }
+    end
+
+    it 'keeps the closed episode blocked while admitting a failure from a different repository' do
+      closed_local = technical_check(
+        runner_class: context_feature[:owner], function: context_feature[:method],
+        failures: 10, ids: Array.new(10) { |i| "c#{i}" }
+      )
+      closed_enrolled_repo = workflow_check(
+        runner_class: context_feature[:owner], function: context_feature[:method],
+        failures: 8, task_ids: (1..8).to_a, repository: enrolled_repository
+      )
+      fresh_repo = workflow_check(
+        runner_class: context_feature[:owner], function: context_feature[:method],
+        failures: 6, task_ids: (1..6).to_a, repository: 'org/other'
+      )
+
+      result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_local]),
+                                    review_workflow: workflow(checks: [closed_enrolled_repo, fresh_repo]),
+                                    review_changes: changes })
+      expect(result[:success]).to be(true)
+      reserved = result[:state][:reserved][:weakness]
+      expect(reserved[:label]).to include('org/other')
+
+      excluded = result[:state][:excluded_observed]
+      expect(excluded.size).to eq(2)
+      excluded_labels = excluded.map { |row| row[:label] }
+      expect(excluded_labels).to include(a_string_matching(context_feature[:method]))
+
+      closed = result[:state][:closed_identity]
+      expect(closed[:owner]).to eq(context_feature[:owner])
+      expect(closed[:repositories]).to contain_exactly('', enrolled_repository)
+      expect(closed[:evidence].size).to be >= 2
+    end
+
+    it 'still excludes the closed episode when only the unmeasured form is observed' do
+      closed_local = technical_check(
+        runner_class: context_feature[:owner], function: context_feature[:method],
+        failures: 10, ids: Array.new(10) { |i| "c#{i}" }
+      )
+      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+      result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_local, distinct]),
+                                    review_workflow: workflow, review_changes: changes })
+      expect(result[:success]).to be(true)
+      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:closed_identity][:repositories]).to eq([''])
+    end
   end
 end

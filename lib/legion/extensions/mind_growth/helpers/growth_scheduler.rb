@@ -20,6 +20,7 @@ module Legion
         # new attempt.
         class GrowthScheduler
           include Legion::JSON::Helper
+          extend Legion::JSON::Helper
           include Legion::Logging::Helper
 
           STATE_FILE = 'growth-scheduler.json'
@@ -29,6 +30,13 @@ module Legion
 
           def self.reconcile(job:, root:, held:, readers:)
             new(job: job, root: root, held: held, readers: readers).reconcile
+          end
+
+          # The reservation identity is a pure function of the recorded hold
+          # reference and the reserved weakness, so the dispatch can recompute
+          # it from a state file written before the field was recorded.
+          def self.reservation_id(reference:, weakness_id:)
+            "prep-#{Digest::SHA256.hexdigest(json_dump([reference, weakness_id]))[0, 16]}"
           end
 
           def initialize(job:, root:, held:, readers:)
@@ -109,15 +117,13 @@ module Legion
 
           def observed_fragments
             @observed_fragments ||= begin
-              all = all_fragments
               excluded = excluded_identities
-              @all_fragments_cache = all
-              collapse_fragments(all).reject { |fragment| excluded.include?(fragment[:identity]) }
+              collapse_fragments(all_fragments).reject { |fragment| excluded.include?(fragment[:identity]) }
             end
           end
 
           def all_fragments
-            technical_fragments + workflow_fragments + change_fragments
+            @all_fragments ||= technical_fragments + workflow_fragments + change_fragments
           end
 
           def collapse_fragments(fragments)
@@ -263,14 +269,31 @@ module Legion
 
           # Registered features of the enrolled feature set, plus the closed
           # trial's own target, are covered by existing contracts. They never
-          # qualify as a distinct eligible weakness.
+          # qualify as a distinct eligible weakness. A fragment of the same
+          # owner#method observed from the enrolled repository is the same
+          # operation and stays excluded; a fragment from a different
+          # repository is a genuinely new failure identity and remains
+          # admissible, while the closed episode's own observed forms stay
+          # blocked.
           def excluded_identities
-            identities = registered_features.values.map { |feature| ['operation', feature[:owner], feature[:method], ''] }
+            repo = enrolled_repository
+            identities = registered_features.values.flat_map do |feature|
+              operation_exclusion_forms(feature[:owner], feature[:method], repo)
+            end
             closed = closed_identity
-            identities << ['operation', closed[:owner], closed[:method], ''] if closed
+            identities.concat(operation_exclusion_forms(closed[:owner], closed[:method], repo)) if closed
             identities
           end
 
+          def operation_exclusion_forms(owner, method, repo)
+            forms = [['operation', owner, method, '']]
+            forms << ['operation', owner, method, repo] if repo
+            forms
+          end
+
+          # The closed episode is the observed fragment of the closed target:
+          # its exact forms (unmeasured + enrolled repository) stay blocked,
+          # and its evidence is recorded distinct from the broader operation.
           def closed_identity
             path = @job.dig(:local_verification, :request, :path)
             return nil unless path.is_a?(String)
@@ -278,7 +301,16 @@ module Legion
             feature = registered_features.values.find { |entry| entry[:path] == path }
             return nil unless feature
 
-            { owner: feature[:owner], method: feature[:method], path: path }
+            forms = operation_exclusion_forms(feature[:owner], feature[:method], enrolled_repository)
+            episodes = all_fragments.select { |fragment| forms.include?(fragment[:identity]) }
+            { owner: feature[:owner], method: feature[:method], path: path,
+              repositories: episodes.map { |fragment| fragment[:identity][3] }.uniq,
+              evidence: episodes.flat_map { |fragment| fragment[:evidence].values }.compact }
+          end
+
+          def enrolled_repository
+            repository = @job.dig(:canary, :repository)
+            repository.is_a?(String) && !repository.empty? ? repository : nil
           end
 
           def registered_features
@@ -304,18 +336,21 @@ module Legion
             return nil if ranked.empty?
 
             selected = ranked.first
+            reservation_id = GrowthScheduler.reservation_id(reference: @held[:reference], weakness_id: selected[:id])
             { id: selected[:id], label: selected[:label], contract: :preparation, weakness: selected, rank: 1,
+              reservation_id: reservation_id, parent: @held[:reference], workspace: @root,
               tie_break: tie_break(ranked), missing_values: missing_values(ranked),
-              alternatives: ranked[1, 2].map { |other| { id: other[:id], label: other[:label], readers: other[:readers] } } }
+              alternatives: ranked[1, 2].map do |other|
+                { id: other[:id], label: other[:label], readers: other[:readers],
+                  awaiting_preparation: { reason: :reserved_slot_occupied, blocked_by: selected[:id] } }
+              end }
           end
 
           # Weaknesses that were observed but belong to a closed or registered
           # contract stay visible as replays, never as new attempts.
           def excluded_from_observed
-            observed_fragments # ensure cache is populated
-            raw = @all_fragments_cache || all_fragments
             excluded = excluded_identities
-            raw.filter_map do |fragment|
+            all_fragments.filter_map do |fragment|
               next unless excluded.include?(fragment[:identity])
 
               { id: fragment[:id], label: fragment[:label], readers: fragment[:readers] }

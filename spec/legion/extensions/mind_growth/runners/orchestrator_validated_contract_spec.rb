@@ -3,6 +3,7 @@
 require 'tmpdir'
 require 'digest/sha2'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+require 'legion/extensions/mind_growth/helpers/growth_scheduler'
 
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated contract handoff' do
   let(:verifier) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
@@ -26,11 +27,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   end
 
   def write_scheduler_state(root:)
+    reserved_id = '709fbb0e391b39d4'
+    reservation_id = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler
+                       .reservation_id(reference: reference, weakness_id: reserved_id)
     state = { schema_version: 1,
               hold: { reason: :continuation_rejected, reference: reference },
               closed_identity: nil, inputs: {}, candidates: 1, excluded_observed: [],
-              reserved: { id: '2ea672633ead4548', label: 'Factory#run_pipeline',
-                          contract: :preparation, weakness: {}, rank: 1 },
+              reserved: { id: reserved_id,
+                          label: 'Legion::Extensions::MindGrowth::Runners::Governance#governance_stats',
+                          contract: :preparation, weakness: {}, rank: 1,
+                          reservation_id: reservation_id, parent: reference, workspace: root },
               reserved_at: Time.now.to_i }
     File.binwrite(File.join(root, 'growth-scheduler.json'), Legion::JSON.dump(state))
   end
@@ -107,9 +113,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
     trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
     expect(File).to exist(File.join(trial_root, 'trial-binding.json'))
+    marker_path = File.join(trial_root, 'dispatch-marker.json')
+    expect(File).to exist(marker_path)
+    marker = Legion::JSON.load(File.binread(marker_path))
+    expect(marker[:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
+    expect(marker.dig(:contract, :weakness_id)).to eq('709fbb0e391b39d4')
+    expect(Digest::SHA256.hexdigest(Legion::JSON.dump(marker.except(:marker_id)))).to eq(marker[:marker_id])
 
     state = Legion::JSON.load(File.binread(File.join(@enrolled_root, 'growth-scheduler.json')))
-    expect(state[:reserved][:id]).to eq('2ea672633ead4548')
+    expect(state[:reserved][:id]).to eq('709fbb0e391b39d4')
+    expect(state[:reserved][:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
     expect(state[:reserved][:contract].to_s).to eq('preparation')
 
     held = Legion::JSON.load(File.binread(File.join(@enrolled_root, 'successor-a-held.json')))
@@ -146,11 +159,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
     trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
     expect(File).to exist(File.join(trial_root, 'repair-dispatched.json'))
+    marker_bytes = File.binread(File.join(trial_root, 'dispatch-marker.json'))
 
     # Tick 3: repair marker exists — no second dispatch
     expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
     result = described_class.run_growth_cycle
     expect(result).to include(success: true)
+    # Dispatch marker is unchanged across ticks
+    expect(File.binread(File.join(trial_root, 'dispatch-marker.json'))).to eq(marker_bytes)
   end
 
   [{ success: true, status: :revision_generated }, { success: false, status: :unavailable }].each do |correction|

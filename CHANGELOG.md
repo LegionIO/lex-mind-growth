@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.76] - 2026-12-27
+
+### Fixed
+- Bind the scheduler's reservation to the registry dispatch: `run_validated_contract` now selects only the contract matching the reserved weakness ID, writes a create-once `dispatch-marker.json` with a deterministic `reservation_id`, and refuses substitute dispatches. A crash before or after dispatch, a stale verifier, or a duplicate delivery all reconcile to the same durable identity without a second generator call.
+- Scope the closed-episode exclusion in `GrowthScheduler` to the exact observed forms (unmeasured + enrolled repository). A failure of the same `owner#method` from a genuinely different repository is now admissible while the closed episode's own forms stay blocked.
+- Record `reservation_id`, `parent`, `workspace`, and `awaiting_preparation` reasons in the scheduler's reserved block so each preparation request is bound to its weakness and alternatives document why they wait.
+
 ## [0.3.75] - 2026-12-27
 
 ### Fixed

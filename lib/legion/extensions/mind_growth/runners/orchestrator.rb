@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'digest/sha2'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
@@ -114,6 +115,9 @@ module Legion
             episodic_buffer:     :memory,
             cognitive_load:      :introspection
           }.freeze
+
+          DISPATCH_MARKER = 'dispatch-marker.json'
+          DISPATCH_MARKER_SCHEMA_VERSION = 1
 
           def growth_status(**)
             stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
@@ -286,9 +290,9 @@ module Legion
           # A held trial stays closed and immutable. The scheduler reconciles
           # fresh reader evidence, frees the slot exactly once by reserving
           # the next eligible weakness, and returns the recorded state on
-          # replay, restart or duplicate delivery. The registry-driven path
-          # then selects a registered weakness whose contract has been
-          # independently validated and runs it on the existing worker.
+          # replay, restart or duplicate delivery. The dispatch then runs
+          # only the reserved weakness while its contract is independently
+          # validated, carrying the reservation identity into the trial.
           def reconcile_held_baseline(trace:, job:, root:, held:)
             readers = {
               review_outcomes: Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes,
@@ -301,31 +305,39 @@ module Legion
             trace[:steps] << scheduler.merge(step: :growth_scheduler)
             return terminal_reactor_rejection(trace: trace, reason: scheduler[:reason]).merge(scheduler: scheduler) unless scheduler[:success] == true
 
-            handoff = run_validated_contract(trace: trace, root: root)
+            handoff = run_validated_contract(trace: trace, root: root, state: scheduler[:state])
             return handoff if handoff
 
             log.info "operation=run_growth_reactor status=#{scheduler[:status]} " \
-                     "weakness=#{scheduler.dig(:state, :reserved, :id)} hold=#{held[:reason]}"
+                     "weakness=#{scheduler.dig(:state, :reserved, :id)} " \
+                     "reservation_id=#{dispatch_reservation_id(state: scheduler[:state])} hold=#{held[:reason]}"
             { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
           end
 
-          # Registry-driven execution. The reader scheduler keeps reserving
-          # preparation work unchanged; this path selects a registered
-          # weakness whose contract carries an independent validation receipt
-          # and a parent that still matches, binds a fresh trial workspace
-          # next to the held trial, and runs the existing baseline/repair
-          # path for it. No model call is spent before both gates pass.
-          def run_validated_contract(trace:, root:)
-            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
-            return nil if contracts.empty?
+          # Registry-driven execution, bound to the scheduler's reservation.
+          # The dispatch may run only the reserved weakness, and only while
+          # its contract carries an independent validation receipt and a
+          # parent that still matches the pinned base revision. The exact
+          # reservation id, parent hold reference, contract and workspace are
+          # written to the create-once dispatch marker before any generator
+          # work. A reserved weakness without an executable contract is
+          # awaiting preparation: the reason is recorded and no substitute
+          # weakness is dispatched in its place.
+          def run_validated_contract(trace:, root:, state:)
+            lookup = reserved_contract(state: state)
+            return awaiting_preparation(trace: trace, state: state, reason: lookup[:reason]) unless lookup[:contract]
 
             selection = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.eligible_contract(
-              contracts: contracts, root: root
+              contracts: [lookup[:contract]], root: root
             )
             trace[:steps] << { step: :validated_contract_selection, success: selection[:success],
+                               reservation_id: dispatch_reservation_id(state: state),
                                reason: selection[:success] ? nil : selection[:reason],
                                rejected: selection[:rejected] || [] }
-            return nil unless selection[:success]
+            unless selection[:success]
+              return awaiting_preparation(trace: trace, state: state,
+                                          reason: selection.dig(:rejected, 0, :reason) || :reserved_contract_not_eligible)
+            end
 
             contract = selection.fetch(:contract)
             trial = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.bind_trial(
@@ -335,13 +347,33 @@ module Legion
                                path: trial[:path], existing: trial[:existing] }
             return failure(trace, :validated_trial_binding_failed) unless trial[:success]
 
+            marker = write_dispatch_marker(root: trial.fetch(:path), state: state, contract: contract)
+            trace[:steps] << marker.merge(step: :dispatch_marker)
+            return failure(trace, :dispatch_marker_conflict).merge(marker: marker[:marker]) if marker[:status] == :held
+
             validated_job = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.derive_job(
               contract: contract, sampling: settings.dig(:local_verification, :repair),
               input_action: settings.dig(:local_verification, :input_action) || 'dispatch'
             )
             log.info "operation=run_validated_contract status=bound trial=#{contract[:trial_id]} " \
-                     "weakness=#{contract[:weakness_id]} root=#{trial[:path]}"
+                     "weakness=#{contract[:weakness_id]} reservation_id=#{marker[:marker][:reservation_id]} " \
+                     "root=#{trial[:path]}"
             run_validated_trial(trace: trace, job: validated_job, contract: contract, root: trial.fetch(:path))
+          end
+
+          # Look up the registered contract matching the scheduler's
+          # reservation. Returns { contract: <match> } on success, or
+          # { contract: nil, reason: <symbol> } when no match exists.
+          def reserved_contract(state:)
+            reserved = state.is_a?(Hash) ? state[:reserved] : nil
+            reserved = nil unless reserved.is_a?(Hash) && reserved[:id].is_a?(String)
+            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
+            return { contract: nil, reason: :no_registered_contracts } if contracts.empty?
+
+            contract = reserved && contracts.find { |c| c[:weakness_id] == reserved[:id] }
+            return { contract: nil, reason: reserved ? :no_contract_for_reserved_weakness : :reservation_unavailable } unless contract
+
+            { contract: contract }
           end
 
           # The validated trial runs against the unmodified parent using the
@@ -611,6 +643,82 @@ module Legion
             end
           rescue Errno::EEXIST => e
             handle_exception(e, level: :warn, operation: :write_repair_dispatch_marker)
+            nil
+          end
+
+          # The reserved weakness has no executable contract yet. Record why
+          # the highest-ranked item is awaiting preparation; the dispatch
+          # stays bound to the reservation and no substitute runs.
+          def awaiting_preparation(trace:, state:, reason:)
+            reserved = state.is_a?(Hash) ? state[:reserved] : nil
+            weakness_id = reserved.is_a?(Hash) ? reserved[:id] : nil
+            trace[:steps] << { step: :awaiting_preparation, success: false, reason: reason,
+                               weakness_id: weakness_id,
+                               reservation_id: dispatch_reservation_id(state: state) }
+            log.info 'operation=run_validated_contract status=awaiting_preparation ' \
+                     "reason=#{reason} weakness=#{weakness_id}"
+            nil
+          end
+
+          # The reservation id recorded by the scheduler, recomputed from the
+          # recorded hold reference and weakness when the state file predates
+          # the field. The dispatch never invents an identity.
+          def dispatch_reservation_id(state:)
+            reserved = state.is_a?(Hash) ? state[:reserved] : nil
+            return nil unless reserved.is_a?(Hash) && reserved[:id].is_a?(String)
+
+            reserved[:reservation_id] ||
+              Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reservation_id(
+                reference: state.dig(:hold, :reference), weakness_id: reserved[:id]
+              )
+          end
+
+          # The dispatch marker is create-once and carries the reservation
+          # binding (reservation id, parent hold reference, contract,
+          # workspace) so a crash before or after dispatch, a saved reply, a
+          # stale verifier or a duplicate delivery all reconcile to the same
+          # durable identity without a second generator call.
+          def write_dispatch_marker(root:, state:, contract:)
+            reservation_id = dispatch_reservation_id(state: state)
+            marker = { schema_version: DISPATCH_MARKER_SCHEMA_VERSION, reservation_id: reservation_id,
+                       parent:       state.dig(:hold, :reference),
+                       contract:     { trial_id: contract[:trial_id], weakness_id: contract[:weakness_id],
+                                       feature_set: contract[:feature_set] },
+                       weakness_id:  contract[:weakness_id],
+                       workspace:    File.realpath(root),
+                       generated_at: Time.now.to_i }
+            marker[:marker_id] = Digest::SHA256.hexdigest(json_dump(marker.except(:marker_id)))
+            File.open(File.join(root, DISPATCH_MARKER), 'wx', 0o600) do |f|
+              f.write(json_dump(marker))
+            end
+            { status: :dispatched, existing: false, marker: marker }
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :debug, operation: :write_dispatch_marker)
+            existing = read_dispatch_marker(root: root)
+            if existing.is_a?(Hash) && existing[:reservation_id] == reservation_id &&
+               existing.dig(:contract, :weakness_id) == contract[:weakness_id]
+              { status: :recorded, existing: true, marker: existing }
+            else
+              log.warn 'operation=run_validated_contract decision=hold ' \
+                       "reason=dispatch_marker_conflict root=#{root}"
+              { status: :held, existing: true, marker: existing, reason: :dispatch_marker_conflict }
+            end
+          end
+
+          def read_dispatch_marker(root:)
+            path = File.join(root, DISPATCH_MARKER)
+            return nil unless File.file?(path) && File.realpath(path) == path
+
+            marker = json_load(File.binread(path))
+            return nil unless marker.is_a?(Hash) &&
+                              marker[:schema_version] == DISPATCH_MARKER_SCHEMA_VERSION &&
+                              marker[:reservation_id].is_a?(String) &&
+                              marker[:marker_id].is_a?(String) &&
+                              Digest::SHA256.hexdigest(json_dump(marker.except(:marker_id))) == marker[:marker_id]
+
+            marker
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError => e
+            handle_exception(e, level: :warn, operation: :read_dispatch_marker)
             nil
           end
 
