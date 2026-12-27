@@ -2,7 +2,7 @@
 
 ## [0.3.72] - 2026-12-27
 ### Fixed
-- The  marker is now written only at `revision_ready` (not on every advance), so a failed advance no longer permanently blocks the dispatch.
+- The `repair-dispatched.json` marker is now written only at `revision_ready` (not on every advance), so a failed advance no longer permanently blocks the dispatch.
 - The frozen-context baseline record is now custody-complete: `build_evaluation_record` embeds the real `SourceSnapshot#digests` (`evidence.source_snapshot` + `binding.source_snapshot.source_digests` with verification deps), uses 3-key top-level counts for `summary?`, and maps example opaque ids to the suite `opaque_example_id` by example index.
 - Added `Contract::Validation#evaluate_candidate` public wrapper for the candidate-based spec re-run.
 ### Docs
