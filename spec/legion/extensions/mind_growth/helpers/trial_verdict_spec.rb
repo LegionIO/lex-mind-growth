@@ -100,4 +100,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TrialVerdict do
     result = freeze!(winner_panel: panel)
     expect(result).to include(success: true, outcome: 'no_win')
   end
+
+  it 'computes no_win when assistance output tokens exceed the frozen limit' do
+    result = freeze!(assistance_cost: { output_tokens: 70_000, revisions: 0 })
+    expect(result).to include(success: true, outcome: 'no_win')
+  end
+
+  it 'computes no_win when assistance revisions exceed the frozen limit' do
+    result = freeze!(assistance_cost: { output_tokens: 100, revisions: 2 })
+    expect(result).to include(success: true, outcome: 'no_win')
+  end
+
+  it 'freezes a win when assistance cost is within the frozen bounds' do
+    result = freeze!(assistance_cost: { output_tokens: 100, revisions: 1 })
+    expect(result).to include(success: true, outcome: 'win')
+  end
+
+  it 'rejects a panel whose status is not scored' do
+    panel = { status: 'pending', case_results: [{ case_id: 'p01', subject_passed: true,
+              g0_passed: false, unchanged_passed: false, protected_losses: 0 }] }
+    result = freeze!(winner_panel: panel)
+    expect(result).to include(success: false, reason: :invalid_winner_panel)
+  end
 end

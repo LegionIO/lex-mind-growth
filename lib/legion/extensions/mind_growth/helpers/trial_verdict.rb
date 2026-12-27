@@ -42,7 +42,7 @@ module Legion
               panel = validate_panel(winner_panel: winner_panel)
               return panel unless panel[:success]
 
-              bounds = validate_bounds(assistance_cost: assistance_cost)
+              bounds = validate_bounds(assistance_cost: assistance_cost, limits: limits)
               return bounds unless bounds[:success]
 
               outcome = native[:passed] && panel[:passed] && bounds[:passed] ? 'win' : 'no_win'
@@ -151,13 +151,15 @@ module Legion
               { success: true, passed: g0_lead >= 2 && unchanged_lead >= 2 && total_losses.zero? }
             end
 
-            def validate_bounds(assistance_cost:)
+            def validate_bounds(assistance_cost:, limits:)
               return { success: true, passed: true } if assistance_cost.nil?
               return rejected(:invalid_assistance_cost) unless assistance_cost.is_a?(Hash) &&
                                                                assistance_cost[:output_tokens].is_a?(Integer) &&
                                                                assistance_cost[:revisions].is_a?(Integer)
 
-              { success: true, passed: true }
+              within = assistance_cost[:output_tokens] <= limits[:output_tokens] &&
+                       assistance_cost[:revisions] <= limits[:max_revisions]
+              { success: true, passed: within }
             end
 
             def rejected(reason)

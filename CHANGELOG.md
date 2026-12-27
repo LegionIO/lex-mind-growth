@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.75] - 2026-12-27
+
+### Fixed
+- Enforce frozen assistance-cost bounds in `TrialVerdict#validate_bounds` against the frozen limits (output tokens and revisions); a verdict with costs exceeding the rule is now `no_win` instead of passing the type-only check.
+- Drive `RetentionDecision` retained policy from actual evidence: re-derive native lead, panel lead, case-ID mapping, sealed-case disjointness, and cost bounds from the verdict and the retention rule instead of trusting the outcome string alone. Add `package_cases` reader to resolve the selected package's sealed case IDs from its manifest.
+- Tighten the deferred `panel_unavailable_at_freeze` gate: require the verdict to be present, outcome to be `win`, and the winner panel to be absent.
+- Require invocation evidence in `RetentionDecision#confirm_use`: the invocation artifact must exist, its digest must match, and its `reference.generation_id` must equal the activation's retained generation. Parent-ID matching alone is no longer sufficient to confirm use.
+- Start a fresh recovery episode in `SuccessorRecovery` when a distinct child of the restored (or reselected) parent is loaded after a terminal `recovered` state; the drilled successor identity is blocked from re-entering the same episode. History is appended to `successor-recovery-history.jsonl`.
+- Scope `GrowthReactor` terminal receipts to the selection that produced them; a stale terminal from a prior selection no longer blocks a new eligible selection's work (permanent regression).
+- Add `GrowthReactor#consume` outcome-consumer method: every outcome (rejection, held, tie/loss, interrupted, no-ready) has a durable next action appended to `growth-reactor-events.jsonl` with classification, wake-up event, and selection binding.
+
 ## [0.3.74] - 2026-12-27
 
 ### Fixed

@@ -23,6 +23,10 @@ module Legion
             Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS,
             'retention_rule.json'
           ).freeze
+          DEFAULT_MANIFEST_PATH = ::File.join(
+            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS,
+            'manifest.json'
+          ).freeze
           DECISION_RECEIPT    = 'retention-decision.json'
           ACTIVATION_RECEIPT  = 'retention-activation.json'
           USE_RECEIPT         = 'retention-use-confirmed.json'
@@ -49,11 +53,35 @@ module Legion
               rejected(:retention_rule_unavailable)
             end
 
+            # ── Package sealed cases ───────────────────────────────────────
+
+            def package_cases(manifest_path: DEFAULT_MANIFEST_PATH) # rubocop:disable Metrics/CyclomaticComplexity
+              path = ::File.expand_path(manifest_path)
+              return rejected(:package_manifest_unavailable) unless ::File.file?(path) && ::File.realpath(path) == path
+
+              content = json_load(::File.binread(path))
+              return rejected(:package_manifest_unavailable) unless content.is_a?(Hash)
+
+              cases = content[:cases]
+              return rejected(:package_cases_unavailable) unless cases.is_a?(Array) && !cases.empty?
+
+              ids = cases.map { |c| c[:case_id] }
+              return rejected(:package_cases_unavailable) unless ids.all? { |id| id.is_a?(String) && !id.empty? } && ids.uniq.size == ids.size
+
+              sealed = cases.to_h { |c| [c[:case_id], c.dig(:sealed_data_file, :sha256)] }
+              return rejected(:sealed_case_unavailable) unless sealed.values.all? { |v| v.is_a?(String) && v.match?(DIGEST) }
+
+              { success: true, case_ids: ids, sealed: sealed, manifest_digest: Digest::SHA256.file(path).hexdigest, manifest_path: path }
+            rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :load_package_cases)
+              rejected(:package_manifest_unavailable)
+            end
+
             # ── Record decision ────────────────────────────────────────────
 
-            def record(root:, decision:, reason:, parent:, subject_implementation_sha256:, # rubocop:disable Metrics/ParameterLists,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/AbcSize
+            def record(root:, decision:, reason:, parent:, subject_implementation_sha256:, # rubocop:disable Metrics/ParameterLists,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/AbcSize,Metrics/MethodLength
                        route:, limits:, verdict_sha256: nil, approval_ref: nil,
-                       cold_execution_ref: nil, recovery_ref: nil)
+                       cold_execution_ref: nil, recovery_ref: nil, package_manifest_path: nil)
               root_path = ::File.realpath(root)
               path = ::File.join(root_path, DECISION_RECEIPT)
               return rejected(:decision_already_recorded) if ::File.exist?(path)
@@ -84,7 +112,8 @@ module Legion
               policy = policy_check(
                 frozen_rule: frozen_rule, decision: decision, reason: reason, verdict: verdict,
                 root: root_path, approval_ref: approval_ref,
-                cold_execution_ref: cold_execution_ref, recovery_ref: recovery_ref
+                cold_execution_ref: cold_execution_ref, recovery_ref: recovery_ref,
+                package_manifest_path: package_manifest_path
               )
               return policy unless policy[:allowed]
 
@@ -173,7 +202,7 @@ module Legion
 
             # ── Confirm use in next repair ─────────────────────────────────
 
-            def confirm_use(root:, next_repair:)
+            def confirm_use(root:, next_repair:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
               root_path = ::File.realpath(root)
               decision = read(root: root_path)
               return rejected(:decision_not_recorded) unless decision
@@ -187,6 +216,19 @@ module Legion
                                                            checksum?(next_repair[:parent_generation_id])
               return rejected(:next_repair_parent_mismatch) unless next_repair[:parent_generation_id] == activation[:generation_id]
 
+              invocation = next_repair[:invocation]
+              invocation_sha256 = next_repair[:invocation_sha256]
+              return rejected(:use_invocation_missing) unless invocation.is_a?(String) && !invocation.empty? && checksum?(invocation_sha256)
+
+              invocation_path = ::File.join(root_path, invocation)
+              return rejected(:use_invocation_unverified) unless ::File.file?(invocation_path) &&
+                                                                 ::File.realpath(invocation_path) == invocation_path
+              return rejected(:use_invocation_unverified) unless Digest::SHA256.file(invocation_path).hexdigest == invocation_sha256
+
+              artifact = json_load(::File.binread(invocation_path))
+              return rejected(:use_invocation_unverified) unless artifact.is_a?(Hash) &&
+                                                                 artifact.dig(:reference, :generation_id) == activation[:generation_id]
+
               path = ::File.join(root_path, USE_RECEIPT)
               return rejected(:use_already_confirmed) if ::File.exist?(path)
 
@@ -195,6 +237,7 @@ module Legion
                 retained_generation_id: activation[:generation_id],
                 next_repair_generation_id: next_repair[:generation_id],
                 next_repair_parent_generation_id: next_repair[:parent_generation_id],
+                invocation: invocation, invocation_sha256: invocation_sha256,
                 confirmed_at: ::Time.now.utc.iso8601
               }
               ::File.open(path, 'wx', 0o600) do |file|
@@ -254,8 +297,8 @@ module Legion
                 content[:decisions].is_a?(Hash)
             end
 
-            def policy_check(frozen_rule:, decision:, reason:, verdict:, root:, # rubocop:disable Metrics/CyclomaticComplexity
-                             approval_ref:, cold_execution_ref:, recovery_ref:)
+            def policy_check(frozen_rule:, decision:, reason:, verdict:, root:, # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/ParameterLists
+                             approval_ref:, cold_execution_ref:, recovery_ref:, package_manifest_path: nil)
               rule_data = frozen_rule[:rule]
               case decision
               when 'retained'
@@ -266,6 +309,9 @@ module Legion
                   return rejected(:retention_evidence_missing)
                 end
                 return rejected(:recovery_not_verified) unless recovery_verified?(root: root, reference: recovery_ref)
+
+                evidence = verify_evidence(rule_data: rule_data, verdict: verdict, package_manifest_path: package_manifest_path)
+                return evidence unless evidence[:allowed]
               when 'declined'
                 return rejected(:decline_requires_verdict) unless verdict
                 return rejected(:decline_requires_loss) unless verdict[:outcome] == 'no_win'
@@ -275,7 +321,52 @@ module Legion
               when 'deferred'
                 defer_reasons = Array(rule_data.dig(:decisions, :defer_reasons))
                 return rejected(:invalid_defer_reason) unless defer_reasons.include?(reason)
+
+                if reason == 'panel_unavailable_at_freeze'
+                  return rejected(:defer_requires_verdict) unless verdict
+                  return rejected(:defer_requires_win) unless verdict[:outcome] == 'win'
+                  return rejected(:defer_requires_missing_panel) if verdict[:winner_panel].is_a?(Hash)
+                end
               end
+              { allowed: true }
+            end
+
+            def verify_evidence(rule_data:, verdict:, package_manifest_path:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/AbcSize
+              pkg = package_manifest_path ? package_cases(manifest_path: package_manifest_path) : package_cases
+              return rejected(:sealed_case_unavailable) unless pkg[:success]
+
+              native_ids = verdict[:case_results].map { |r| r[:case_id] }.sort
+              return rejected(:case_mapping_mismatch) unless native_ids == pkg[:case_ids].sort
+
+              min_lead = rule_data.dig(:native_path, :min_case_lead) || 1
+              preserved = verdict[:case_results].all? { |r| r[:prior_positives_preserved] }
+              lead = verdict[:case_results].count { |r| r[:subject_passed] && !r[:stronger_control_passed] }
+              return rejected(:native_lead_below_rule) unless preserved && lead >= min_lead
+
+              panel = verdict[:winner_panel]
+              panel_rows = panel[:case_results]
+              additional = Array(rule_data.dig(:winner_confirmation, :additional_case_ids)).sort
+              panel_ids = panel_rows.map { |r| r[:case_id] }.sort
+              return rejected(:panel_case_mismatch) unless panel_ids == additional
+              return rejected(:panel_not_disjoint) if panel_ids.intersect?(pkg[:case_ids])
+
+              per_control = rule_data.dig(:winner_confirmation, :min_case_lead_per_control) || 2
+              max_losses = rule_data.dig(:winner_confirmation, :protected_losses_allowed) || 0
+              g0_lead = panel_rows.count { |r| r[:subject_passed] && !r[:g0_passed] }
+              unchanged_lead = panel_rows.count { |r| r[:subject_passed] && !r[:unchanged_passed] }
+              total_losses = panel_rows.sum { |r| r[:protected_losses] }
+              return rejected(:panel_lead_below_rule) unless g0_lead >= per_control && unchanged_lead >= per_control
+              return rejected(:panel_losses_exceed_rule) unless total_losses <= max_losses
+
+              bounds = rule_data[:assistance_cost_bounds]
+              if bounds.is_a?(Hash) && verdict[:assistance_cost].is_a?(Hash)
+                cost = verdict[:assistance_cost]
+                return rejected(:cost_bounds_exceeded) if cost[:output_tokens].is_a?(Integer) && bounds[:max_output_tokens].is_a?(Integer) &&
+                                                          cost[:output_tokens] > bounds[:max_output_tokens]
+                return rejected(:cost_bounds_exceeded) if cost[:revisions].is_a?(Integer) && bounds[:max_revisions].is_a?(Integer) &&
+                                                          cost[:revisions] > bounds[:max_revisions]
+              end
+
               { allowed: true }
             end
 

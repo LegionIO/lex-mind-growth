@@ -25,6 +25,14 @@ module Legion
           include Legion::Settings::Helper
           include Legion::JSON::Helper
 
+          WAKE_UP_MAP = {
+            successor_not_loaded:         :cold_worker_loaded,
+            successor_trial_unconfigured: :trial_configuration_ready,
+            successor_progress_mismatch:  :progress_reconciled,
+            invalid_successor_selection:  :selection_revalidated,
+            awaiting_cold_worker:         :cold_worker_loaded
+          }.freeze
+
           def initialize(root:, **)
             @root = root
           end
@@ -44,7 +52,7 @@ module Legion
             end
 
             terminal = read_terminal
-            return terminal if terminal
+            return terminal if terminal && terminal_matches?(terminal: terminal, selection: selection)
 
             return held(:successor_not_loaded) unless loaded_active?(loaded: loaded, selection: selection)
 
@@ -67,12 +75,13 @@ module Legion
           # The primary process calls this only after SuccessorWorker#resume or
           # #advance returns both proposals. No worker socket, model call, or
           # reader is implemented here.
-          def compare(job:, parent:, proposals:, policy: nil, **)
+          def compare(job:, parent:, proposals:, policy: nil, selection: nil, **)
             trial = policy || settings.dig(:local_verification, :successor)
             return held(:successor_trial_unconfigured) unless trial.is_a?(Hash)
             return held(:comparison_proposals_missing) unless proposals.is_a?(Hash) &&
                                                               proposals.key?(:g0) && proposals.key?(:g1)
 
+            sid = selection_id(selection: selection)
             Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job) do
               comparison = Legion::Extensions::MindGrowth::Helpers::SuccessorComparison.new(
                 root: @root, policy: trial, parent: parent
@@ -85,17 +94,37 @@ module Legion
               next outcome if outcome[:status].to_s == 'pending'
 
               unless outcome[:promotable] == true
-                persist_terminal(outcome)
+                persist_terminal(outcome, selection_id: sid)
                 next outcome
               end
 
               approved = approve_and_select(outcome: outcome, proposal: proposals.fetch(:g1), parent: parent)
-              persist_terminal(approved)
+              persist_terminal(approved, selection_id: sid)
               approved
             end
           rescue IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :compare_growth_successors)
             held(:comparison_error, error: e.message)
+          end
+
+          # ── Outcome consumer (next-tick table) ──────────────────────────
+          # Every outcome has a durable next action. The orchestrator calls
+          # this once per tick after advance/compare returns.
+          def consume(result:, selection:)
+            result = {} unless result.is_a?(Hash)
+            classification = classify(result: result)
+            action = case classification
+                     when :rejection then rejection_action(result: result, selection: selection)
+                     when :held then held_action(result: result)
+                     when :tie_loss then tie_loss_action(result: result)
+                     when :interrupted then interrupted_action
+                     else no_ready_action
+                     end
+            append_event(classification: classification, action: action, selection: selection, result: result)
+            action
+          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :consume_reactor_outcome)
+            { next_action: :yield_worker, reason: :consumer_unavailable, wake_up: :actor_tick }
           end
 
           private
@@ -150,16 +179,16 @@ module Legion
           def dispatch_role_progress(worker:, role:, trial:, job:, parent:, progress:, selection:)
             return held(:successor_progress_mismatch) if progress[:parent] && progress[:parent] != parent
 
+            sid = selection_id(selection: selection)
             result = advance_role(worker: worker, role: role, trial: trial, job: job, parent: parent)
-            return persist_terminal(result.except(:generation)) unless result[:success]
+            return persist_terminal(result.except(:generation), selection_id: sid) unless result[:success]
 
             projection = proposal_projection(result)
             if role == :g1
               projection = activate_g1(result: result, projection: projection, progress: progress, parent: parent)
-              return persist_terminal(projection) if projection[:success] == false
+              return persist_terminal(projection, selection_id: sid) if projection[:success] == false
             end
-            persist_progress(progress.merge(parent: parent, selection_id: selection_id(selection: selection),
-                                            role => projection))
+            persist_progress(progress.merge(parent: parent, selection_id: sid, role => projection))
             result.except(:generation).merge(parent: parent, job: job)
           end
 
@@ -220,7 +249,14 @@ module Legion
           end
 
           def selection_id(selection:)
+            return unless selection.is_a?(Hash)
+
             selection[:selection_id] || selection.dig(:reference, :selection_id)
+          end
+
+          def terminal_matches?(terminal:, selection:)
+            current = selection_id(selection: selection)
+            terminal[:selection_id].nil? || current.nil? || terminal[:selection_id] == current
           end
 
           def read_terminal
@@ -232,10 +268,11 @@ module Legion
             nil
           end
 
-          def persist_terminal(result)
+          def persist_terminal(result, selection_id: nil)
+            payload = selection_id ? result.merge(selection_id: selection_id) : result
             FileUtils.mkdir_p(@root, mode: 0o700)
             File.open(terminal_path, File::WRONLY | File::CREAT | File::TRUNC | File::NOFOLLOW, 0o600) do |file|
-              file.write(json_dump(result))
+              file.write(json_dump(payload))
               file.flush
               file.fsync
             end
@@ -288,6 +325,118 @@ module Legion
             result = { success: false, status: :held, reason: reason }
             result[:error] = error if error
             result
+          end
+
+          # ── Outcome consumer helpers ─────────────────────────────────────
+
+          def classify(result:)
+            status = result[:status].to_s
+            return :rejection if status == 'terminal_rejection'
+            return :rejection if result[:success] == false && result[:terminal] == true
+            return :rejection if result[:success] == false && result.key?(:approval) && result[:promotable] == false
+            return :interrupted if interrupted_state? || status == 'restart_required'
+            return :held if status == 'held'
+            return :tie_loss if %w[tie loss].include?(status)
+
+            :no_ready
+          end
+
+          def interrupted_state?
+            progress = read_progress
+            return true if progress[:g0].is_a?(Hash) && !proposal_ready?(progress[:g0])
+            return true if progress[:g1].is_a?(Hash) && !proposal_ready?(progress[:g1])
+
+            recovery = read_recovery_state
+            recovery.is_a?(Hash) && recovery[:terminal] != true && recovery[:status] == 'restart_required'
+          end
+
+          def read_recovery_state
+            path = File.join(@root, 'successor-recovery.json')
+            return unless File.file?(path)
+
+            json_load(File.read(path))
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => _e
+            nil
+          end
+
+          def rejection_action(result:, selection:)
+            terminal = read_terminal
+            current = selection_id(selection: selection)
+            if terminal && terminal[:selection_id] && terminal[:selection_id] != current
+              { next_action: :consume_continuation, continuation: :new_episode,
+                closed_selection_id: terminal[:selection_id], wake_up: :new_selection }
+            else
+              { next_action: :admit_other_work, reason: result[:reason],
+                closed_selection_id: current, wake_up: :new_selection }
+            end
+          end
+
+          def held_action(result:)
+            reason = result[:reason]
+            { next_action: :yield_worker, reason: reason,
+              wake_up: WAKE_UP_MAP.fetch(reason.to_sym, :actor_tick) }
+          end
+
+          def tie_loss_action(result:)
+            { next_action: :admit_other_work, parent: :active_selection, reason: result[:status] }
+          end
+
+          def interrupted_action
+            progress = read_progress
+            recovery = read_recovery_state
+            return { next_action: :resume, slot: :recovery } if recovery.is_a?(Hash) && recovery[:terminal] != true &&
+                                                                recovery[:status] == 'restart_required'
+
+            role = pending_role(progress: progress)
+            { next_action: :resume, role: role, slot: :dispatch,
+              evidence: { progress: File.file?(progress_path), recovery: recovery.is_a?(Hash),
+                          recursion_evidence: File.file?(File.join(@root, 'recursion-evidence.json')) } }
+          end
+
+          def pending_role(progress:)
+            g0 = progress[:g0]
+            g1 = progress[:g1]
+            return :g1 if g0 && proposal_ready?(g0) && (!g1 || !proposal_ready?(g1))
+            return :g0 if g1 && proposal_ready?(g1) && (!g0 || !proposal_ready?(g0))
+
+            :g0
+          end
+
+          def no_ready_action
+            progress = read_progress
+            { next_action: :prepare_candidate, candidate: best_candidate(progress: progress),
+              missing: missing_evidence, wake_up: :cold_worker_loaded }
+          end
+
+          def best_candidate(progress:)
+            return :g1 if progress[:g1].is_a?(Hash)
+            return :g0 if progress[:g0].is_a?(Hash)
+
+            nil
+          end
+
+          def missing_evidence
+            missing = []
+            missing << :progress unless File.file?(progress_path)
+            missing << :recursion_evidence unless File.file?(File.join(@root, 'recursion-evidence.json'))
+            missing << :trial_verdict unless File.file?(File.join(@root, 'trial-verdict.json'))
+            missing
+          end
+
+          def events_path
+            File.join(@root, 'growth-reactor-events.jsonl')
+          end
+
+          def append_event(classification:, action:, selection:, result:)
+            FileUtils.mkdir_p(@root, mode: 0o700)
+            event = { schema_version: 1, classification: classification, action: action,
+                      reason: result[:reason], selection_id: selection_id(selection: selection),
+                      recorded_at: ::Time.now.utc.iso8601 }
+            File.open(events_path, File::RDWR | File::CREAT | File::APPEND | File::NOFOLLOW, 0o600) do |file|
+              file << json_dump(event) << "\n"
+              file.flush
+              file.fsync
+            end
           end
         end
       end
