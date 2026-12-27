@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.56] - 2026-12-26
+### Added
+- Permanent context-comparison tests: a positive bound example (equal original inputs, different context-selector implementation, preserved obligations, newly visible binding) and a rejected feedback-first example (changing `revision_feedback.rb` between proposers yields `unbound_comparison_input`), with a B-edit independence assertion.
+- Versioned feedback-first comparator (`FeedbackFirstComparisonInput`, CONTRACT_VERSION 1): the feedback mechanism is the only varied input; context selector, request builder, history and evidence must stay constant. Rejects a feedback change with no effect, an unrelated input change, and a lost obligation. Preserves the original context-selection comparator's verdicts.
+- New-version B behavioral check suite (`b_revision_behavior_spec.rb`): re-expresses the frozen five checks against revised sources through the repaired nested statement editor; adds exactly-once communication of the required action and preserved obligations, rejection of no-op / unrelated / contradictory guidance by observed behavior, byte-limit compliance, and a changed-obligation-set guard.
+- Recorded revision reproductions: no-op (behavioral, editor-accepted, payload identical to baseline, 4/5), banana (editor-accepted, guard crash, 1/5), filler (editor-accepted, 5/5 meaningless pass, rejected by grounded-fact check), and a useful bare-read repair (editor-accepted, 5/5, meaningful, scope-validated). Byte-identical no-op is refused at the editor boundary.
+
 ## [0.3.55] - 2026-12-26
 ### Added
 - Separate the trial verdict from the durable retention decision. Eval owns the frozen trial verdict (`trial-verdict.json`, write-once, sha256-bound to the frozen retention rule). Growth owns the retention decision (`retention-decision.json`, write-once, bound to the verdict digest). A retention decision cannot rewrite the verdict. Record retained, deferred or declined with a reason; the frozen retention rule (`spec/support/growth_controls/retention_rule.json`) is frozen before generation and linked to both decisions by its file digest.

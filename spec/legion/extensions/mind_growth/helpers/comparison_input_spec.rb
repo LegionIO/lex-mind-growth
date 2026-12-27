@@ -1,0 +1,88 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/comparison_input'
+require 'legion/extensions/mind_growth/helpers/permitted_local_context'
+require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
+
+RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
+  let(:helpers) { Legion::Extensions::MindGrowth::Helpers }
+  let(:parent_hash) { { kind: 'evaluation', id: 'a' * 64, record_sha256: 'b' * 64 } }
+  let(:selected) do
+    { worker_id: 'selected', generation_id: 'c' * 64, selection_id: 'd' * 64, manifest_sha256: 'e' * 64 }
+  end
+  let(:request) { { mode: 'baseline', path: 'target.rb', run_id: 'derived', selected_baseline: selected } }
+  let(:source) do
+    "module Example\n  def transform(input)\n    item = input.strip\n    item.size\n  end\nend\n"
+  end
+  let(:scope) do
+    { path: 'target.rb', source_sha256: sha(source), task: 'Preserve input',
+      statements: [{ method: 'transform', line: 4, sha256: sha('item.size') }],
+      local_context: { span: { first_line: 2, last_line: 5 }, structural_symbol_keys: true } }
+  end
+  let(:inputs) do
+    { g0: { statement: 'item.size', retained_checks: %w[one two] },
+      g1: { statement: 'item.size', retained_checks: %w[one two], context: ['item = input.strip'] } }
+  end
+
+  def sha(text) = Digest::SHA256.hexdigest(text)
+
+  def proof
+    parent_hash.merge(
+      request: request,
+      repair:  { provider: 'local', model: 'unit' }.merge(scope: scope),
+      sources: { 'target.rb' => source },
+      limits:  { input_bytes: 4096 }
+    )
+  end
+
+  def facts
+    point = helpers::CandidateRepairScope.new.descriptors(sources: { 'target.rb' => source }, scope: scope).first
+    helpers::PermittedLocalContext.new.build(
+      source: source, path: 'target.rb', source_sha256: sha(source),
+      method_name: point[:method], statement: point[:statement],
+      input_byte_limit: 4096, **scope[:local_context]
+    )
+  end
+
+  def admission(role:, feedback_sha: sha('feedback'), location_sha: sha(role.to_s), **overrides)
+    input = sha(Legion::JSON.dump(inputs[role]))
+    mechanism = {
+      location_input:          { input_sha256: sha('state'), output_sha256: input, sha256: location_sha },
+      request_input:           { output_sha256: input, sha256: sha('builder') },
+      feedback_input:          { sha256: feedback_sha, direct_grade: parent_hash[:id], feedback_digest: parent_hash[:id],
+                        feedback_sha256: sha('checks'), external_feedback_sha256: sha('checks') },
+      permitted_local_context: { facts_sha256: sha(Legion::JSON.dump(facts)) }
+    }
+    { comparison_input: Legion::JSON.dump(inputs[role]), input_sha256: input,
+      input_mechanism: mechanism, parent: parent_hash, instructions_sha256: sha('instructions'),
+      comparison_execution: { producer_pid: role == :g1 ? 2 : 1,
+                              loaded:       { reference: role == :g1 ? selected : nil } } }.merge(overrides)
+  end
+
+  def rejection(baseline: admission(role: :g0), successor: admission(role: :g1))
+    described_class.new.rejection(parent: proof, bindings: { g0: baseline, g1: successor })
+  end
+
+  it 'accepts a positive context example with equal original inputs, a different selector and a newly visible binding' do
+    expect(rejection).to be_nil
+  end
+
+  it 'rejects a feedback-first intervention that changed revision_feedback.rb between the proposers' do
+    g1 = admission(role: :g1, feedback_sha: sha('feedback-after-first-intervention'))
+    expect(rejection(successor: g1)).to eq(:unbound_comparison_input)
+  end
+
+  it 'rejects a pair that did not change the context selector implementation' do
+    g1 = admission(role: :g1, location_sha: sha('g0'))
+    expect(rejection(successor: g1)).to eq(:unbound_comparison_input)
+  end
+
+  it 'accepts different B edits to the same file without affecting the comparison verdict' do
+    first = rejection(successor: admission(role: :g1, candidate_sha256: sha('edit-A')))
+    second = rejection(successor: admission(role: :g1, candidate_sha256: sha('edit-B')))
+    expect(first).to be_nil
+    expect(second).to be_nil
+  end
+end
