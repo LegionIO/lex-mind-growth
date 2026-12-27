@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.84] - 2026-12-27
+
+### Fixed
+- Derive the scheduler's feature set from the contract package manifest via the job's `trial_id` instead of the hardcoded `mind_growth_context_v1` constant. A v3 job (`growth-v3-e9e0f4fc71247d6d`) now resolves `mind_growth_context_v3` features; v1 jobs fall back to the constant (byte-identical).
+- Add `ApprovedSourceSet::Rejected` to the scheduler's reconcile rescue so an unknown feature set returns `{status: :held, reason: :scheduler_state_unavailable}` instead of escaping as `task.failed`.
+- Permanent regression: a v3 job excludes the v3 closed weakness and reserves a distinct one without raising; a v1 job is byte-identical; an unknown trial_id falls back to v1.
+
 ## [0.3.83] - 2026-12-27
 
 ### Changed

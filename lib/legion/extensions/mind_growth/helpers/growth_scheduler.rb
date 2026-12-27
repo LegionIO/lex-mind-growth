@@ -61,7 +61,8 @@ module Legion
             log.info "operation=growth_scheduler status=reserved weakness=#{state.dig(:reserved, :id)} " \
                      "rank=#{state.dig(:reserved, :rank)} tie_break=#{state.dig(:reserved, :tie_break)}"
             { success: true, status: :reserved, state: state }
-          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, ArgumentError => e
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, ArgumentError,
+                 Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :warn, operation: :run_growth_scheduler)
             { success: false, status: :held, reason: :scheduler_state_unavailable, error: e.message }
           end
@@ -314,7 +315,26 @@ module Legion
           end
 
           def registered_features
-            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: FEATURE_SET)
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: resolved_feature_set)
+          end
+
+          # Derive the feature set from the contract package matching the
+          # job's trial_id. A registered package directory carries its own
+          # manifest with a feature_set field; the v1 constant is the
+          # fallback when no package directory matches the trial_id.
+          def resolved_feature_set
+            trial_id = @job.dig(:local_verification, :request, :trial_id)
+            return FEATURE_SET unless trial_id.is_a?(String) && !trial_id.empty?
+
+            controls = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS
+            manifest_path = File.join(controls, trial_id, 'manifest.json')
+            return FEATURE_SET unless File.file?(manifest_path)
+
+            manifest = json_load(File.binread(manifest_path))
+            manifest.fetch(:feature_set) { FEATURE_SET }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError => e
+            handle_exception(e, level: :warn, operation: :resolve_feature_set)
+            FEATURE_SET
           end
 
           def weakness_id(identity)

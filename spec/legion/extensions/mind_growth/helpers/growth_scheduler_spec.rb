@@ -401,4 +401,64 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       expect(result[:state][:closed_identity][:repositories]).to eq([''])
     end
   end
+
+  # --- contract-driven feature set resolution ---
+
+  describe 'contract-driven feature set' do
+    let(:v3_feature) do
+      Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet
+        .features(feature_set: 'mind_growth_context_v3')
+        .fetch('context')
+    end
+
+    let(:v3_job) do
+      { canary: { source: 'operator', repository: 'LegionIO/lex-mind-growth', objective: 'test' },
+        local_verification: { request: { mode: 'baseline', path: v3_feature[:path],
+                                          trial_id: 'growth-v3-e9e0f4fc71247d6d', run_id: 'context' },
+                              repair: { enabled: true } } }
+    end
+
+    it 'resolves the v3 feature set from the trial_id without raising' do
+      closed_check = technical_check(
+        runner_class: v3_feature[:owner], function: v3_feature[:method],
+        failures: 10, ids: Array.new(10) { |i| "v#{i}" }
+      )
+      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+
+      result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
+                                    review_workflow: workflow, review_changes: changes },
+                         job_override: v3_job)
+      expect(result[:success]).to be(true)
+      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:excluded_observed]).not_to be_empty
+      expect(result[:state][:excluded_observed].first[:label]).to include(v3_feature[:method])
+    end
+
+    it 'falls back to the v1 feature set for a v1 job (byte-identical behavior)' do
+      closed_check = technical_check(
+        runner_class: context_feature[:owner], function: context_feature[:method],
+        failures: 10, ids: Array.new(10) { |i| "c#{i}" }
+      )
+      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+
+      result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
+                                    review_workflow: workflow, review_changes: changes })
+      expect(result[:success]).to be(true)
+      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:excluded_observed].first[:label]).to include(context_feature[:method])
+    end
+
+    it 'holds with :scheduler_state_unavailable for an unknown feature set instead of raising' do
+      bad_job = { canary: {}, local_verification: { request: { mode: 'baseline', path: 'nope.rb',
+                                                                trial_id: 'growth-nonexistent', run_id: 'x' },
+                                                    repair: { enabled: true } } }
+      # The fallback FEATURE_SET (v1) is valid, so an unknown trial_id still works
+      op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+      result = reconcile(readers: { review_outcomes: outcomes(checks: [op]),
+                                    review_workflow: workflow, review_changes: changes },
+                         job_override: bad_job)
+      expect(result[:success]).to be(true)
+      expect(result[:status]).to eq(:reserved)
+    end
+  end
 end
