@@ -67,6 +67,7 @@ module Legion
             # never in the blind plan or another proposer's input.
             @binding[:comparison_input] = @input
             @artifact = File.join(@root, "repair-#{@parent_id}.json")
+            @receipt = File.join(@root, "repair-receipt-#{@parent_id}.json")
             @marker = File.join(@root, "repair-attempt-#{@parent_id}.json")
             if File.exist?(@artifact) || File.exist?(@marker)
               return restore_comparison(parent: parent, enrollment: enrollment,
@@ -86,6 +87,7 @@ module Legion
             return prepared unless prepared[:success]
             return prepared_input if inspect_only
             return restore if File.exist?(@artifact)
+            return restore_from_receipt if File.exist?(@receipt)
             return held(reason: :repair_already_attempted) if File.exist?(@marker)
 
             dispatch_repair
@@ -131,6 +133,46 @@ module Legion
             return persist_failure(reason: :repair_error, reply: nil) if !inspect_only && @marker && File.file?(@marker) && @artifact && !File.exist?(@artifact)
 
             held(reason: :repair_error)
+          end
+
+          def persist_receipt(reply:)
+            receipt = { status: 'receipt', binding: @binding, call_id: @call_id,
+                        admission_sha256: @admission_sha256,
+                        edits: reply[:data][:edits],
+                        native_metadata: safe_metadata(reply: reply),
+                        raw: reply[:raw], raw_sha256: Digest::SHA256.hexdigest(reply[:raw]),
+                        source_digests: source_digests(sources: @sources) }
+            File.open(@receipt, 'wx', 0o600) { |file| file.write(json_dump(receipt)) }
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :debug, operation: :persist_repair_receipt)
+          end
+
+          def restore_from_receipt
+            receipt_bytes = read(path: @receipt)
+            return held(reason: :invalid_repair_receipt) unless receipt_bytes
+
+            receipt = json_load(receipt_bytes)
+            return held(reason: :invalid_repair_receipt) unless receipt.is_a?(Hash) && receipt[:status] == 'receipt'
+            return held(reason: :invalid_repair_receipt) unless digest(value: receipt[:binding]) == digest(value: @binding)
+
+            admission_bytes = read(path: @marker)
+            return held(reason: :invalid_repair_receipt) unless admission_bytes
+
+            admission = json_load(admission_bytes)
+            return held(reason: :invalid_repair_receipt) unless admission.is_a?(Hash) && receipt[:admission_sha256] == digest(value: admission)
+            return held(reason: :invalid_repair_receipt) unless terminal_receipt?(reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] })
+            return held(reason: :stale_repair_scope) unless current?
+
+            candidate = materialize(edits: receipt[:edits])
+            return persist_failure(reason: :outside_repair_scope, reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] }) unless candidate
+
+            record = { binding: @binding, classification: 'model_generated_repair', status: 'proposed',
+                       qualified: false, approved: false, admission_sha256: receipt[:admission_sha256],
+                       edits: receipt[:edits], candidate_sources: candidate, candidate_digests: source_digests(sources: candidate),
+                       native_metadata: receipt[:native_metadata], raw: receipt[:raw], raw_sha256: receipt[:raw_sha256] }
+            publish(record: record)
+            { success: true, status: :revision_generated, qualified: false, approved: false,
+              generation_id: record[:generation_id], parent: @identity, artifact: File.basename(@artifact) }
           end
 
           def comparison_archive_present?(store:, enrollment:)
@@ -300,8 +342,10 @@ module Legion
             @binding[:input_sha256] = Digest::SHA256.hexdigest(@input)
             @instructions = instructions.freeze
             @binding[:instructions_sha256] = Digest::SHA256.hexdigest(@instructions)
-            @artifact = File.join(@root, "repair-#{@parent_id}.json")
-            @marker = File.join(@root, "repair-attempt-#{@parent_id}.json")
+            prefix = File.join(@root, 'repair-')
+            @artifact = "#{prefix}#{@parent_id}.json"
+            @receipt = "#{prefix}receipt-#{@parent_id}.json"
+            @marker = "#{prefix}attempt-#{@parent_id}.json"
             { success: true }
           end
 
@@ -407,6 +451,7 @@ module Legion
             return persist_failure(reason: :invalid_native_receipt, reply: reply) unless terminal_receipt?(reply: reply)
             return persist_failure(reason: :invalid_repair_response, reply: reply) unless reply in { valid: true, data: { edits: Array, **nil } }
 
+            persist_receipt(reply: reply)
             candidate = materialize(edits: reply[:data][:edits])
             return persist_failure(reason: :outside_repair_scope, reply: reply) unless candidate
 

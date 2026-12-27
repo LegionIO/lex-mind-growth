@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.54] - 2026-12-26
+### Fixed
+- Persist reply and receipt before materialization in CandidateRepair so an interrupted attempt resumes from the stored reply without buying another model call. On restart, validate the receipt against the admission and binding, then materialize and publish. Invalid or missing receipts are recorded as specific failures and held.
+
+### Added
+- B editor integration spec exercises real B source lines 201 and 202 through nested statement selection, editing, materialization, publication and a fresh reader, using the sealed b/scope.json as a read-only fixture.
+- Reply-recovery spec verifies receipt format, interrupted-materialization survival, binding and admission validation, marker preservation, and duplicate-write idempotency.
+
+## [0.3.53] - 2026-12-26
+### Added
+- Transfer verification launches candidates under OS-level isolation and keeps controller records and sealed expected answers outside the candidate read access. The assessed record retains the execution identity, restrictions and result.
+
 ## [0.3.52] - 2026-12-26
 ### Added
 - Reconcile a terminally held successor trial against the three readers before the growth cycle gives up on the baseline: the held trial's slot is freed exactly once by durably reserving the next eligible distinct weakness (`growth-scheduler.json`, create-once), ranked reproducibly (confirmed unrecovered first, then reproduction strength, independent affected jobs, repeated harm, estimated repair cost with unknown cost kept visible, then stable weakness ID). Registered and closed weaknesses are excluded; replay, restart or duplicate delivery of a closed weakness returns the recorded state and leaves the original trial closed. Corrupted state is preserved and reported, never treated as absent.
