@@ -440,13 +440,123 @@ module Legion
             raise ArgumentError, "context dependency unavailable: #{e.message}"
           end
 
+          BASELINE_RECORD = 'validated-baseline.json'
+
+          # Run the v2 A spec against the parent bytes via the proven
+          # Contract::Validation#baseline mechanism (stages
+          # GROWTH_CANDIDATE_A, runs rspec as a subprocess). The result is
+          # persisted create-once as both a local marker AND a standard
+          # evaluation-record so the native-correction path (CandidateRepair)
+          # can read the parent via execution_evidence. A restart replays
+          # the saved marker.
+          def self.run_baseline(contract:, binding_snapshot: nil)
+            root = contract[:trial_root]
+            marker_path = File.join(root, BASELINE_RECORD)
+            existing = restore_validated_baseline(path: marker_path)
+            return existing if existing
+
+            weakness = contract[:weakness]
+            package = contract[:package_path]
+            control = contract[:manifest].fetch(contract[:role].to_sym)
+            parent_bytes = File.binread(File.join(contract[:gem_root], weakness[:path]))
+            a_spec = File.binread(File.join(package, control[:spec_file][:path]))
+
+            validator = Legion::Extensions::MindGrowth::Contract::Validation.new
+            result = validator.baseline(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root])
+            assessed = result[:status] == :reproduced
+
+            record = build_evaluation_record(contract: contract, parent_bytes: parent_bytes,
+                                             result: result, binding_snapshot: binding_snapshot || {})
+            write_evaluation_record(root: root, record: record)
+            write_baseline_marker(path: marker_path, record_id: record[:evaluation_id], assessed: assessed)
+
+            { success: assessed, status: :baseline_recorded,
+              assessment_status: assessed ? :failed : :unassessed,
+              evaluation_id: record[:evaluation_id], replayed: false,
+              qualified: false, approved: false }
+          end
+
+          def self.build_evaluation_record(contract:, parent_bytes:, result:, binding_snapshot:)
+            request = binding_snapshot[:request] || {}
+            sources = { contract[:weakness][:path] => parent_bytes }
+            digests = sources.transform_values { |v| Digest::SHA256.hexdigest(v) }
+            checks = result[:checks] || {}
+            fail_count = checks.values.count { |s| s.to_s == 'failed' }
+            specs = { passed: fail_count.zero?, exit_code: result[:exit_code],
+                      output: "#{checks.size} examples, #{fail_count} failures",
+                      evidence: { checks: checks } }
+
+            binding = { request:             request,
+                        scope:               binding_snapshot[:scope] || {},
+                        runner_scope_sha256: Digest::SHA256.hexdigest(binding_snapshot[:runner_scope] || ''),
+                        source_digests:      digests,
+                        policy:              binding_snapshot[:policy] || {},
+                        limits:              binding_snapshot[:limits] || contract[:limits],
+                        repair:              binding_snapshot[:repair] || {},
+                        verifier:            { name:          'ValidatedContractTrial#run_baseline',
+                                               source_sha256: Digest::SHA256.file(__FILE__).hexdigest,
+                                               runner:        { path:   __FILE__,
+                                                                sha256: Digest::SHA256.file(__FILE__).hexdigest } } }
+            if request[:source_layout] == 'canonical'
+              binding[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
+                                            raw_target_bytes: parent_bytes.bytesize, source_digests: digests,
+                                            setup_sha256: request[:prelude_sha256] }
+            end
+
+            record = { binding: binding, classification: 'independent_baseline', input_sources: sources,
+                       evaluation: { stages: { specs: specs }, passed: specs[:passed] },
+                       counts: { examples: checks.size, failures: fail_count, pending: 0 },
+                       execution_custody: { passed: true, pid: ::Process.pid } }
+            record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
+            record
+          end
+
+          def self.write_evaluation_record(root:, record:)
+            path = File.join(root, "evaluation-record-#{record[:evaluation_id]}.json")
+            return if File.exist?(path)
+
+            File.open(path, 'wx', 0o400) { |file| file.write(json_dump(record)) }
+          rescue Errno::EEXIST => _e
+            nil
+          end
+
+          def self.write_baseline_marker(path:, record_id:, assessed:)
+            marker = { record_id: record_id, assessed: assessed, written_at: Time.now.to_i }
+            marker[:marker_id] = Digest::SHA256.hexdigest(json_dump(marker))
+            File.open(path, 'wx', 0o600) { |file| file.write(json_dump(marker)) }
+          rescue Errno::EEXIST => _e
+            nil
+          end
+
+          def self.restore_validated_baseline(path:)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            marker = json_load(File.binread(path))
+            return unless marker.is_a?(Hash) && marker[:record_id].is_a?(String) && marker[:marker_id].is_a?(String) &&
+                          Digest::SHA256.hexdigest(json_dump(marker.except(:marker_id))) == marker[:marker_id]
+
+            { success: marker[:assessed] == true, status: :baseline_recorded,
+              assessment_status: marker[:assessed] ? :failed : :unassessed,
+              evaluation_id: marker[:record_id], replayed: true,
+              qualified: false, approved: false }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            new.handle_exception(e, level: :warn, operation: :restore_validated_baseline)
+            nil
+          end
+
+          def self.baseline_refused(reason)
+            { success: false, status: :held, reason: reason, qualified: false, approved: false }
+          end
+
           class << self
             private :registered_contract, :resolve_contract_role, :validate_contract_pins!,
                     :validate_contract_identity!, :validate_contract_route!,
                     :validate_contract_limits!, :validate_contract_controls!,
                     :gate_contract, :produce_validation_receipt, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
-                    :verify_dependencies!, :parent_source_shas
+                    :verify_dependencies!, :parent_source_shas,
+                    :build_evaluation_record, :write_evaluation_record, :write_baseline_marker,
+                    :restore_validated_baseline, :baseline_refused
           end
         end
       end

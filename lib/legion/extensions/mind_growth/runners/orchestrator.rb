@@ -23,6 +23,7 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Logging::Helper
+          include Legion::JSON::Helper
 
           extend self
 
@@ -343,11 +344,13 @@ module Legion
             run_validated_trial(trace: trace, job: validated_job, contract: contract, root: trial.fetch(:path))
           end
 
-          # The validated trial runs against the unmodified parent; there is
-          # no selected baseline to resolve. Call execute_baseline_verification
-          # directly (the same path run_baseline_verification takes when
-          # resolve returns no selected_baseline) to avoid the enrolled
-          # source-set policy in SelectedGrowthRequest.
+          # The validated trial runs against the unmodified parent using the
+          # same Contract::Validation#baseline path that produced the
+          # validation receipt (stages GROWTH_CANDIDATE_A, runs rspec as a
+          # subprocess). The result is persisted create-once; a restart
+          # replays the saved baseline. When the replayed baseline shows
+          # the fault, the repair fires via the existing native-correction
+          # path under the enrolled settings overlay.
           def run_validated_trial(trace:, job:, contract:, root:)
             continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resumed_or_held(
               job: job, root: root,
@@ -359,9 +362,26 @@ module Legion
             end
 
             active_job = continuation.fetch(:job)
+            enriched = contract.merge(trial_root: root)
             Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: root } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
-                execute_baseline_verification(trace: trace)
+                snapshot = { request:      settings[:local_verification][:request],
+                             scope:        json_load(json_dump(settings[:canary])),
+                             runner_scope: json_dump(settings[:canary]),
+                             policy:       { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
+                                             review:     Legion::Settings.dig(:extensions, :eval, :review) || {} },
+                             limits:       settings[:canary_limits].dup,
+                             repair:       settings[:local_verification][:repair] }
+                baseline = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.run_baseline(
+                  contract: enriched, binding_snapshot: snapshot
+                )
+                trace[:steps] << baseline.merge(step: :validated_baseline)
+                log.info "operation=run_validated_contract step=baseline status=#{baseline[:status]} " \
+                         "assessment=#{baseline[:assessment_status]} replayed=#{baseline[:replayed]} root=#{root}"
+
+                return run_native_correction(trace: trace, baseline: baseline) if repairable_baseline_replay?(baseline: baseline)
+
+                verification_response(trace: trace, verification: baseline)
               end
             end
           end

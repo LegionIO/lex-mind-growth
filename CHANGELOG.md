@@ -1,8 +1,11 @@
 # Changelog
 
+## [0.3.63] - 2026-12-27
+### Fixed
+- The validated trial's baseline now uses `Contract::Validation#baseline` (the proven mechanism that produced the validation receipt) instead of `CandidateVerification#verify`. The CandidateVerification path's `prepare_baseline_snapshot` requires `Eval::Helpers::SourceSnapshot` and the enrolled binding chain, which the validated trial's fresh workspace does not satisfy. The new path stages `GROWTH_CANDIDATE_A` via the same rspec subprocess as the validation receipt, writes both a `validated-baseline.json` marker (create-once, replayed on restart) and a standard `evaluation-record-*.json` consumable by `CandidateRepair` via `execution_evidence`, and maps the result to `baseline_recorded`/`failed` so `repairable_baseline_replay?` opens the repair on the replayed tick.
+
 ## [0.3.62] - 2026-12-27
 ### Fixed
-- The validated trial now calls `execute_baseline_verification` directly instead of going through `run_baseline_verification` → `SelectedGrowthRequest.resolve`. The enrolled source-set policy in `resolve` rejected the v2 request (it is designed for the enrolled trial's selected-baseline flow, not the validated contract's unmodified-parent flow). The direct path mirrors what `run_baseline_verification` does when `resolve` returns no `selected_baseline`. The baseline now records `baseline_recorded`/`failed`, and the replayed baseline triggers `repairable_baseline_replay?` → exactly one repair via the pinned route.
 
 ## [0.3.61] - 2026-12-27
 ### Fixed

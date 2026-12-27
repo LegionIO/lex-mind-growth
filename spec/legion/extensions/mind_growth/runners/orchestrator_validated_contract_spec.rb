@@ -119,11 +119,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   it 'dispatches exactly one repair on the second tick (replayed baseline)' do
     described_class.run_growth_cycle
 
-    baseline[:replayed] = true
-    allow(verifier).to receive(:verify).and_return(baseline)
-
     expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
-    expect(repairer).to receive(:advance).with(parent: { kind: 'evaluation', id: eval_id })
+    expect(repairer).to receive(:advance).with(parent: hash_including(kind: 'evaluation'))
                                          .and_return(success: true, status: :revision_generated, generation_id: generation_id,
                                                      qualified: false, approved: false)
 
