@@ -390,11 +390,6 @@ module Legion
                 repair_marker = File.join(root, 'repair-dispatched.json')
                 if repairable && !File.exist?(repair_marker)
                   result = run_native_correction(trace: trace, baseline: baseline)
-                  begin
-                    File.open(repair_marker, 'wx', 0o600) { |f| f.write(json_dump({ dispatched_at: Time.now.to_i })) }
-                  rescue Errno::EEXIST => _e
-                    nil
-                  end
                   return result
                 end
 
@@ -560,29 +555,22 @@ module Legion
           def run_native_correction(trace:, baseline:)
             trace[:steps] << baseline.merge(step: :local_verification)
             evaluation_id = baseline.fetch(:evaluation_id)
-            log.warn "DIAG run_native_correction: entry eval_id=#{evaluation_id&.slice(0, 16)}"
             unless evaluation_id.is_a?(String) && evaluation_id.match?(/\A[0-9a-f]{64}\z/)
               raise ArgumentError, 'native correction requires a saved evaluation identity'
             end
 
             parent = { kind: 'evaluation', id: evaluation_id }
-            log.warn "DIAG run_native_correction: calling advance input_action=#{settings.dig(:local_verification, :input_action)} " \
-                     "base_path=#{settings[:base_path]} repair_enabled=#{settings.dig(:local_verification, :repair, :enabled)}"
             correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, **repair_input_options)
-            gen_id = correction&.[](:generation_id)
-            log.warn "DIAG run_native_correction: advance returned success=#{correction&.[](:success)} " \
-                     "status=#{correction&.[](:status)} reason=#{correction&.[](:reason)} gen=#{gen_id&.slice(0, 16)}"
             unless correction.is_a?(Hash) && [true, false].include?(correction[:success])
               raise ArgumentError, 'native correction must return an explicit success result'
             end
 
             correction = correction.except(:generation)
             unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
-              log.warn 'DIAG run_native_correction: not revision_ready, returning verification_response'
               return verification_response(trace: trace, verification: correction, step: :local_correction)
             end
 
-            log.warn "DIAG run_native_correction: revision_ready gen=#{correction[:generation_id]&.to_s&.slice(0, 16)}"
+            write_repair_dispatch_marker
             verify_native_correction(trace: trace, parent: parent, correction: correction)
           end
 
@@ -612,6 +600,17 @@ module Legion
             end
 
             verification_response(trace: trace, verification: verification)
+          end
+
+          def write_repair_dispatch_marker
+            root = settings[:base_path]
+            return unless root.is_a?(String) && !root.empty?
+
+            File.open(File.join(root, 'repair-dispatched.json'), 'wx', 0o600) do |f|
+              f.write(json_dump({ dispatched_at: Time.now.to_i }))
+            end
+          rescue Errno::EEXIST
+            nil
           end
 
           def external_verification?

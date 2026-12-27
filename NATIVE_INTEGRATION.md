@@ -31,6 +31,28 @@ daemon, model, private checkpoint, workstation path or credentials. A successful
 host check prints actual IDs, digests, counts and PIDs and removes its disposable
 workspace. On failure, its error identifies the private workspace for inspection.
 
+For the frozen context baseline instead, pass `LEGION_GROWTH_ENROLLMENT_FILE`
+to the same command. The driver uses the enrolled Growth scopes in a fresh
+workspace, disables repair and adoption, and keeps model routing off. The
+check requires the eight mapped guards to pass and exactly the four mapped
+omissions to fail, with one native child execution and a scheduled replay.
+Neither host check authorizes a scored run.
+
+## Successor comparison
+
+The first two feedback proposals are private, separate attempts against the
+same selected source. Growth compares the actual request bytes with their
+invocation records, retaining the original obligations and checking for new
+approved binding context. Incidental changes are inconclusive. Identical
+edits are a terminal tie, not a scorecard. Both distinct edits must pass the
+independent verifier and pinned reviewer before any transfer request.
+
+`comparison-private/qualification-<arm>.json` binds each review to the
+proposal pair. Eval sees opaque arms, not the assignments or proposal inputs.
+Only a clean Eval win can authorize use of the already recorded winning
+review. Missing evidence stops progression, not another dispatch. Selection
+does not prove use: require cold invocation, restart, and reversal on rollback.
+
 ## Bounded native correction
 
 Automatic correction is separately opt-in; the host smoke check above remains

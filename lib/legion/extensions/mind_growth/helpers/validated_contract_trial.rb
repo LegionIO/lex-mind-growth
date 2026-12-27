@@ -524,6 +524,7 @@ module Legion
 
           def self.build_evaluation_record(contract:, parent_bytes:, result:, binding_snapshot:)
             request = binding_snapshot[:request] || {}
+            source_snapshot_digests = build_canonical_source_snapshot_digests(request: request, parent_bytes: parent_bytes) if request[:source_layout] == 'canonical' && request.key?(:verification_dependencies_path)
             sources = { contract[:weakness][:path] => parent_bytes }
             digests = sources.transform_values { |v| Digest::SHA256.hexdigest(v) }
             checks = result[:checks] || {}
@@ -538,8 +539,11 @@ module Legion
 
             # Map the checks hash to the examples array format that
             # SpecExecutionCustody expects: [{ id: opaque_sha, status: }]
+            suite_rows = load_required_checks(suite_path: request[:suite_path])
             examples = checks.map do |rspec_id, status|
-              opaque_id = Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
+              index = extract_example_index(value: rspec_id)
+              row = suite_rows.find { |r| extract_example_index(value: r[:native_rspec_id]) == index } if suite_rows
+              opaque_id = row && row[:opaque_example_id] ? row[:opaque_example_id] : Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
               { id: opaque_id, status: status.to_s }
             end
             counts = { examples: checks.size, failures: fail_count, passed: pass_count, pending: 0, errors: 0 }
@@ -549,6 +553,7 @@ module Legion
                          code_sha256: code_sha256, spec_sha256: spec_sha256,
                          report_sha256: Digest::SHA256.hexdigest(json_dump(checks)),
                          counts: counts, examples: examples }
+            evidence[:source_snapshot] = source_snapshot_digests.dig(:source_snapshot) if source_snapshot_digests
             evidence[:evidence_sha256] = Digest::SHA256.hexdigest(json_dump(evidence))
 
             specs = { passed: fail_count.zero?, exit_code: result[:exit_code],
@@ -564,17 +569,55 @@ module Legion
                              repair:              binding_snapshot[:repair] || {},
                              verifier:            verifier_binding }
             if request[:source_layout] == 'canonical'
+              snapshot_source_digests = source_snapshot_digests && source_snapshot_digests.dig(:source_snapshot, :source_digests)
               binding_hash[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
-                                                 raw_target_bytes: parent_bytes.bytesize, source_digests: digests,
+                                                 raw_target_bytes: parent_bytes.bytesize, source_digests: snapshot_source_digests || digests,
                                                  setup_sha256: request[:prelude_sha256] }
             end
 
             record = { binding: binding_hash, classification: 'independent_baseline', input_sources: sources,
                        evaluation: { stages: { specs: specs }, passed: specs[:passed] },
-                       counts: counts,
+                       counts: { examples: checks.size, failures: fail_count, pending: 0 },
                        execution_custody: { passed: true, pid: ::Process.pid } }
             record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
             record
+          end
+
+          def self.build_canonical_source_snapshot_digests(request:, parent_bytes:)
+            require 'tmpdir'
+            require 'legion/extensions/eval/helpers/source_snapshot'
+            require 'legion/extensions/mind_growth/helpers/native_baseline_snapshot'
+            dep = json_load(File.binread(request[:verification_dependencies_path]))
+            readonly = dep[:readonly_sources].to_h { |row| [row[:path], { source: row[:source], sha256: row[:sha256] }] }
+            snap = Legion::Extensions::MindGrowth::Helpers::NativeBaselineSnapshot.new.build(
+              request: request, target: request[:path], target_bytes: parent_bytes,
+              target_sha256: Digest::SHA256.hexdigest(parent_bytes),
+              readonly_sources: readonly, setup: { source: File.binread(request[:prelude_path]), sha256: request[:prelude_sha256] }
+            )
+            return nil unless snap
+
+            source_snapshot = Legion::Extensions::Eval::Helpers::SourceSnapshot.new(snapshot: snap.slice(:target_path, :readonly_sources, :setup))
+            Dir.mktmpdir('growth-baseline-digests') do |dir|
+              source_snapshot.stage(dir: dir, code: parent_bytes)
+              source_snapshot.digests(dir: dir)
+            end
+          rescue StandardError => e
+            new.handle_exception(e, level: :debug, operation: :build_canonical_source_snapshot_digests)
+            nil
+          end
+
+          def self.load_required_checks(suite_path:)
+            return nil unless suite_path.is_a?(String) && File.file?(suite_path)
+
+            suite = json_load(File.binread(suite_path))
+            rows = suite.is_a?(Hash) ? suite[:required_checks] : nil
+            rows.is_a?(Array) ? rows : nil
+          rescue StandardError
+            nil
+          end
+
+          def self.extract_example_index(value:)
+            value.to_s[/\[(?:\d+:)*(\d+)\]\z/, 1]&.to_i
           end
 
           # The verifier binding must match what ExecutionRecordCustody

@@ -22,6 +22,14 @@ module Legion
             run_a_spec(a_spec: a_spec, candidate_bytes: parent_bytes, gem_root: gem_root, expect_weakness_fail: true)
           end
 
+          # Run the A spec against arbitrary candidate bytes (the candidate-based
+          # execution path). Returns { status:, checks:, exit_code: } where
+          # status is :repaired/:rejected. Used by the repair verification so its
+          # before/candidate re-runs use the same mechanism as the baseline.
+          def evaluate_candidate(a_spec:, candidate_bytes:, gem_root:)
+            run_a_spec(a_spec: a_spec, candidate_bytes: candidate_bytes, gem_root: gem_root, expect_weakness_fail: false)
+          end
+
           # Apply the in-scope repair through the native editor and verify.
           # Returns { status: :repaired/:rejected, checks: Hash, reason: }
           def repair(a_spec:, parent_bytes:, gem_root:, scope:, control:)
