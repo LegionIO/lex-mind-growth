@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.62] - 2026-12-27
+### Fixed
+- The validated trial now calls `execute_baseline_verification` directly instead of going through `run_baseline_verification` → `SelectedGrowthRequest.resolve`. The enrolled source-set policy in `resolve` rejected the v2 request (it is designed for the enrolled trial's selected-baseline flow, not the validated contract's unmodified-parent flow). The direct path mirrors what `run_baseline_verification` does when `resolve` returns no `selected_baseline`. The baseline now records `baseline_recorded`/`failed`, and the replayed baseline triggers `repairable_baseline_replay?` → exactly one repair via the pinned route.
+
 ## [0.3.61] - 2026-12-27
 ### Fixed
 - Fixed 25 RuboCop offenses in `spec/support/cold_handoff/` test fixtures (Layout/HashAlignment, Layout/LineLength, Style/TrivialAccessors, Style/StringConcatenation, Lint/SymbolConversion, Lint/UselessAssignment, Lint/UnusedMethodArgument, Layout/ArgumentAlignment). Removed the unused `source:` keyword argument from `ColdHandoffProof#native_snapshot` and its two callers. No behavioral changes.

@@ -343,6 +343,11 @@ module Legion
             run_validated_trial(trace: trace, job: validated_job, contract: contract, root: trial.fetch(:path))
           end
 
+          # The validated trial runs against the unmodified parent; there is
+          # no selected baseline to resolve. Call execute_baseline_verification
+          # directly (the same path run_baseline_verification takes when
+          # resolve returns no selected_baseline) to avoid the enrolled
+          # source-set policy in SelectedGrowthRequest.
           def run_validated_trial(trace:, job:, contract:, root:)
             continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resumed_or_held(
               job: job, root: root,
@@ -356,7 +361,7 @@ module Legion
             active_job = continuation.fetch(:job)
             Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: root } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
-                run_baseline_verification(trace: trace)
+                execute_baseline_verification(trace: trace)
               end
             end
           end
