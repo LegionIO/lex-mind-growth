@@ -2,6 +2,14 @@
 
 require 'tmpdir'
 require 'digest/sha2'
+require 'open3'
+require 'legion/extensions/codegen/helpers/constants'
+require 'legion/extensions/codegen/runners/generate'
+require 'legion/extensions/codegen/runners/template'
+require 'legion/extensions/codegen/runners/validate'
+require 'legion/extensions/codegen/runners/from_gap'
+require 'legion/extensions/codegen/runners/review_handler'
+require 'legion/extensions/codegen/client'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial do
@@ -121,6 +129,38 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
       expect(result[:success]).to be(false)
       expect(result[:reason]).to eq(:wrong_control_not_rejected)
+    end
+  end
+
+  # --- real validation (regression guard for control copy errors) ---
+
+  describe 'real validation receipt production' do
+    around do |example|
+      Dir.mktmpdir('real-validation-') do |dir|
+        @root = File.realpath(dir)
+        example.run
+      end
+    end
+
+    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:real_validator) { Legion::Extensions::MindGrowth::Contract::Validation.new }
+
+    it 'produces a valid receipt with the real v2 A spec and Codegen editor' do
+      result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: real_validator)
+      expect(result[:success]).to be(true), "receipt production failed: #{result[:reason]}"
+      expect(result[:existing]).to be(false)
+
+      receipt = result[:receipt]
+      expect(receipt[:validation][:baseline][:status]).to eq(:reproduced)
+      expect(receipt[:validation][:known_good_control][:status]).to eq(:repaired)
+      expect(receipt[:validation][:wrong_control][:status]).to eq(:rejected)
+
+      # Receipt self-binds and re-reads cleanly
+      path = helper.receipt_path(root: @root, weakness_id: contract[:weakness_id])
+      expect(File).to exist(path)
+      raw = Legion::JSON.load(File.binread(path))
+      expect(Digest::SHA256.hexdigest(Legion::JSON.dump(raw.except(:receipt_id)))).to eq(raw[:receipt_id])
+      expect(raw[:package_sha256]).to eq(Digest::SHA256.hexdigest(File.binread(contract[:manifest_path])))
     end
   end
 

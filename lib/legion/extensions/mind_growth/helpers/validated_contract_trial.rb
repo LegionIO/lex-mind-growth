@@ -39,7 +39,7 @@ module Legion
           # grades every candidate; the probes only drive the native editor.
           # The spec file's sha is pinned in every receipt produced from them.
           KNOWN_GOOD_CONTROL = { line: 169, original: 'by_status = proposal_stats[:stats][:by_status]',
-                                 code: 'by_status = proposal_stats[:stats][:by_status].then { |t| t.fetch(:evaluating, 0) }' }.freeze
+                                 code: 'by_status = proposal_stats[:stats][:by_status].then { |t| t.merge(pending: t.fetch(:evaluating, 0)) }' }.freeze
           WRONG_CONTROL = { line: 169, original: 'by_status = proposal_stats[:stats][:by_status]',
                             code: 'by_status = { pending: 0, approved: 0, rejected: 0, expired: 0 }' }.freeze
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.59] - 2026-12-27
+### Fixed
+- Corrected `KNOWN_GOOD_CONTROL` in `ValidatedContractTrial`: the copy from the validation spec dropped `.merge(pending: ...)`, making `by_status` an Integer instead of a Hash and failing all 5 A checks. The receipt gate now produces a valid receipt and the reactor proceeds to the baseline/repair path.
+
 ## [0.3.58] - 2026-12-26
 ### Added
 - Registry-driven validated-contract execution in the growth reactor. When the enrolled trial is terminally held, the reactor selects the highest-ranked registered weakness with an independently validated contract (currently `governance_stats` / `709fbb0e391b39d4` in `mind_growth_context_v2`), gates on a deterministic validation receipt (fault reproduced on the untouched parent, known-good control repaired via the native Codegen editor, wrong control rejected) and on the manifest's base-revision source pins matching the current parent. A fresh trial workspace is bound next to the held root; the existing baseline/repair path runs the contract with one repair call via the pinned route. Reader-candidate scheduler preparation reservations are unchanged. `SuccessorEnrollment.resumed_or_held` enforces the contract's `max_recovery_attempts` ceiling and durably holds a rejected episode.
