@@ -1,0 +1,29 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "2663925ef0885f25c6e81c454d027dafc6f86c43",
+  "objective": "Select approved public obligation evidence for independently measured failed and retained checks without exposing grading programs, sealed cases or unexecuted labels.",
+  "target": {
+    "owner": "Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput",
+    "method": "prepare_verification_input",
+    "path": "lib/legion/extensions/mind_growth/helpers/verification_request_input.rb",
+    "line": 257
+  },
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/helpers/verification_request_input.rb",
+      "sha256": "3636adbb660ba25bacb8ba60cba54c646f34a5f77624ffe62fe3c3b1c5ab45cf"
+    }
+  ],
+  "allowed_statement_lines": [
+    257
+  ],
+  "structural_symbol_keys": true,
+  "public_obligations": {
+    "4a97d4ddc35cd86ea43c3d55df158c633cdaa27a633100a2a8610cd131428c0a": "Deliver the approved meaning of each failed independent check.",
+    "7c2b7583c92c4e722f15873a354dfa280c556da55be4d552c356918461eb4540": "Deliver the approved meaning of each retained independent check.",
+    "f251f139127faa870c73f4a10dbba1d72d1c6422237e493391925888afa74c9f": "Keep counts, parent identity, failed IDs and retained IDs unchanged.",
+    "114a624b31c08e7e359dc4474911fe70c1f5198bff6d267f810dc2a076fb88c4": "Do not project unexecuted labels or mutate authenticated input.",
+    "951037d501ab97baed474734287e493902b87e6c7c2b487d91e25eba4afbca99": "Do not invent meaning without an explicit public obligation grant."
+  }
+}

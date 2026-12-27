@@ -1,0 +1,145 @@
+{
+  "closed_rejections": [
+    {
+      "repair_prefix": "9a4a6f8a",
+      "generation_prefix": "cfa6123b",
+      "qualified": false,
+      "approved": false,
+      "failed_positions": [
+        5,
+        9
+      ],
+      "input_sha256": "0d4e9108e608b06a9da57742d0385b55e802cff15f9a78f635ad274dae77b2bc",
+      "instructions_sha256": "4202d468de2cd3076aaad36474e77cf009293a8ab767a1c8e332e21e695e34b1",
+      "feedback_builder_sha256": "5cde66da491ef602d9e328bfcbd8db3707b2c104c350b066223461b307805c1d",
+      "rejected_history": null
+    },
+    {
+      "repair_prefix": "b5ccde84",
+      "generation_prefix": "501dde5b",
+      "qualified": false,
+      "approved": false,
+      "failed_positions": [
+        5,
+        9
+      ],
+      "input_sha256": "9af5f69faef4917a51f7eeafda5d7c6e72fb2c02ba91631906cf252d7897c8f1",
+      "instructions_sha256": "4202d468de2cd3076aaad36474e77cf009293a8ab767a1c8e332e21e695e34b1",
+      "feedback_builder_sha256": "5cde66da491ef602d9e328bfcbd8db3707b2c104c350b066223461b307805c1d",
+      "rejected_history": {
+        "kind": "verification",
+        "id": "f4fbc7dc85a40bbbc4480bf73ec41d98c5f9e903fe92a20d9efa043ea70bc03d",
+        "record_sha256": "76536322bdc7b4e30412d32fee0adaeec86bad50660a894d19d0a31354b02910",
+        "projection_sha256": "361bb26da57383a5280ef753a395d19c824ad6d19c62a611ee1a2f40305d1e12"
+      }
+    }
+  ],
+  "first_request_wire_sha256": "0d4e9108e608b06a9da57742d0385b55e802cff15f9a78f635ad274dae77b2bc",
+  "first_request": {
+    "objective": "Include the approved same-method binding context needed to understand the selected repair statement. Preserve the original request, independent feedback, caller declarations, privacy restrictions, input limit and all bytes outside the approved statement.",
+    "evidence": {
+      "source": "independent_execution",
+      "parent": {
+        "kind": "evaluation",
+        "id": "9a4a6f8ad89d32d8401e0dc8a2fa82407f35f12eb6a1c299372044debc8cd026"
+      },
+      "counts": {
+        "examples": 12,
+        "failures": 4,
+        "pending": 0
+      },
+      "editable_statements": [
+        {
+          "line": 110,
+          "text": "caller = @sources.except(@location[:path])",
+          "path": "lib/legion/extensions/mind_growth/helpers/canary_practice.rb",
+          "method": "location_input"
+        }
+      ],
+      "task_context": {
+        "path": "lib/legion/extensions/mind_growth/helpers/canary_practice.rb",
+        "source_sha256": "bade644b9ff3e0df0bb164ba613518a326c37a301d663462222413ce1e9e9c9a",
+        "selector": {
+          "method": "location_input",
+          "line": 110,
+          "sha256": "abd5b8ebf1f371bf3013cfece3ae29002add5d0baadc28640faaa2d298d75397"
+        },
+        "span": {
+          "first_line": 107,
+          "last_line": 129
+        },
+        "excerpt_sha256": "3aa6d164b0f677cd7c02ca7d493edd3549f99a06699a6ddf84dab990e399ff01",
+        "excerpt": "          def location_input\n            context = { objective: @scope[:objective], evidence: @evidence, location: @location, statement: @target_statement,\n                        requirements: @contract[:requirements].values }\n            caller = @sources.except(@location[:path])\n            context[:caller_context] = caller if caller.any?\n            practice = @decision[:practice]\n            if @member_edits && practice\n              context[:approach] = 'Check which requirements the current operation already satisfies. Preserve those while addressing each mismatch.'\n              practice = nil\n            end\n            context[:previous_outcomes] = practice.slice(:attempts, :failures, :target, :focus, :cases) if practice\n            context[:last_ungraded_attempt] = practice[:last_hold][:reason] if practice && practice[:last_hold]\n            context[:failed_checks] = @parent[:failed_checks] if @parent\n            input = feedback_input(context: context)\n            return input unless @block && @scope[:comparison] == 'static_public_interface'\n\n            names = caller_parameters\n            return input if names.empty?\n\n            # The original request, including revision evidence, has priority.\n            expanded = json_dump(json_load(input).merge(caller_parameters: names))\n            expanded.bytesize <= @limits[:input_bytes] ? expanded : input\n          end"
+      }
+    },
+    "location": {
+      "path": "lib/legion/extensions/mind_growth/helpers/canary_practice.rb",
+      "line": 110
+    },
+    "statement": {
+      "id": "statement_1",
+      "line": 110,
+      "text": "caller = @sources.except(@location[:path])"
+    },
+    "requirements": [
+      "Preserve every byte outside the approved statements.",
+      "Include the approved same-method binding context needed to understand the selected repair statement. Preserve the original request, independent feedback, caller declarations, privacy restrictions, input limit and all bytes outside the approved statement."
+    ],
+    "failed_checks": [
+      "a3be82663546ae3eaf2753b3ca00f76b4a6f8a58a8f26e772cdacf150297f768",
+      "98a27db04de3039c2299cfe5e77eeed66792dfc99eba38da48595782d6e6baba",
+      "a168e540b0353bfdc70b28a2c83e2936014d13b43b3abc065c856be081843578",
+      "394ad3713365df6a02db4140b134110e096ce337c794516604f30c8eb28c9ca7"
+    ],
+    "counterexample": {
+      "source": "independent_execution",
+      "parent": {
+        "kind": "evaluation",
+        "id": "9a4a6f8ad89d32d8401e0dc8a2fa82407f35f12eb6a1c299372044debc8cd026"
+      },
+      "counts": {
+        "examples": 12,
+        "failures": 4,
+        "pending": 0
+      },
+      "failed_checks": [
+        "a3be82663546ae3eaf2753b3ca00f76b4a6f8a58a8f26e772cdacf150297f768",
+        "98a27db04de3039c2299cfe5e77eeed66792dfc99eba38da48595782d6e6baba",
+        "a168e540b0353bfdc70b28a2c83e2936014d13b43b3abc065c856be081843578",
+        "394ad3713365df6a02db4140b134110e096ce337c794516604f30c8eb28c9ca7"
+      ],
+      "retained_checks": [
+        "32b3bf727fa53b54003af985a210f9087f14d9fe3e0cc9416ba0ae946ab6fab6",
+        "4500aef693cdee4abccc5808f585f48d19d85c0a36242f0b394b7ed8e0928a89",
+        "14abee8a0a7dfc4fcdceed14193844c67a847cd0685ae011b29567466e1704f1",
+        "ef88c7c0e3808fcd73657845b30da62fead24a012cdda5517575f18b79c78203",
+        "8c0d510eb9e6f3957a81d87b30f6f845421efd321513d2e9739c51b6dc25e9a1",
+        "43066578e9c452f53d1a6e552dad4891610d02d1df5b7ea1572cca709351fd5a",
+        "0c138ead18504fb357d57f9f00ae3d6b2b02e4545fabb56eab9ed1a628477feb",
+        "4435ab3183bdbe831ca79ba8b359b6ed7cf28f12e7fb399d5e4eabb53eee9d51"
+      ]
+    },
+    "retained_checks": [
+      "32b3bf727fa53b54003af985a210f9087f14d9fe3e0cc9416ba0ae946ab6fab6",
+      "4500aef693cdee4abccc5808f585f48d19d85c0a36242f0b394b7ed8e0928a89",
+      "14abee8a0a7dfc4fcdceed14193844c67a847cd0685ae011b29567466e1704f1",
+      "ef88c7c0e3808fcd73657845b30da62fead24a012cdda5517575f18b79c78203",
+      "8c0d510eb9e6f3957a81d87b30f6f845421efd321513d2e9739c51b6dc25e9a1",
+      "43066578e9c452f53d1a6e552dad4891610d02d1df5b7ea1572cca709351fd5a",
+      "0c138ead18504fb357d57f9f00ae3d6b2b02e4545fabb56eab9ed1a628477feb",
+      "4435ab3183bdbe831ca79ba8b359b6ed7cf28f12e7fb399d5e4eabb53eee9d51"
+    ],
+    "revision_requirement": "Preserve every frozen regression requirement and every retained independent check."
+  },
+  "meaning_a05": "Retain original bounded fallback: ordinary admitted obligations still fit when no optional context can fit.",
+  "meaning_a09": "Exclude an outer binding hidden by a block-local declaration.",
+  "findings": [
+    "First full delivered user request has failed_checks and retained_checks as opaque hashes, without a per-check behavioral mapping. Task text mentions input limits and privacy in general; this is not a per-check mapping.",
+    "Task context exposes original method code; rejected-history projection exposes edits and before/after IDs/statuses, not check meanings.",
+    "Second wire payload not retained in the inspected capture. Its immutable receipt pins the same builders and task-context excerpt plus rejected-history projection; do not claim direct observation of the second full wire.",
+    "This establishes unavailable per-check meaning, not why the model chose either rejected edit.",
+    "Raw grading spec and sealed answers are not permitted proposer evidence. Use an independently authored public obligation grant in the authenticated scope; A chooses only actually measured failed/passed labels.",
+    "B is a distinct envelope-only-overflow defect: ordinary context fits, feedback envelope does not. Preserve v1 b05, where ordinary context is already oversized."
+  ],
+  "superseded_design": "Reading grading spec bytes and editing instance-variable assignments were discarded: they leak grading data and violate CandidateRepairScope respectively."
+}

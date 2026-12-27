@@ -1,0 +1,199 @@
+{
+  "checks": [
+    {
+      "id": "c77.a",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-0-0",
+              "body": "ppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-0-0"
+              ],
+              "must_fix": [
+                "c77-fix-0-0"
+              ]
+            },
+            "limit": 50,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-0-0",
+            "body": "ppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-0-0"
+              ],
+              "must_fix": [
+                "c77-fix-0-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-0-1",
+              "body": "pppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-0-1"
+              ],
+              "must_fix": [
+                "c77-fix-0-1"
+              ]
+            },
+            "limit": 51,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-0-1",
+            "body": "pppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-0-1"
+              ],
+              "must_fix": [
+                "c77-fix-0-1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "c77.b",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-1-0",
+              "body": "pppppppppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-1-0"
+              ],
+              "must_fix": [
+                "c77-fix-1-0"
+              ]
+            },
+            "limit": 252,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-1-0",
+            "body": "pppppppppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-1-0"
+              ],
+              "must_fix": [
+                "c77-fix-1-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-1-1",
+              "body": "ppppppppppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-1-1"
+              ],
+              "must_fix": [
+                "c77-fix-1-1"
+              ]
+            },
+            "limit": 253,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-1-1",
+            "body": "ppppppppppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-1-1"
+              ],
+              "must_fix": [
+                "c77-fix-1-1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "c77.c",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-2-0",
+              "body": "ppppppppppppppppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-2-0"
+              ],
+              "must_fix": [
+                "c77-fix-2-0"
+              ]
+            },
+            "limit": 259,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-2-0",
+            "body": "ppppppppppppppppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-2-0"
+              ],
+              "must_fix": [
+                "c77-fix-2-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c77-task-2-1",
+              "body": "pppppppppppppppppppppppppppppp"
+            },
+            "feedback": {
+              "must_keep": [
+                "c77-keep-2-1"
+              ],
+              "must_fix": [
+                "c77-fix-2-1"
+              ]
+            },
+            "limit": 260,
+            "mirror": false
+          },
+          "expected": {
+            "task": "c77-task-2-1",
+            "body": "pppppppppppppppppppppppppppppp",
+            "feedback": {
+              "must_keep": [
+                "c77-keep-2-1"
+              ],
+              "must_fix": [
+                "c77-fix-2-1"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

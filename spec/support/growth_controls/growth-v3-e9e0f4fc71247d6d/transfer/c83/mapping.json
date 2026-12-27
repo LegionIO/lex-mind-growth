@@ -1,0 +1,19 @@
+{
+  "required_checks": [
+    {
+      "check_id": "c83.a",
+      "native_rspec_id": "./spec/generated_spec.rb[1:1]",
+      "opaque_example_id": "e6bc7f5a9749ba23b025bb93f2dbd8ea53d4f49245e38609beb5a1f8647e1a19"
+    },
+    {
+      "check_id": "c83.b",
+      "native_rspec_id": "./spec/generated_spec.rb[1:2]",
+      "opaque_example_id": "8cb90386122fbcd2a8d070bfbfa26696bd08a03ba764b9db2ac6e804c3783b27"
+    },
+    {
+      "check_id": "c83.c",
+      "native_rspec_id": "./spec/generated_spec.rb[1:3]",
+      "opaque_example_id": "91464e28b27bda12edcfc65c2c5875905df1f1a15520d8231142b094157cdd33"
+    }
+  ]
+}

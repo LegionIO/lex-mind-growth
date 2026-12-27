@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'fileutils'
+require 'open3'
 require 'tmpdir'
 require 'legion/json/helper'
 
@@ -16,10 +17,17 @@ module Legion
         class Validation
           include Legion::JSON::Helper
 
-          # Reproduce the weakness on the untouched parent bytes.
+          # Reproduce the A weakness on the untouched parent bytes.
           # Returns { status: :reproduced/:not_reproduced, checks: Hash }
           def baseline(a_spec:, parent_bytes:, gem_root:)
-            run_a_spec(a_spec: a_spec, candidate_bytes: parent_bytes, gem_root: gem_root, expect_weakness_fail: true)
+            run_case_spec(spec: a_spec, candidate_bytes: parent_bytes, gem_root: gem_root,
+                          env_name: 'GROWTH_CANDIDATE_A', expect_weakness_fail: true)
+          end
+
+          # Reproduce the B weakness on the untouched parent bytes.
+          def baseline_b(b_spec:, parent_bytes:, gem_root:)
+            run_case_spec(spec: b_spec, candidate_bytes: parent_bytes, gem_root: gem_root,
+                          env_name: 'GROWTH_CANDIDATE_B', expect_weakness_fail: true)
           end
 
           # Run the A spec against arbitrary candidate bytes (the candidate-based
@@ -27,68 +35,130 @@ module Legion
           # status is :repaired/:rejected. Used by the repair verification so its
           # before/candidate re-runs use the same mechanism as the baseline.
           def evaluate_candidate(a_spec:, candidate_bytes:, gem_root:)
-            run_a_spec(a_spec: a_spec, candidate_bytes: candidate_bytes, gem_root: gem_root, expect_weakness_fail: false)
+            run_case_spec(spec: a_spec, candidate_bytes: candidate_bytes, gem_root: gem_root,
+                          env_name: 'GROWTH_CANDIDATE_A', expect_weakness_fail: false)
           end
 
-          # Apply the in-scope repair through the native editor and verify.
+          # Apply the in-scope A repair through the native editor and verify.
           # Returns { status: :repaired/:rejected, checks: Hash, reason: }
           def repair(a_spec:, parent_bytes:, gem_root:, scope:, control:)
+            run_repair(spec: a_spec, parent_bytes: parent_bytes, gem_root: gem_root,
+                       scope: scope, control: control, env_name: 'GROWTH_CANDIDATE_A')
+          end
+
+          # Apply the in-scope B repair through the native editor and verify.
+          def repair_b(b_spec:, parent_bytes:, gem_root:, scope:, control:)
+            run_repair(spec: b_spec, parent_bytes: parent_bytes, gem_root: gem_root,
+                       scope: scope, control: control, env_name: 'GROWTH_CANDIDATE_B')
+          end
+
+          # Author-only, unscored capture of base, edited and restored A. The
+          # probe must invoke the native B request builder without inference.
+          def causal_control(probe:, fixture:, fact_path:, expected_fact:, parent_bytes:, gem_root:, scope:, control:)
+            applied = apply_control_edit(parent_bytes: parent_bytes, scope: scope, control: control)
+            return { status: :rejected, reason: applied[:reason] } unless applied[:success]
+
+            captures = { base: parent_bytes, applied: applied[:candidate], restored: parent_bytes }.transform_values do |source|
+              run_probe(probe: probe, fixture: fixture, gem_root: gem_root, candidate_a: source)
+            end
+            return { status: :failed, reason: :probe_failed } if captures.values.any?(&:nil?)
+
+            reports = captures.transform_values { |bytes| json_load(bytes) }
+            documents = reports.transform_values { |report| json_load(report.fetch(:input)) }
+            before, after, restored = documents.values_at(:base, :applied, :restored)
+            appears = before.dig(*fact_path).nil? && after.dig(*fact_path) == expected_fact && !expected_fact.empty?
+            without_fact = json_load(json_dump(after))
+            without_fact.dig(*fact_path[0...-1]).delete(fact_path.last)
+            preserved = without_fact == before
+            disappears = restored == before
+            { status: appears && preserved && disappears ? :established : :disproved,
+              difference_appears: appears, protected_preserved: preserved, difference_disappears: disappears,
+              captures: reports }
+          end
+
+          private
+
+          def run_probe(probe:, fixture:, gem_root:, candidate_a:)
+            Dir.mktmpdir('growth-causal-') do |workspace|
+              File.binwrite(File.join(workspace, 'candidate_a.rb'), candidate_a)
+              File.binwrite(File.join(workspace, 'causal_fixture.json'), fixture)
+              out_path = File.join(workspace, 'causal_request.txt')
+              env = { 'GROWTH_CANDIDATE_A'    => File.join(workspace, 'candidate_a.rb'),
+                      'GROWTH_CAUSAL_FIXTURE' => File.join(workspace, 'causal_fixture.json'),
+                      'GROWTH_CAUSAL_OUT'     => out_path,
+                      'BUNDLE_GEMFILE'        => File.join(gem_root, 'Gemfile') }
+              cmd = ['bundle', 'exec', 'ruby', File.realpath(probe)]
+              stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
+              raise IOError, "causal probe failed (#{status&.exitstatus}): #{stdout}" unless status&.success? && File.file?(out_path)
+
+              File.binread(out_path)
+            end
+          end
+
+          def apply_control_edit(parent_bytes:, scope:, control:)
             target_path = scope.dig(:target, :path) || scope.fetch(:path)
             sources = { target_path => parent_bytes }
             editor = Legion::Extensions::Codegen::Client.new
 
             point = editor.statement_at(sources: sources, path: target_path, line: control.fetch(:line))
-            return { status: :rejected, reason: :statement_not_found } unless point[:success]
-            return { status: :rejected, reason: :statement_mismatch } unless point.dig(:statement, :text) == control.fetch(:original)
+            return { success: false, reason: :statement_not_found } unless point[:success]
+            return { success: false, reason: :statement_mismatch } unless point.dig(:statement, :text) == control.fetch(:original)
 
             allowed = Array(scope.fetch(:allowed_statement_lines))
-            return { status: :rejected, reason: :out_of_scope } unless allowed.include?(control.fetch(:line))
+            return { success: false, reason: :out_of_scope } unless allowed.include?(control.fetch(:line))
 
             edit = editor.edit_statement(
               sources: sources, region: point.fetch(:region),
               statement_id: point.dig(:statement, :id),
               operation: 'replace', code: control.fetch(:code)
             )
-            return { status: :rejected, reason: edit[:reason] || :edit_failed } unless edit[:success]
+            return { success: false, reason: edit[:reason] || :edit_failed } unless edit[:success]
 
             applied = editor.send(:apply_proposal, sources: sources, edits: [edit.fetch(:edit)])
-            return { status: :rejected, reason: :apply_failed } unless applied[:success]
+            return { success: false, reason: :apply_failed } unless applied[:success]
 
-            candidate = applied[:sources].fetch(target_path)
-            result = run_a_spec(a_spec: a_spec, candidate_bytes: candidate, gem_root: gem_root, expect_weakness_fail: false)
-            result.merge(candidate_sha256: Digest::SHA256.hexdigest(candidate))
+            { success: true, candidate: applied[:sources].fetch(target_path) }
           end
 
-          private
+          def run_repair(spec:, parent_bytes:, gem_root:, scope:, control:, env_name:)
+            applied = apply_control_edit(parent_bytes: parent_bytes, scope: scope, control: control)
+            return { status: :rejected, reason: applied[:reason] } unless applied[:success]
 
-          def run_a_spec(a_spec:, candidate_bytes:, gem_root:, expect_weakness_fail:)
+            result = run_case_spec(spec: spec, candidate_bytes: applied[:candidate], gem_root: gem_root,
+                                   env_name: env_name, expect_weakness_fail: false)
+            result.merge(candidate_sha256: Digest::SHA256.hexdigest(applied[:candidate]))
+          end
+
+          def run_case_spec(spec:, candidate_bytes:, gem_root:, env_name:, expect_weakness_fail:)
             Dir.mktmpdir('growth-contract-') do |workspace|
-              File.binwrite(File.join(workspace, 'candidate_a.rb'), candidate_bytes)
-              spec_path = File.join(workspace, 'a_spec.rb')
-              File.binwrite(spec_path, a_spec)
+              candidate_file = "#{env_name.downcase.delete_prefix('growth_')}.rb"
+              File.binwrite(File.join(workspace, candidate_file), candidate_bytes)
+              spec_path = File.join(workspace, 'case_spec.rb')
+              File.binwrite(spec_path, spec)
               File.binwrite(File.join(workspace, '.rspec'), '')
               json_path = File.join(workspace, 'results.json')
 
-              env = { 'GROWTH_CANDIDATE_A' => File.join(workspace, 'candidate_a.rb'),
-                      'BUNDLE_GEMFILE'     => File.join(gem_root, 'Gemfile') }
+              env = { env_name         => File.join(workspace, candidate_file),
+                      'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }
               cmd = ['bundle', 'exec', 'rspec', spec_path, '--format', 'json', '--out', json_path, '--no-color']
-              _stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
-              raw = File.file?(json_path) ? File.binread(json_path) : '{}'
-              parsed = json_load(raw) rescue nil # rubocop:disable Style/RescueModifier
+              stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
+              parsed = File.file?(json_path) ? json_load(File.binread(json_path)) : {}
               examples = parsed.is_a?(Hash) ? Array(parsed[:examples]) : []
+              errors = parsed.fetch(:summary, {}).fetch(:errors_outside_of_examples_count, 1)
 
               checks = examples.to_h do |ex|
                 id = ex[:id] || ex[:full_description]
                 [id, ex[:status]&.to_sym]
               end
 
-              all_pass = checks.values.all?(:passed)
-              any_fail = checks.values.any?(:failed)
+              valid = errors.zero? && checks.any? && [0, 1].include?(status.exitstatus)
+              all_pass = valid && status.success? && checks.values.all?(:passed)
+              any_fail = valid && status.exitstatus == 1 && checks.values.any?(:failed)
 
               if expect_weakness_fail
-                { status: any_fail ? :reproduced : :not_reproduced, checks: checks, exit_code: status&.exitstatus }
+                { status: any_fail ? :reproduced : :not_reproduced, checks: checks, exit_code: status.exitstatus, diagnostics: stdout }
               else
-                { status: all_pass ? :repaired : :rejected, checks: checks, exit_code: status&.exitstatus }
+                { status: all_pass ? :repaired : :rejected, checks: checks, exit_code: status.exitstatus, diagnostics: stdout }
               end
             end
           end

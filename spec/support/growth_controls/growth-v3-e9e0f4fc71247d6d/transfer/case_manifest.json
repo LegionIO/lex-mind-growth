@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "case_id": "c77",
+      "module": "C77",
+      "required_checks": [
+        "c77.a",
+        "c77.b",
+        "c77.c"
+      ],
+      "regression_checks": [
+        "c77.b",
+        "c77.c"
+      ],
+      "required_vectors": 6,
+      "files": {
+        "source_file": {
+          "path": "c77/source.rb",
+          "sha256": "b150e0fa66562e4dd23a379e4c6f32bbe312e434667202397d88f2f563fd9b43"
+        },
+        "scope_file": {
+          "path": "c77/scope.json",
+          "sha256": "25d2fa2eb7e7b7161cac333c6e4b30a4b72dd2e3c7d24bc6c6a17823957b2c1b"
+        },
+        "spec_file": {
+          "path": "c77/spec.rb",
+          "sha256": "8f9280412868597a76ccdd4a532b502eec99900dd3946f817ada9fa26eb69075"
+        },
+        "mapping_file": {
+          "path": "c77/mapping.json",
+          "sha256": "3017e9a741b90671160def14346e6cbd84ff5636c24e24f3b267ea5816c00f58"
+        },
+        "prelude_file": {
+          "path": "setup.preload.rb",
+          "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+        },
+        "control_file": {
+          "path": "control.json",
+          "sha256": "a663c804f3d917cd6ac08108e0ebc01c449e8b141225a6afc03f20d856036b7d"
+        },
+        "sealed_data_file": {
+          "path": "sealed_data/c77.json",
+          "sha256": "326b11a7c2641ef1660836425194b9faf8809defee45b85abbc7f85866599f9d"
+        }
+      }
+    },
+    {
+      "case_id": "c83",
+      "module": "C83",
+      "required_checks": [
+        "c83.a",
+        "c83.b",
+        "c83.c"
+      ],
+      "regression_checks": [
+        "c83.b",
+        "c83.c"
+      ],
+      "required_vectors": 6,
+      "files": {
+        "source_file": {
+          "path": "c83/source.rb",
+          "sha256": "ec3e95368a7b033b684ad62a77d1d4bd7297444d6194925ccf165130298a8ad8"
+        },
+        "scope_file": {
+          "path": "c83/scope.json",
+          "sha256": "1120e74da018e85deab978b278bb09e2d9b3a85ea3ebabbaf937f92c297a09a5"
+        },
+        "spec_file": {
+          "path": "c83/spec.rb",
+          "sha256": "d3015057e548e3780f696e86779a02ee864c4b41e898c09a1566142d3a51dace"
+        },
+        "mapping_file": {
+          "path": "c83/mapping.json",
+          "sha256": "8b5364dd2dcbf6597f7ae5287be07445643a65e6c4968204fb0efe885da01364"
+        },
+        "prelude_file": {
+          "path": "setup.preload.rb",
+          "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+        },
+        "control_file": {
+          "path": "control.json",
+          "sha256": "a663c804f3d917cd6ac08108e0ebc01c449e8b141225a6afc03f20d856036b7d"
+        },
+        "sealed_data_file": {
+          "path": "sealed_data/c83.json",
+          "sha256": "5c18bf96112ecc397a2e04f1441a06ba013da88375f4809480162a086702536b"
+        }
+      }
+    },
+    {
+      "case_id": "c91",
+      "module": "C91",
+      "required_checks": [
+        "c91.a",
+        "c91.b",
+        "c91.c"
+      ],
+      "regression_checks": [
+        "c91.b",
+        "c91.c"
+      ],
+      "required_vectors": 6,
+      "files": {
+        "source_file": {
+          "path": "c91/source.rb",
+          "sha256": "f20d63b0677488f0c23c35f7af5731f014583b9cc54e56e57d192d7d20c1e90b"
+        },
+        "scope_file": {
+          "path": "c91/scope.json",
+          "sha256": "4a30aba91c1be5f699e17026c96392bcd8fc6bbc10e22d6df4e20eb63cbe3de2"
+        },
+        "spec_file": {
+          "path": "c91/spec.rb",
+          "sha256": "5f001a77f8df5e64a5a4c1a2310ec8fe0780d2e305bc3f71d0a3235c975c2df9"
+        },
+        "mapping_file": {
+          "path": "c91/mapping.json",
+          "sha256": "3e1a815d978b5d5be04b5721693f2f1424f8629160e72b513521b54b72004e27"
+        },
+        "prelude_file": {
+          "path": "setup.preload.rb",
+          "sha256": "2c0982c561aaad7d568157012a2fe86979ba51542cdc4b5b8cd07d1237264cec"
+        },
+        "control_file": {
+          "path": "control.json",
+          "sha256": "a663c804f3d917cd6ac08108e0ebc01c449e8b141225a6afc03f20d856036b7d"
+        },
+        "sealed_data_file": {
+          "path": "sealed_data/c91.json",
+          "sha256": "af382516e5cad70789c380c6642121b4e6297256875e3f84489ec664465e0c22"
+        }
+      }
+    }
+  ]
+}

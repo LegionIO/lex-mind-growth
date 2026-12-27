@@ -72,7 +72,8 @@ module Legion
           end
 
           def prepare_verification_context(parent:, proof:, scope:, sources:, points:, selected_baseline_current:)
-            prepare_verification_input(proof: proof, scope: scope, sources: sources, points: points)
+            preparation = verified_preparation_invocation(proof: proof, scope: scope, sources: sources, points: points)
+            return input_held(reason: :unverified_preparation_invocation) unless preparation
             return input_held(reason: :invalid_selected_baseline) unless prepare_selected_input(
               proof: proof, current: selected_baseline_current
             )
@@ -253,7 +254,8 @@ module Legion
             @decision = {}
             @member_edits = nil
             @contract = { requirements: { scope: 'Preserve every byte outside the approved statements.', task: scope[:task] } }
-            @external_feedback = bounded_verification_feedback(proof: proof)
+            feedback = bounded_verification_feedback(proof: proof)
+            @external_feedback = feedback
             @evidence = @external_feedback.slice(:source, :parent, :counts)
             @evidence[:editable_statements] = points.map { |entry| entry[:statement].slice(:line, :text).merge(path: scope[:path], method: entry[:method]) }
             @parent = { proof[:kind].to_sym => proof[:id], failed_checks: @external_feedback[:failed_checks] }
@@ -307,6 +309,7 @@ module Legion
               path, line = method(name).source_location
               [name, { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest }]
             end
+            mechanism[:prepare_verification_input] = @preparation_invocation if @preparation_invocation
             mechanism[:rejected_history] = @rejected_history_metadata if @rejected_history_metadata
             mechanism[:selected_baseline] = @selected_baseline_metadata if @selected_baseline_metadata
             mechanism[:task_context] = @task_context_metadata if @task_context_metadata
@@ -318,6 +321,36 @@ module Legion
                               facts_sha256:   Digest::SHA256.hexdigest(json_dump(@permitted_local_context)),
                               producer:       { path: path, line: line, sha256: Digest::SHA256.file(path).hexdigest }
                             })
+          end
+
+          # Observe the preparation separately because it precedes the nested
+          # request/location/feedback call chain. Never execute it twice.
+          def verified_preparation_invocation(proof:, scope:, sources:, points:)
+            @preparation_invocation = nil
+            order = %i[call return]
+            pid = ::Process.pid
+            entry = nil
+            invalid = false
+            trace = TracePoint.new(:call, :return) do |event|
+              next unless event.self.equal?(self) && event.method_id == :prepare_verification_input
+
+              if event.defined_class != VerificationRequestInput || order.shift != event.event || pid != ::Process.pid
+                invalid = true
+                next
+              end
+              if event.event == :call
+                entry = { owner: event.defined_class.name, method: event.method_id.to_s, path: event.path, line: event.lineno,
+                          sha256: Digest::SHA256.file(event.path).hexdigest,
+                          input_sha256: verification_digest(value: [proof, scope, sources, points]), pid: pid }
+              else
+                invalid ||= !entry || event.path != entry[:path] || Digest::SHA256.file(event.path).hexdigest != entry[:sha256]
+                entry[:output_sha256] = verification_digest(value: @external_feedback) if entry
+              end
+            end
+            trace.enable(target_thread: Thread.current) do
+              prepare_verification_input(proof: proof, scope: scope, sources: sources, points: points)
+            end
+            @preparation_invocation = entry if order.empty? && !invalid
           end
 
           def input_held(reason:)

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.81] - 2026-12-27
+
+### Added
+- Freeze independent v3 contract package `growth-v3-e9e0f4fc71247d6d` (VerificationRequestInput#prepare\_verification\_input → RevisionFeedback#feedback\_input) with snapshot-compatible preludes, sealed C cases (c77/c83/c91), pinned good/wrong controls for A and B, and an unscored causal test demonstrating `counterexample.obligations` appears when A changes and disappears when A is restored.
+- Register `mind_growth_context_v3` feature set in `ApprovedSourceSet::FEATURES` (v1 + v2 byte-identical).
+- Add `verified_preparation_invocation` trace to `VerificationRequestInput` for the v3 context method (`prepare_verification_input`), keeping the existing request\_input / location\_input / feedback\_input trace intact.
+- Split `prepare_verification_input` L256 into local `feedback = bounded_verification_feedback(proof: proof); @external_feedback = feedback` (neutral no-op, operator-approved) so the candidate edits the local assignment within `CandidateRepairScope` (instance-variable writes forbidden).
+- Fix `Author.verify_digests` cases root (removed double `transfer/` prefix that silently skipped all C-case pin checks) and absent-path skip (missing pinned file is now an error; `path: nil` sealed convention unchanged).
+- Add `Author.seal_manifest(root:)` for deterministic pin recomputation.
+- Add `Validation#baseline_b`, `Validation#repair_b` and `Validation#causal_control` for B-role and causal qualification.
+
 ## [0.3.80] - 2026-12-27
 
 ### Changed
