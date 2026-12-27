@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.77] - 2026-12-27
+
+### Changed
+- Generalize the successor B request builder (`SelectedGrowthRequest#successor_request`) to bind to the contract's feedback target derived from the feature set, replacing the hard-coded `LocalAdoption::FEEDBACK_TARGET` gate. A v2 contract (e.g. `mind_growth_context_v2` targeting `proposal_store.rb`) now builds a successor request where it was previously held as `:invalid_successor_request`. The v1 path (`revision_feedback.rb`) is unchanged.
+- Derive the comparator choice in `SuccessorComparison` from the contract: context-selection contracts (adopted A is the context feature) use `ComparisonInput`; feedback-first contracts (adopted A is the feedback feature) use `FeedbackFirstComparisonInput`. Previously hard-coded to `ComparisonInput`.
+- Add permanent mechanism regression (`successor_request_contract_binding_spec.rb`) covering v1 builds, v2 builds, canary-target mismatch holds, and unregistered feature-set defense-in-depth.
+- Add two-process byte-comparison integration spec (`successor_b_request_two_process_spec.rb`) verifying the four successor-request failure conditions across forked processes.
+
 ## [0.3.76] - 2026-12-27
 
 ### Fixed

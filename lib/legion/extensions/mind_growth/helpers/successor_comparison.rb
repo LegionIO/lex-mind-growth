@@ -7,6 +7,8 @@ require 'legion/json/helper'
 require 'legion/extensions/eval/helpers/comparison_store'
 require 'legion/extensions/mind_growth/helpers/comparison_baseline'
 require 'legion/extensions/mind_growth/helpers/comparison_input'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
+require 'legion/extensions/mind_growth/helpers/feedback_first_comparison_input'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/check_comparison_transfer'
 require 'legion/extensions/mind_growth/helpers/transfer_repair'
@@ -83,7 +85,7 @@ module Legion
             end
             return unassessed(reason: :duplicate_proposal_request) if references[:g0][:request_id] == references[:g1][:request_id]
 
-            reason = ComparisonInput.new.rejection(parent: @proof, bindings: bindings)
+            reason = comparator_class.new.rejection(parent: @proof, bindings: bindings)
             return unassessed(reason: reason) if reason
             return { success: true, status: 'tie', reason: :identical_proposals } if references[:g0][:candidate_sha256] == references[:g1][:candidate_sha256]
 
@@ -328,6 +330,29 @@ module Legion
           end
 
           def unassessed(reason:, **details) = { success: false, status: 'unassessed', reason: reason, **details }
+
+          # The comparator is a property of the contract: context-selection
+          # contracts (the adopted A is the context feature) compare the
+          # selector; feedback-first contracts (the adopted A is the feedback
+          # feature) compare the feedback mechanism.
+          def comparator_class
+            baseline = @proof[:selected_baseline]
+            return ComparisonInput unless baseline.is_a?(Hash)
+
+            feature_set = baseline[:feature_set] || baseline['feature_set']
+            return ComparisonInput unless feature_set.is_a?(String)
+
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            authorities = ApprovedSourceSet.canonical(baseline[:authorities] || baseline['authorities'] || {})
+            a_path = authorities.find { |_path, auth| auth.is_a?(Hash) && auth['kind'] == 'verified' }&.first
+            return ComparisonInput unless a_path
+
+            role = features.find { |_, feature| feature[:path] == a_path }&.first
+            role == 'feedback' ? FeedbackFirstComparisonInput : ComparisonInput
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :comparator_class)
+            ComparisonInput
+          end
         end
       end
     end

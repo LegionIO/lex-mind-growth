@@ -119,7 +119,8 @@ module Legion
             return if template.keys.any? { |key| forbidden.include?(key) }
 
             target = policy[:canary][:files].first[:path]
-            return unless target == LocalAdoption::FEEDBACK_TARGET && metadata[:source_digests].key?(target)
+            feedback_target = contract_feedback_target(feature_set: metadata[:feature_set])
+            return unless feedback_target && target == feedback_target && metadata[:source_digests].key?(target)
 
             source_root = selected_source_root(loaded: loaded, target: target, metadata: metadata)
             return unless source_root
@@ -129,6 +130,15 @@ module Legion
                                      path: target, selected_baseline: loaded[:reference],
                                      trial_id: "b-#{identity[0, 32]}", run_id: "b-#{identity[32, 32]}")
             json_load(json_dump(request))
+          end
+
+          def contract_feedback_target(feature_set:)
+            return unless feature_set.is_a?(String)
+
+            ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :contract_feedback_target)
+            nil
           end
 
           def selected_source_root(loaded:, target:, metadata:)
