@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.60] - 2026-12-27
+### Fixed
+- Coordinated with lex-eval 0.3.43: the SpecRunner now stages `candidate_a.rb` in the child workspace and passes `GROWTH_CANDIDATE_A` in the subprocess env, so the v2 candidate-based A spec loads the code under test. The baseline records `baseline_recorded`/`failed` (fault reproduced), the replayed baseline triggers `repairable_baseline_replay?`, and exactly one repair fires via the pinned route.
+
 ## [0.3.59] - 2026-12-27
 ### Fixed
 - Corrected `KNOWN_GOOD_CONTROL` in `ValidatedContractTrial`: the copy from the validation spec dropped `.merge(pending: ...)`, making `by_status` an Integer instead of a Hash and failing all 5 A checks. The receipt gate now produces a valid receipt and the reactor proceeds to the baseline/repair path.
