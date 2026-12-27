@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.71] - 2026-12-27
+### Fixed
+- The `repair-dispatched.json` marker is now written AFTER `run_native_correction` returns (not before `advance` is called). A failed advance no longer permanently blocks the dispatch on subsequent ticks. The stale-record check now also validates the evidence format (SpecExecutionCustody fields: `evidence_sha256`, `examples`, `code_sha256`, `counts` with 5 Integer keys); records from v0.3.68-0.3.69 (correct verifier identity but old evidence format) are flagged stale and both markers are renamed so a fresh baseline is produced.
+
 ## [0.3.70] - 2026-12-27
 ### Fixed
 - The evaluation record's `stages.specs.evidence` now produces the full SpecRunner-compatible format (`pid`, `exit_code`, `code_sha256`, `spec_sha256`, `report_sha256`, self-binding `evidence_sha256`, `counts` with all 5 fields, `examples` array of `{id: opaque_sha, status:}`) required by `SpecExecutionCustody#valid?` and `CanonicalSnapshotCustody#valid?`. The previous evidence block had only a `checks` hash, which both custody validators rejected. DIAG logs kept for live daemon tracing.

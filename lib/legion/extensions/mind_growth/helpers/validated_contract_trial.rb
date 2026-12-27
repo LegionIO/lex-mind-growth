@@ -467,19 +467,29 @@ module Legion
             return true unless File.file?(eval_path)
 
             record = json_load(File.binread(eval_path))
+            reason = stale_verifier_reason(record: record) || stale_evidence_reason(record: record)
+            new.log.warn "DIAG stale_evaluation_record: eval_id=#{existing[:evaluation_id]&.slice(0, 16)} reason=#{reason}" if reason
+            !reason.nil?
+          end
+
+          def self.stale_verifier_reason(record:)
             verifier = record.dig(:binding, :verifier) || {}
             expected = verifier_binding
-            stale = verifier[:name] != expected[:name] ||
-                    verifier.dig(:runner, :path) != expected.dig(:runner, :path) ||
-                    verifier.dig(:source_snapshot, :path) != expected.dig(:source_snapshot, :path)
-            if stale
-              v_runner = verifier.dig(:runner, :path)
-              e_runner = expected.dig(:runner, :path)
-              new.log.warn "DIAG stale_evaluation_record: eval_id=#{existing[:evaluation_id]&.slice(0, 16)} " \
-                           "name=#{verifier[:name]} runner=#{v_runner&.split('/')&.last} " \
-                           "expected_name=#{expected[:name]} expected_runner=#{e_runner&.split('/')&.last}"
-            end
-            stale
+            return nil if verifier[:name] == expected[:name] &&
+                          verifier.dig(:runner, :path) == expected.dig(:runner, :path) &&
+                          verifier.dig(:source_snapshot, :path) == expected.dig(:source_snapshot, :path)
+
+            'wrong_verifier_identity'
+          end
+
+          def self.stale_evidence_reason(record:)
+            evidence = record.dig(:evaluation, :stages, :specs, :evidence)
+            return 'wrong_evidence_format' unless evidence.is_a?(Hash) && evidence.key?(:evidence_sha256) &&
+                                                  evidence.key?(:examples) && evidence[:examples].is_a?(Array) &&
+                                                  evidence.key?(:code_sha256) && evidence[:counts].is_a?(Hash) &&
+                                                  evidence[:counts].keys.sort == %i[errors examples failures passed pending]
+
+            nil
           end
 
           def self.invalidate_stale_markers(root:, marker_path:)
@@ -630,7 +640,8 @@ module Legion
                     :gate_contract, :produce_validation_receipt, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas,
-                    :stale_evaluation_record?, :invalidate_stale_markers, :produce_fresh_baseline,
+                    :stale_evaluation_record?, :stale_verifier_reason, :stale_evidence_reason,
+                    :invalidate_stale_markers, :produce_fresh_baseline,
                     :build_evaluation_record, :verifier_binding, :write_evaluation_record,
                     :write_baseline_marker, :restore_validated_baseline, :baseline_refused
           end

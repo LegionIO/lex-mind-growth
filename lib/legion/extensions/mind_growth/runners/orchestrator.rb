@@ -381,21 +381,21 @@ module Legion
                 log.info "operation=run_validated_contract step=baseline status=#{baseline[:status]} " \
                          "assessment=#{baseline[:assessment_status]} replayed=#{baseline[:replayed]} root=#{root}"
 
-                # The contract gates the repair (it exists specifically to
-                # run one repair); check the baseline result directly
-                # instead of repairable_baseline_replay? which reads
-                # enrolled-path settings guards. A create-once marker
-                # enforces max_revisions: 1 across ticks.
+                # The contract gates the repair; check the baseline result
+                # directly. The repair-dispatched marker enforces
+                # max_revisions: 1 — written AFTER a successful advance so
+                # a failed advance does not permanently block the dispatch.
                 repairable = baseline[:success] == true && baseline[:replayed] == true &&
                              baseline[:status].to_s == 'baseline_recorded' && baseline[:assessment_status].to_s == 'failed'
                 repair_marker = File.join(root, 'repair-dispatched.json')
                 if repairable && !File.exist?(repair_marker)
+                  result = run_native_correction(trace: trace, baseline: baseline)
                   begin
                     File.open(repair_marker, 'wx', 0o600) { |f| f.write(json_dump({ dispatched_at: Time.now.to_i })) }
                   rescue Errno::EEXIST => _e
-                    repairable = false
+                    nil
                   end
-                  return run_native_correction(trace: trace, baseline: baseline) if repairable
+                  return result
                 end
 
                 verification_response(trace: trace, verification: baseline)
