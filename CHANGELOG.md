@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.70] - 2026-12-27
+### Fixed
+- The evaluation record's `stages.specs.evidence` now produces the full SpecRunner-compatible format (`pid`, `exit_code`, `code_sha256`, `spec_sha256`, `report_sha256`, self-binding `evidence_sha256`, `counts` with all 5 fields, `examples` array of `{id: opaque_sha, status:}`) required by `SpecExecutionCustody#valid?` and `CanonicalSnapshotCustody#valid?`. The previous evidence block had only a `checks` hash, which both custody validators rejected. DIAG logs kept for live daemon tracing.
+
 ## [0.3.69] - 2026-12-27
 ### Fixed
 - The stale-record check now compares the verifier name, runner path, and source_snapshot path against the expected `verifier_binding` values, not just `source_snapshot.nil?`. Records from v0.3.66-0.3.67 (which had `source_snapshot` present but pointing at `validated_contract_trial.rb` instead of the correct `SpecRunner`/`SourceSnapshot` locations) are now correctly flagged as stale.

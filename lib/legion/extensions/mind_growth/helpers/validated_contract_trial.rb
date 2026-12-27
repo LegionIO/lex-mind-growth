@@ -518,27 +518,50 @@ module Legion
             digests = sources.transform_values { |v| Digest::SHA256.hexdigest(v) }
             checks = result[:checks] || {}
             fail_count = checks.values.count { |s| s.to_s == 'failed' }
+            pass_count = checks.size - fail_count
+
+            # Build the assembled code the same way the SpecRunner does for
+            # canonical layout: just the source (no prelude prefix).
+            code = parent_bytes
+            code_sha256 = Digest::SHA256.hexdigest(code)
+            spec_sha256 = request[:spec_sha256] || ''
+
+            # Map the checks hash to the examples array format that
+            # SpecExecutionCustody expects: [{ id: opaque_sha, status: }]
+            examples = checks.map do |rspec_id, status|
+              opaque_id = Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
+              { id: opaque_id, status: status.to_s }
+            end
+            counts = { examples: checks.size, failures: fail_count, passed: pass_count, pending: 0, errors: 0 }
+
+            # Build the self-binding evidence block
+            evidence = { pid: ::Process.pid, exit_code: result[:exit_code],
+                         code_sha256: code_sha256, spec_sha256: spec_sha256,
+                         report_sha256: Digest::SHA256.hexdigest(json_dump(checks)),
+                         counts: counts, examples: examples }
+            evidence[:evidence_sha256] = Digest::SHA256.hexdigest(json_dump(evidence))
+
             specs = { passed: fail_count.zero?, exit_code: result[:exit_code],
                       output: "#{checks.size} examples, #{fail_count} failures",
-                      evidence: { checks: checks } }
+                      evidence: evidence }
 
-            binding = { request:             request,
-                        scope:               binding_snapshot[:scope] || {},
-                        runner_scope_sha256: Digest::SHA256.hexdigest(binding_snapshot[:runner_scope] || ''),
-                        source_digests:      digests,
-                        policy:              binding_snapshot[:policy] || {},
-                        limits:              binding_snapshot[:limits] || contract[:limits],
-                        repair:              binding_snapshot[:repair] || {},
-                        verifier:            verifier_binding }
+            binding_hash = { request:             request,
+                             scope:               binding_snapshot[:scope] || {},
+                             runner_scope_sha256: Digest::SHA256.hexdigest(binding_snapshot[:runner_scope] || ''),
+                             source_digests:      digests,
+                             policy:              binding_snapshot[:policy] || {},
+                             limits:              binding_snapshot[:limits] || contract[:limits],
+                             repair:              binding_snapshot[:repair] || {},
+                             verifier:            verifier_binding }
             if request[:source_layout] == 'canonical'
-              binding[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
-                                            raw_target_bytes: parent_bytes.bytesize, source_digests: digests,
-                                            setup_sha256: request[:prelude_sha256] }
+              binding_hash[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
+                                                 raw_target_bytes: parent_bytes.bytesize, source_digests: digests,
+                                                 setup_sha256: request[:prelude_sha256] }
             end
 
-            record = { binding: binding, classification: 'independent_baseline', input_sources: sources,
+            record = { binding: binding_hash, classification: 'independent_baseline', input_sources: sources,
                        evaluation: { stages: { specs: specs }, passed: specs[:passed] },
-                       counts: { examples: checks.size, failures: fail_count, pending: 0 },
+                       counts: counts,
                        execution_custody: { passed: true, pid: ::Process.pid } }
             record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
             record
