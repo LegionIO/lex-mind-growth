@@ -207,8 +207,11 @@ module Legion
                                    configured.dig(:local_verification, :enabled) != false
 
             validate_configuration!(configured: configured)
-            @features = ApprovedSourceSet.features(feature_set: FEATURE_SET)
-            manifest = json_load(File.read(File.join(CONTROLS, 'manifest.json')))
+            resolved = resolve_package(trial_id: @enrollment.fetch(:trial_id))
+            @package_root = resolved[:package_root]
+            @effective_feature_set = resolved[:feature_set]
+            @features = ApprovedSourceSet.features(feature_set: @effective_feature_set)
+            manifest = resolved[:manifest]
             @repair = defaults.dig(:local_verification, :repair).merge(enabled: true, **@enrollment.fetch(:route))
             @repair.merge!(configured.dig(:local_verification, :repair) || {})
             context = target(role: :context, control: manifest.fetch(:context))
@@ -250,8 +253,11 @@ module Legion
 
           def enrolled_settings(defaults:, configured:, context:, feedback:)
             scopes = { context: context[:request][:scope_sha256], feedback: feedback[:request][:scope_sha256] }
-            adoption = defaults[:local_adoption].merge(enabled: configured[:local_adoption].fetch(:enabled, true), mode: 'verified_scope',
-                                                       feature_set: FEATURE_SET, source_scopes: scopes, worker_id: configured.dig(:local_adoption, :worker_id))
+            adoption = defaults[:local_adoption].merge(
+              enabled: configured[:local_adoption].fetch(:enabled, true), mode: 'verified_scope',
+              feature_set: @effective_feature_set, source_scopes: scopes,
+              worker_id: configured.dig(:local_adoption, :worker_id)
+            )
             # The native overlay merges hashes and unions arrays. Keep both
             # jobs out of the active slots so switching jobs cannot union them.
             action = configured[:local_verification].fetch(:input_action, 'dispatch')
@@ -270,7 +276,7 @@ module Legion
             canary = json_load(File.read(request[:scope_path]))
             source = File.read(File.join(ROOT, feature[:path]))
             validate_target!(role: role, request: request, canary: canary, source: source, control: control)
-            scope = repair_scope(feature: feature, role: role, source: source, task: canary[:objective])
+            scope = repair_scope(feature: feature, role: role, source: source, task: canary[:objective], canary: canary)
             points = CandidateRepairScope.new.descriptors(sources: { feature[:path] => source }, scope: scope)
             raise ArgumentError, "invalid #{role} statement bounds" unless points
 
@@ -318,12 +324,24 @@ module Legion
             raise ArgumentError, "#{role} mapping does not match the frozen inputs"
           end
 
-          def repair_scope(feature:, role:, source:, task:)
+          def repair_scope(feature:, role:, source:, task:, canary:)
             lines = source.lines
-            statements = STATEMENTS.fetch(role).map do |line|
+            statement_lines = scope_statement_lines(role: role, canary: canary)
+            statements = statement_lines.map do |line|
               { method: feature[:method], line: line, sha256: Digest::SHA256.hexdigest(lines.fetch(line - 1).strip) }
             end
             { path: feature[:path], source_sha256: Digest::SHA256.hexdigest(source), statements: statements, task: task }
+          end
+
+          # Derive statement lines from the scope (canary).  Schema v2+
+          # packages declare target.line and allowed_statement_lines;
+          # the v1 flat manifest falls back to the hardcoded STATEMENTS.
+          def scope_statement_lines(role:, canary:)
+            target_line = canary.dig(:target, :line)
+            allowed = Array(canary[:allowed_statement_lines])
+            return allowed.empty? ? [target_line] : allowed if target_line.is_a?(Integer) && target_line.positive?
+
+            STATEMENTS.fetch(role)
           end
 
           def verify_dependencies!(request:, feedback:)
@@ -358,7 +376,7 @@ module Legion
           def control_pin(file:, private_path: nil)
             raise ArgumentError, 'invalid enrollment control' unless file.is_a?(Hash) && file[:sha256].is_a?(String)
 
-            configured_path = private_path || (File.expand_path(file[:path], CONTROLS) if file[:path].is_a?(String))
+            configured_path = private_path || (File.expand_path(file[:path], @package_root) if file[:path].is_a?(String))
             raise ArgumentError, 'missing private enrollment control path' unless configured_path.is_a?(String)
 
             path = File.realpath(configured_path)
@@ -368,6 +386,22 @@ module Legion
             end
 
             file.merge(path: path)
+          end
+
+          # Resolve the control package from the enrollment's trial_id.
+          # A registered package directory (growth-<trial_id>/) carries its
+          # own manifest and feature set.  The v1 flat manifest at CONTROLS/
+          # is the fallback when no package directory matches.
+          def resolve_package(trial_id:)
+            package_dir = File.join(CONTROLS, trial_id)
+            if File.directory?(package_dir) && File.file?(File.join(package_dir, 'manifest.json'))
+              manifest = json_load(File.read(File.join(package_dir, 'manifest.json')))
+              feature_set = manifest.fetch(:feature_set) { FEATURE_SET }
+              { package_root: File.realpath(package_dir), manifest: manifest, feature_set: feature_set }
+            else
+              manifest = json_load(File.read(File.join(CONTROLS, 'manifest.json')))
+              { package_root: File.realpath(CONTROLS), manifest: manifest, feature_set: FEATURE_SET }
+            end
           end
         end
       end

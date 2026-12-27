@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.82] - 2026-12-27
+
+### Changed
+- Generalize `SuccessorEnrollment#build` to resolve the control package from the enrollment's `trial_id`: a registered package directory (`growth-<trial_id>/manifest.json`) carries its own manifest, feature set, and statement lines. The v1 flat manifest at `growth_controls/manifest.json` is the fallback when no package directory matches. Statement lines are now derived from the scope file's `target.line` / `allowed_statement_lines` instead of the hardcoded `STATEMENTS` constant.
+- Add permanent v3 enrollment→effective-job regression: given trial_id `growth-v3-e9e0f4fc71247d6d`, asserts A at L257, B at L215, cases c77/c83/c91, and `mind_growth_context_v3` feature set. Fails if the enrollment hardcodes v1 (catches v1-renamed v3 before any scored launch). v1 non-regression verified via `resolve_package` unit test + existing 4-example spec.
+
 ## [0.3.81] - 2026-12-27
 
 ### Added
