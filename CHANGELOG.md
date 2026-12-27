@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.67] - 2026-12-27
+### Fixed
+- Detect stale evaluation records (missing `verifier.source_snapshot`) written before v0.3.66 and rename the stale markers so `run_baseline` produces a fresh baseline with the corrected binding. The old create-once record was immutable, so `CandidateRepair.advance` still rejected the parent. DIAG logs kept for live daemon tracing.
+
 ## [0.3.66] - 2026-12-27
 ### Fixed
 - The evaluation record produced by `build_evaluation_record` now includes `verifier.source_snapshot` (path + sha256) so `canonical_custody_inputs` in `execution_evidence` does not return nil. This was the last missing field that prevented `CandidateRepair.advance` from accepting the validated trial's baseline as an eligible parent. Added a create-once `repair-dispatched.json` marker in the trial root to enforce `max_revisions: 1` across ticks (a later tick whose 10s interval fires before the repair's model call + verification completes does not re-dispatch). Removed temporary diagnostic logs.
