@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.68] - 2026-12-27
+### Fixed
+- The evaluation record's verifier binding now uses the actual `Eval::Client#evaluate_behavior` name, `SpecRunner#run` source location as the runner, and `SourceSnapshot#stage` as `source_snapshot` — matching what `ExecutionRecordCustody#runner?` requires (line 124: `verifier[:name] == "Legion::Extensions::Eval::Client##{operation}"`). The previous binding used `ValidatedContractTrial#run_baseline` which never matched the hardcoded identity check. DIAG logs kept for live daemon tracing.
+
 ## [0.3.67] - 2026-12-27
 ### Fixed
 - Detect stale evaluation records (missing `verifier.source_snapshot`) written before v0.3.66 and rename the stale markers so `run_baseline` produces a fresh baseline with the corrected binding. The old create-once record was immutable, so `CandidateRepair.advance` still rejected the parent. DIAG logs kept for live daemon tracing.

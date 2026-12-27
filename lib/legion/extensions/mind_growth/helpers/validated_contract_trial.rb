@@ -509,12 +509,7 @@ module Legion
                         policy:              binding_snapshot[:policy] || {},
                         limits:              binding_snapshot[:limits] || contract[:limits],
                         repair:              binding_snapshot[:repair] || {},
-                        verifier:            { name:            'ValidatedContractTrial#run_baseline',
-                                               source_sha256:   Digest::SHA256.file(__FILE__).hexdigest,
-                                               source_snapshot: { path:   __FILE__,
-                                                                  sha256: Digest::SHA256.file(__FILE__).hexdigest },
-                                               runner:          { path:   __FILE__,
-                                                                  sha256: Digest::SHA256.file(__FILE__).hexdigest } } }
+                        verifier:            verifier_binding }
             if request[:source_layout] == 'canonical'
               binding[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
                                             raw_target_bytes: parent_bytes.bytesize, source_digests: digests,
@@ -527,6 +522,25 @@ module Legion
                        execution_custody: { passed: true, pid: ::Process.pid } }
             record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
             record
+          end
+
+          # The verifier binding must match what ExecutionRecordCustody
+          # expects: Eval::Client#evaluate_behavior name, SpecRunner#run
+          # as the runner, and SourceSnapshot#stage as source_snapshot.
+          def self.verifier_binding
+            require 'legion/extensions/eval/helpers/spec_runner'
+            require 'legion/extensions/eval/helpers/source_snapshot'
+            runner_path = Legion::Extensions::Eval::Helpers::SpecRunner.instance_method(:run).source_location.first
+            runner_sha = Digest::SHA256.file(runner_path).hexdigest
+            snapshot_path = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
+            snapshot_sha = Digest::SHA256.file(snapshot_path).hexdigest
+            { name:            'Legion::Extensions::Eval::Client#evaluate_behavior',
+              source_sha256:   Digest::SHA256.file(
+                Legion::Extensions::MindGrowth::Helpers::CandidateVerification
+                  .instance_method(:verify).source_location.first
+              ).hexdigest,
+              source_snapshot: { path: snapshot_path, sha256: snapshot_sha },
+              runner:          { path: runner_path, sha256: runner_sha } }
           end
 
           def self.write_evaluation_record(root:, record:)
@@ -573,8 +587,8 @@ module Legion
                     :gate_contract, :produce_validation_receipt, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas,
-                    :build_evaluation_record, :write_evaluation_record, :write_baseline_marker,
-                    :restore_validated_baseline, :baseline_refused
+                    :build_evaluation_record, :verifier_binding, :write_evaluation_record,
+                    :write_baseline_marker, :restore_validated_baseline, :baseline_refused
           end
         end
       end
