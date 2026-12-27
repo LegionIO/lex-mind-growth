@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.52] - 2026-12-26
+### Added
+- Reconcile a terminally held successor trial against the three readers before the growth cycle gives up on the baseline: the held trial's slot is freed exactly once by durably reserving the next eligible distinct weakness (`growth-scheduler.json`, create-once), ranked reproducibly (confirmed unrecovered first, then reproduction strength, independent affected jobs, repeated harm, estimated repair cost with unknown cost kept visible, then stable weakness ID). Registered and closed weaknesses are excluded; replay, restart or duplicate delivery of a closed weakness returns the recorded state and leaves the original trial closed. Corrupted state is preserved and reported, never treated as absent.
+
 ## [0.3.51] - 2026-12-26
 ### Added
 - Persist the owner's decision for a terminally held successor as a decision-channel receipt (`successor-owner-decision.json`), bound to the exact held verification identity. One decision per held verification (dedup via exclusive create), stale answers (a different verification identity) are rejected, and the held receipt is never modified. Recording a decision does not admit a new episode; new-episode admission stays closed until grounded check generation, freezing, and episode start are implemented.

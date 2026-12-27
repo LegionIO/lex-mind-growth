@@ -253,10 +253,12 @@ module Legion
 
           def require_reactor_helpers
             require 'legion/extensions/mind_growth/helpers/growth_reactor'
+            require 'legion/extensions/mind_growth/helpers/growth_scheduler'
             require 'legion/extensions/mind_growth/helpers/successor_settings'
             require 'legion/extensions/mind_growth/helpers/successor_worker'
             require 'legion/extensions/mind_growth/helpers/successor_comparison'
             require 'legion/extensions/mind_growth/helpers/successor_outcome'
+            require 'legion/extensions/mind_growth/runners/monitor'
           end
 
           def run_reactor_baseline(trace:, job:)
@@ -271,12 +273,33 @@ module Legion
             continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.continuation(
               job: job, root: workspace[:path]
             )
-            return terminal_reactor_rejection(trace: trace, reason: continuation[:reason]) if continuation[:status] == :held
+            return reconcile_held_baseline(trace: trace, job: job, root: workspace[:path], held: continuation) if continuation[:status] == :held
 
             active_job = continuation.fetch(:job)
             Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
               run_baseline_verification(trace: trace)
             end
+          end
+
+          # A held trial stays closed and immutable. The scheduler reconciles
+          # fresh reader evidence, frees the slot exactly once by reserving
+          # the next eligible weakness, and returns the recorded state on
+          # replay, restart or duplicate delivery.
+          def reconcile_held_baseline(trace:, job:, root:, held:)
+            readers = {
+              review_outcomes: Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes,
+              review_workflow: Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow,
+              review_changes:  Legion::Extensions::MindGrowth::Runners::Monitor.review_changes
+            }
+            scheduler = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reconcile(
+              job: job, root: root, held: held, readers: readers
+            )
+            trace[:steps] << scheduler.merge(step: :growth_scheduler)
+            return terminal_reactor_rejection(trace: trace, reason: scheduler[:reason]).merge(scheduler: scheduler) unless scheduler[:success] == true
+
+            log.info "operation=run_growth_reactor status=#{scheduler[:status]} " \
+                     "weakness=#{scheduler.dig(:state, :reserved, :id)} hold=#{held[:reason]}"
+            { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
           end
 
           def run_reactor_resume(trace:, growth:, selection:, root:)
