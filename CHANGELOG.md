@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.79] - 2026-12-27
+
+### Changed
+- Generalize `ComparisonInput#matched?` location binding pattern from the contract's feature set: when the context feature method is `location_input` (v1), require the source-file sha to differ and input state to match; when the context method is anything else (v3 `prepare_verification_input`), require the source-file sha to match and input state to differ. Both same or both different is rejected as ambiguous. Falls back to the v1 pattern when the contract identity is unavailable. The v1 comparator is byte-identical.
+- Add v3 input-state comparator examples to `comparison_input_spec.rb`: accepts same-file/different-input, rejects identical input, rejects ambiguous (both differ).
+
 ## [0.3.78] - 2026-12-27
 
 ### Changed

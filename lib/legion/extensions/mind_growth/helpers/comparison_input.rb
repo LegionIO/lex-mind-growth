@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/permitted_local_context'
 
 module Legion
@@ -13,6 +14,7 @@ module Legion
         # label or serialization is not evidence of new repair context.
         class ComparisonInput
           include Legion::JSON::Helper
+          include Legion::Logging::Helper
 
           def rejection(parent:, bindings:, **)
             g0, g1 = bindings.values_at(:g0, :g1)
@@ -42,10 +44,46 @@ module Legion
 
             first, second = [baseline, successor].map { |binding| binding[:input_mechanism] }
             first[:permitted_local_context] == second[:permitted_local_context] &&
-              first[:location_input][:input_sha256] == second[:location_input][:input_sha256] &&
-              first[:location_input][:sha256] != second[:location_input][:sha256] &&
+              location_binding_match?(first: first[:location_input], second: second[:location_input], parent: parent) &&
               first[:feedback_input][:sha256] == second[:feedback_input][:sha256] &&
               first[:request_input][:sha256] == second[:request_input][:sha256]
+          end
+
+          # The location_input binding pattern is driven by the contract.
+          # Context-selection (A = location source file): sha256 differs,
+          # input_sha256 same.  Input-state (A ≠ location source file):
+          # sha256 same, input_sha256 differs.
+          def location_binding_match?(first:, second:, parent:)
+            sha_same = first[:sha256] == second[:sha256]
+            input_same = first[:input_sha256] == second[:input_sha256]
+            return false if sha_same == input_same # both same = no change; both differ = ambiguous
+
+            a_changes_location = a_target_is_location_source?(parent: parent)
+            if a_changes_location
+              !sha_same && input_same
+            else
+              sha_same && !input_same
+            end
+          end
+
+          # Derive whether the contract's A target defines location_input
+          # itself (context-selection) or only prepares its input state.
+          # The discriminator is the context feature's method: when it IS
+          # location_input the source file changes; otherwise the input
+          # state changes.  Falls back to true (the v1 pattern) when the
+          # contract identity is unavailable.
+          def a_target_is_location_source?(parent:)
+            baseline = parent[:selected_baseline]
+            return true unless baseline.is_a?(Hash)
+
+            feature_set = baseline[:feature_set] || baseline['feature_set']
+            return true unless feature_set.is_a?(String)
+
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            features.fetch('context')[:method] == 'location_input'
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :a_target_is_location_source)
+            true
           end
 
           def bound?(binding:, reference:)

@@ -85,4 +85,61 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
     expect(first).to be_nil
     expect(second).to be_nil
   end
+
+  context 'with a v3 input-state contract (context method != location_input)' do
+    let(:v3_features) { helpers::ApprovedSourceSet.features(feature_set: 'mind_growth_context_v3') }
+    let(:v3_context_path) { v3_features.fetch('context')[:path] }
+    let(:v3_selected_baseline) do
+      { feature_set: 'mind_growth_context_v3',
+        authorities: { v3_context_path => { kind: 'verified', verification_id: 'd' * 64 },
+                       v3_features.fetch('feedback')[:path] => { kind: 'baseline' } } }
+    end
+
+    def v3_proof
+      parent_hash.merge(
+        request: request,
+        repair:  { provider: 'local', model: 'unit' }.merge(scope: scope),
+        sources: { 'target.rb' => source },
+        limits:  { input_bytes: 4096 },
+        selected_baseline: v3_selected_baseline
+      )
+    end
+
+    # v3 admission: location sha256 SAME, input_sha256 DIFFERENT
+    def v3_admission(role:, feedback_sha: sha('feedback'), location_input_sha: sha("state-#{role}"), **overrides)
+      input = sha(Legion::JSON.dump(inputs[role]))
+      mechanism = {
+        location_input:          { input_sha256: location_input_sha, output_sha256: input, sha256: sha('location-file') },
+        request_input:           { output_sha256: input, sha256: sha('builder') },
+        feedback_input:          { sha256: feedback_sha, direct_grade: parent_hash[:id], feedback_digest: parent_hash[:id],
+                          feedback_sha256: sha('checks'), external_feedback_sha256: sha('checks') },
+        permitted_local_context: { facts_sha256: sha(Legion::JSON.dump(facts)) }
+      }
+      { comparison_input: Legion::JSON.dump(inputs[role]), input_sha256: input,
+        input_mechanism: mechanism, parent: parent_hash, instructions_sha256: sha('instructions'),
+        comparison_execution: { producer_pid: role == :g1 ? 2 : 1,
+                                loaded:       { reference: role == :g1 ? selected : nil } } }.merge(overrides)
+    end
+
+    def v3_rejection(baseline: v3_admission(role: :g0), successor: v3_admission(role: :g1))
+      described_class.new.rejection(parent: v3_proof, bindings: { g0: baseline, g1: successor })
+    end
+
+    it 'accepts an input-state pair with same location file and differing input state' do
+      expect(v3_rejection).to be_nil
+    end
+
+    it 'rejects a pair where both sha and input_sha are identical (no causal change)' do
+      g1 = v3_admission(role: :g1, location_input_sha: sha('state-g0'))
+      expect(v3_rejection(successor: g1)).to eq(:unbound_comparison_input)
+    end
+
+    it 'rejects an input-state pair that also changed the location file (ambiguous)' do
+      g0 = v3_admission(role: :g0)
+      g1_mechanism = v3_admission(role: :g1)[:input_mechanism]
+      g1_mechanism[:location_input][:sha256] = sha('different-file')
+      g1 = v3_admission(role: :g1).merge(input_mechanism: g1_mechanism)
+      expect(v3_rejection(successor: g1)).to eq(:unbound_comparison_input)
+    end
+  end
 end
