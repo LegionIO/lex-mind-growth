@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.78] - 2026-12-27
+
+### Changed
+- Generalize `ValidatedContractTrial.produce_validation_receipt` to read known-good and wrong controls from the package's sha256-pinned `controls_file` when present, falling back to the hardcoded v2 constants for packages that predate the field. This unblocks v3+ contract packages that pin their own control line and code.
+
 ## [0.3.77] - 2026-12-27
 
 ### Changed

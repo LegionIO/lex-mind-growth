@@ -121,15 +121,18 @@ module Legion
             spec_path = File.join(contract[:gem_root], VALIDATION_SPEC)
             return { success: false, reason: :control_source_unavailable } unless File.file?(spec_path)
 
+            controls = package_controls(control: control, package: package)
+            return { success: false, reason: :invalid_package_controls } unless controls
+
             baseline = validator.baseline(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root])
             return { success: false, reason: :fault_not_reproduced } unless baseline[:status] == :reproduced
 
             known_good = validator.repair(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root],
-                                          scope: scope, control: KNOWN_GOOD_CONTROL)
+                                          scope: scope, control: controls[:known_good])
             return { success: false, reason: :known_good_control_failed } unless known_good[:status] == :repaired
 
             wrong = validator.repair(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root],
-                                     scope: scope, control: WRONG_CONTROL)
+                                     scope: scope, control: controls[:wrong])
             return { success: false, reason: :wrong_control_not_rejected } unless wrong[:status] == :rejected
 
             receipt = { schema_version:        RECEIPT_SCHEMA_VERSION,
@@ -167,6 +170,30 @@ module Legion
               target = File.join(contract[:gem_root], path)
               File.file?(target) && Digest::SHA256.file(target).hexdigest == expected
             end
+          end
+
+          # Read the known-good and wrong controls from the package's pinned
+          # controls_file when present, falling back to the hardcoded v2
+          # constants for packages that predate the controls_file field.
+          def self.package_controls(control:, package:)
+            return { known_good: KNOWN_GOOD_CONTROL, wrong: WRONG_CONTROL } unless control[:controls_file].is_a?(Hash)
+
+            pin = control_pin(file: control[:controls_file], package: package)
+            parsed = json_load(File.binread(pin[:path]))
+            good = parsed[:good]
+            wrong = parsed[:wrong]
+            return unless valid_control_entry?(entry: good) && valid_control_entry?(entry: wrong)
+
+            { known_good: good.slice(:line, :original, :code), wrong: wrong.slice(:line, :original, :code) }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, ArgumentError => e
+            new.handle_exception(e, level: :warn, operation: :read_package_controls)
+            nil
+          end
+
+          def self.valid_control_entry?(entry:)
+            entry.is_a?(Hash) && entry[:line].is_a?(Integer) && entry[:line].positive? &&
+              entry[:original].is_a?(String) && !entry[:original].empty? &&
+              entry[:code].is_a?(String)
           end
 
           def self.receipt_path(root:, weakness_id:)
@@ -683,7 +710,8 @@ module Legion
             private :registered_contract, :resolve_contract_role, :validate_contract_pins!,
                     :validate_contract_identity!, :validate_contract_route!,
                     :validate_contract_limits!, :validate_contract_controls!,
-                    :gate_contract, :produce_validation_receipt, :read_receipt,
+                    :gate_contract, :produce_validation_receipt, :package_controls,
+                    :valid_control_entry?, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas,
                     :stale_evaluation_record?, :stale_verifier_reason, :stale_evidence_reason,
