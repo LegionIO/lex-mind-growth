@@ -453,7 +453,23 @@ module Legion
             root = contract[:trial_root]
             marker_path = File.join(root, BASELINE_RECORD)
             existing = restore_validated_baseline(path: marker_path)
-            return existing if existing
+            if existing
+              eval_path = File.join(root, "evaluation-record-#{existing[:evaluation_id]}.json")
+              if File.file?(eval_path)
+                record = json_load(File.binread(eval_path))
+                stale = record.dig(:binding, :verifier, :source_snapshot).nil?
+              else
+                stale = true
+              end
+              return existing unless stale
+
+              new.log.warn "DIAG run_baseline: stale eval record eval_id=#{existing[:evaluation_id]&.slice(0, 16)}; renaming markers"
+              ts = Time.now.to_i
+              File.rename(marker_path, "#{marker_path}.stale.#{ts}") if File.file?(marker_path)
+              repair_marker = File.join(root, 'repair-dispatched.json')
+              File.rename(repair_marker, "#{repair_marker}.stale.#{ts}") if File.file?(repair_marker)
+
+            end
 
             weakness = contract[:weakness]
             package = contract[:package_path]

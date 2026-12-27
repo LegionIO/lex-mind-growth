@@ -560,21 +560,29 @@ module Legion
           def run_native_correction(trace:, baseline:)
             trace[:steps] << baseline.merge(step: :local_verification)
             evaluation_id = baseline.fetch(:evaluation_id)
+            log.warn "DIAG run_native_correction: entry eval_id=#{evaluation_id&.slice(0, 16)}"
             unless evaluation_id.is_a?(String) && evaluation_id.match?(/\A[0-9a-f]{64}\z/)
               raise ArgumentError, 'native correction requires a saved evaluation identity'
             end
 
             parent = { kind: 'evaluation', id: evaluation_id }
+            log.warn "DIAG run_native_correction: calling advance input_action=#{settings.dig(:local_verification, :input_action)} " \
+                     "base_path=#{settings[:base_path]} repair_enabled=#{settings.dig(:local_verification, :repair, :enabled)}"
             correction = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance(parent: parent, **repair_input_options)
+            gen_id = correction&.[](:generation_id)
+            log.warn "DIAG run_native_correction: advance returned success=#{correction&.[](:success)} " \
+                     "status=#{correction&.[](:status)} reason=#{correction&.[](:reason)} gen=#{gen_id&.slice(0, 16)}"
             unless correction.is_a?(Hash) && [true, false].include?(correction[:success])
               raise ArgumentError, 'native correction must return an explicit success result'
             end
 
             correction = correction.except(:generation)
             unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
+              log.warn 'DIAG run_native_correction: not revision_ready, returning verification_response'
               return verification_response(trace: trace, verification: correction, step: :local_correction)
             end
 
+            log.warn "DIAG run_native_correction: revision_ready gen=#{correction[:generation_id]&.to_s&.slice(0, 16)}"
             verify_native_correction(trace: trace, parent: parent, correction: correction)
           end
 
