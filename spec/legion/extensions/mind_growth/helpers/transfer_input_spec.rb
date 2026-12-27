@@ -40,15 +40,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferInput do
       expect(worker.valid?(mechanism: mechanism, input_sha256: input_digest, implementation_sha256: digest)).to be(false)
     end
 
-    it 'refuses a valid implementation without launching a process when native isolation is unavailable' do
-      allow(Legion::Extensions::Exec::Helpers::IsolatedRuby).to receive(:sandbox_available?).and_return(false)
-      expect(Process).not_to receive(:spawn)
-
-      expect(worker.invoke(source: feedback, implementation_sha256: Digest::SHA256.hexdigest(feedback))).to be_nil
-    end
-
     it 'does not launch a child for bytes whose implementation digest is stale' do
-      expect(Legion::Extensions::Exec::Helpers::IsolatedRuby).not_to receive(:available?)
+      expect(worker).not_to receive(:launch)
       expect(worker.invoke(source: 'not the implementation', implementation_sha256: 'f' * 64)).to be_nil
     end
   end

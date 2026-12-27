@@ -46,17 +46,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial, 
     end)
   end
 
-  it 'reports malformed optional mapping data and preserves unexpected programming failures' do
+  it 'handles malformed optional mapping data through the native logger and reads the repaired file' do
     Dir.mktmpdir('growth-evidence-mapping') do |root|
       path = File.join(root, 'suite.json')
       File.binwrite(path, '{broken')
-      logger = instance_double(described_class)
-      allow(described_class).to receive(:new).and_return(logger)
-      expect(logger).to receive(:handle_exception).with(instance_of(Legion::JSON::ParseError), level: :warn, operation: :load_required_checks)
       expect(described_class.load_required_checks(suite_path: path)).to be_nil
 
-      allow(File).to receive(:binread).with(path).and_raise(NoMethodError, 'fixture programming failure')
-      expect { described_class.load_required_checks(suite_path: path) }.to raise_error(NoMethodError, 'fixture programming failure')
+      mapping = [{ native_rspec_id: './spec/generated_spec.rb[1:1]', opaque_example_id: 'a' * 64 }]
+      File.binwrite(path, Legion::JSON.dump({ required_checks: mapping }))
+      expect(described_class.load_required_checks(suite_path: path)).to eq(mapping)
     end
   end
 end

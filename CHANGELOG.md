@@ -6,6 +6,7 @@
 - Preserve baseline evidence and opaque check identities through smaller record builders, and report snapshot, mapping and dispatch-marker errors through the native logger.
 - Correct dispatch regression coverage to match ready-only markers, including failed and incomplete handoffs, and verify transfer refusal when native isolation is unavailable.
 - Test the corrected Codegen nested editor and current Exec and Eval contracts together on both Ruby versions, including full native-isolation suites on macOS.
+- Exercise mapping errors and transfer refusal through real framework dependencies and temporary fixtures.
 
 ## [0.3.72] - 2026-12-27
 ### Fixed

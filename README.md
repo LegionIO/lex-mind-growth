@@ -1627,7 +1627,7 @@ bundle exec rspec --format json --out tmp/rspec_results.json --format progress -
 bundle exec rubocop -A
 ```
 
-CI stages the same pinned Codegen, Eval and Exec companions for both Ruby suites and the dependency audit. Full macOS suites also require native transfer isolation. Other platforms verify that a missing isolation runtime leaves the transfer unassessed.
+CI stages the same pinned Codegen, Eval and Exec companions for both Ruby suites and the dependency audit. Full macOS suites also require native transfer isolation. Other platforms verify that a missing isolation runtime leaves the transfer unassessed. Mapping and transfer regression checks use the actual JSON, logging and Exec APIs with temporary files.
 
 ## License
 
