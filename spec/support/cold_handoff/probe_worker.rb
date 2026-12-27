@@ -35,7 +35,7 @@ module Legion
               require 'legion/extensions/mind_growth/helpers/successor_probe'
               loaded = LocalAdoption.loaded
               probe = SuccessorProbe.new(root: request.fetch(:root)).call(loaded: loaded, job: request.fetch(:job),
-                                                                            parent: request.fetch(:parent))
+                                                                          parent: request.fetch(:parent))
               { success: probe[:success] == true, probe: probe, receipt: loaded }
             end
           end

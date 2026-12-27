@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.61] - 2026-12-27
+### Fixed
+- Fixed 25 RuboCop offenses in `spec/support/cold_handoff/` test fixtures (Layout/HashAlignment, Layout/LineLength, Style/TrivialAccessors, Style/StringConcatenation, Lint/SymbolConversion, Lint/UselessAssignment, Lint/UnusedMethodArgument, Layout/ArgumentAlignment). Removed the unused `source:` keyword argument from `ColdHandoffProof#native_snapshot` and its two callers. No behavioral changes.
+
 ## [0.3.60] - 2026-12-27
 ### Fixed
 - Coordinated with lex-eval 0.3.43: the SpecRunner now stages `candidate_a.rb` in the child workspace and passes `GROWTH_CANDIDATE_A` in the subprocess env, so the v2 candidate-based A spec loads the code under test. The baseline records `baseline_recorded`/`failed` (fault reproduced), the replayed baseline triggers `repairable_baseline_replay?`, and exactly one repair fires via the pinned route.

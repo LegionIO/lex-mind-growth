@@ -33,7 +33,7 @@ module Legion
           attr_reader :root, :gem_root, :worker_id, :v_b_id, :v_s_id, :e_id, :trial_scope, :repair_scope,
                       :repair, :limits, :template_request, :trial_request, :trial_policy, :canary_source,
                       :feedback_source, :successor_source, :g0_source, :context_scope_sha256, :trial_scope_sha256,
-                      :baseline_state, :parent, :subject_arm
+                      :baseline_state, :parent, :subject_arm, :old_input_sha256, :new_input_sha256
 
           def self.build(root:, worker_id:)
             new(root: root, worker_id: worker_id).prepare
@@ -61,11 +61,11 @@ module Legion
             {
               enabled: true, autonomous_build: true, base_path: @root, canary: @trial_scope,
               canary_limits: @limits, local_adoption: {
-                enabled: true, worker_id: @worker_id, mode: 'verified_scope', verification_id: nil,
+                                        enabled: true, worker_id: @worker_id, mode: 'verified_scope', verification_id: nil,
                 scope_sha256: nil, feature_set: FEATURE_SET,
                 source_scopes: { context: @context_scope_sha256, feedback: @trial_scope_sha256 },
                 rollback: { enabled: false, expected_generation_id: nil }
-              },
+                                      },
               local_verification: { enabled: true, input_action: 'dispatch', request: @template_request,
                                    repair: @repair, successor: @trial_policy },
               build: { max_fix_attempts: 3, timeout_ms: 120_000 }
@@ -113,15 +113,20 @@ module Legion
           end
 
           def probe_job
-            { canary: @trial_scope,
+            { canary:             @trial_scope,
               local_verification: { enabled: true, input_action: 'dispatch', request: @trial_request, repair: @repair } }
           end
 
           def probe_parent = @parent
-          def old_input_sha256 = @old_input_sha256
-          def new_input_sha256 = @new_input_sha256
-          def baseline_manifest_path = File.join(@root, 'local-adoption', @worker_id, "generation-#{@baseline_state.fetch(:reference).fetch(:generation_id)}.json")
-          def baseline_selection_path = File.join(@root, 'local-adoption', @worker_id, "selection-#{@baseline_state.fetch(:reference).fetch(:selection_id)}.json")
+
+          def baseline_manifest_path
+            File.join(@root, 'local-adoption', @worker_id, "generation-#{@baseline_state.fetch(:reference).fetch(:generation_id)}.json")
+          end
+
+          def baseline_selection_path
+            File.join(@root, 'local-adoption', @worker_id, "selection-#{@baseline_state.fetch(:reference).fetch(:selection_id)}.json")
+          end
+
           def evaluation_path = File.join(@root, "evaluation-record-#{@e_id}.json")
 
           def current_generation_id
@@ -147,13 +152,14 @@ module Legion
                         temperature: 0.0, top_p: 1.0 }
             write_suite
             @template_request = baseline_request(selected_baseline: nil)
-            @trial_policy = { canary: @trial_scope, cases: [{ case_id: 'cold-handoff-case',
-              source_file: { path: FEEDBACK, sha256: sha(@feedback_source) } }], repair: @repair, request: @template_request }
+            @trial_policy = { canary: @trial_scope, cases: [{ case_id:     'cold-handoff-case',
+                                                              source_file: { path:   FEEDBACK,
+                                                                             sha256: sha(@feedback_source) } }], repair: @repair, request: @template_request }
             build_generated_record
           end
 
           def scope(objective:, path:, source:)
-            line = source.lines.index { |row| row.include?(path == FEEDBACK ? BEFORE_FEEDBACK : BEFORE_CANARY) }
+            source.lines.index { |row| row.include?(path == FEEDBACK ? BEFORE_FEEDBACK : BEFORE_CANARY) }
             { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: BASE_REVISION,
               objective: objective, files: [{ path: path, sha256: sha(source) }],
               asset: nil }.compact
@@ -226,10 +232,10 @@ module Legion
             selected = @baseline_state
             source_digests = { FEEDBACK => sha(@feedback_source) }
             snapshot = enrolled_snapshot(selected: selected, source: @feedback_source)
-            evidence = execution_evidence(source: @feedback_source, passed: false,
-                                          snapshot: native_snapshot(source_digests: selected[:source_digests]))
+            execution_evidence(source: @feedback_source, passed: false,
+                               snapshot: native_snapshot(source_digests: selected[:source_digests]))
             evaluation = { passed: false, verdict: 'reject', stages: execution_stage(source: @feedback_source, passed: false,
-                                                                                       snapshot: native_snapshot(source_digests: selected[:source_digests])) }
+                                                                                     snapshot: native_snapshot(source_digests: selected[:source_digests])) }
             binding = { request: request, scope: @trial_scope, runner_scope_sha256: sha(@trial_scope),
                         case_id: digest([@parent, request[:scope_sha256]]), candidate_id: sha(@feedback_source),
                         source_digests: source_digests, candidate_digests: source_digests, policy: review_policy,
@@ -284,11 +290,10 @@ module Legion
                         comparison: { reference: @subject_reference, candidate_sha256: sha(@successor_source),
                                       store: File.join(@root, 'comparison-arms', @subject_arm) } }
             baseline = execution_stage(source: @feedback_source, passed: false,
-                                       snapshot: native_snapshot(source_digests: @baseline_state[:source_digests],
-                                                                 source: @feedback_source), pid: 20_001)
+                                       snapshot: native_snapshot(source_digests: @baseline_state[:source_digests]), pid: 20_001)
+            candidate_digests = @baseline_state[:source_digests].merge(FEEDBACK => sha(@successor_source))
             candidate = execution_stage(source: @successor_source, passed: true,
-                                        snapshot: native_snapshot(source_digests: @baseline_state[:source_digests].merge(FEEDBACK => sha(@successor_source)),
-                                                                  source: @successor_source), pid: 20_002)
+                                        snapshot: native_snapshot(source_digests: candidate_digests), pid: 20_002)
             record = { binding: binding, classification: 'model_generated_repair', before_sources: { FEEDBACK => @feedback_source },
                        candidate_sources: { FEEDBACK => @successor_source },
                        baseline: { stages: baseline }, candidate: { stages: candidate, passed: true, verdict: 'approve' },
@@ -307,22 +312,23 @@ module Legion
             controls = %w[spec prelude mapping control].to_h do |name|
               file = path('controls', "#{name}.txt")
               write_bytes(file, "cold handoff #{name}\n")
-              ["#{name}_file".to_sym, { path: file, sha256: Digest::SHA256.file(file).hexdigest }]
+              [:"#{name}_file", { path: file, sha256: Digest::SHA256.file(file).hexdigest }]
             end
             case_row = controls.merge(case_id: @case_id, original_source_sha256: sha(@feedback_source),
                                       prior_positive_check_ids: @suite_rows.drop(1).map { |row| row[:opaque_example_id] },
                                       reset_sha256: @reset_sha256, shared_parent: @parent)
             codec = Legion::Extensions::Eval::Helpers::ComparisonCodec
             store = Legion::Extensions::Eval::Helpers::ComparisonStore.new(root: path('comparison'), bytes: 4_194_304)
-            plan = store.write(name: 'plan.json', payload: { definition: { arms: [@g0_arm, @subject_arm, @unchanged_arm].sort,
-              cases: [case_row] }, schema_version: 1, comparison_id: 'cold-handoff-comparison', order: [], common_pins: @common_pins,
-              origin_commitment_sha256: sha('cold-handoff-commitment') })
+            plan_payload = { definition: { arms: [@g0_arm, @subject_arm, @unchanged_arm].sort, cases: [case_row] },
+                             schema_version: 1, comparison_id: 'cold-handoff-comparison', order: [],
+                             common_pins: @common_pins, origin_commitment_sha256: sha('cold-handoff-commitment') }
+            plan = store.write(name: 'plan.json', payload: plan_payload)
             scorecard = store.write(name: 'scorecard.json', payload: { plan_id: plan[:id], status: 'scored',
               scores: { @subject_arm => 1.0, @g0_arm => 0.5, @unchanged_arm => 0.5 }, lost_prior_positives: { @subject_arm => [] } })
             decision = store.write(name: 'decision.json', payload: { plan_id: plan[:id], status: 'win', reason: nil,
               subject_arm_id: @subject_arm })
             [[@g0_arm, sha(@g0_source)], [@subject_arm, sha(@successor_source)], [@unchanged_arm, sha(@feedback_source)]].each do |arm, implementation|
-              store.write(name: "execution-#{codec.digest(value: { arm_id: arm, case_id: @case_id })}.json",
+              store.write(name:    "execution-#{codec.digest(value: { arm_id: arm, case_id: @case_id })}.json",
                           payload: { proof: { arm_id: arm, case_id: @case_id, implementation_sha256: implementation } })
             end
             @comparison_ids = { plan: plan[:id], scorecard: scorecard[:id], decision: decision[:id],
@@ -335,7 +341,9 @@ module Legion
             private_store = Legion::Extensions::Eval::Helpers::ComparisonStore.new(root: path('comparison-private'), bytes: 4_194_304)
             proposals = { g0: @g0_row, g1: @g1_row }
             proposal_digest = codec.digest(value: proposals)
-            private_store.write(name: "qualification-#{@g0_arm}.json", payload: { proposals_digest: proposal_digest, verification_id: sha('cold-handoff-g0-qualification') })
+            private_store.write(name:    "qualification-#{@g0_arm}.json",
+                                payload: { proposals_digest: proposal_digest,
+                                           verification_id:  sha('cold-handoff-g0-qualification') })
             private_store.write(name: "qualification-#{@subject_arm}.json", payload: { proposals_digest: proposal_digest, verification_id: @v_s_id })
           end
 
@@ -355,7 +363,7 @@ module Legion
                                    lost_prior_positives: { @subject_arm => [] } }, proposals: { g0: @g0_row, g1: @g1_row } }
             record = { input: input, status: 'win', reason: nil }
             envelope = { id: Legion::Extensions::Eval::Helpers::ComparisonCodec.digest(value: record), record: record }
-            write('successor-outcome-' + @e_id + '.json', envelope)
+            write("successor-outcome-#{@e_id}.json", envelope)
           end
 
           def comparison_execution
@@ -365,7 +373,7 @@ module Legion
           end
 
           def write_private_artifact(artifact:, marker:)
-            store = path('comparison-arms', @subject_arm)
+            path('comparison-arms', @subject_arm)
             write("comparison-arms/#{@subject_arm}/repair-#{@e_id}.json", artifact)
             write("comparison-arms/#{@subject_arm}/repair-attempt-#{@e_id}.json", marker)
             Digest::SHA256.file(path("comparison-arms/#{@subject_arm}/repair-#{@e_id}.json")).hexdigest
@@ -384,7 +392,10 @@ module Legion
           def execution_evidence(source:, passed:, snapshot: nil, pid: 10_001)
             counts = passed ? { errors: 0, examples: 4, failures: 0, passed: 4, pending: 0 } : { errors: 0, examples: 4, failures: 1, passed: 3, pending: 0 }
             rows = if @suite_rows
-                     @suite_rows.map { |row| { id: row[:opaque_example_id], status: row[:opaque_example_id] == @suite_rows.first[:opaque_example_id] && !passed ? 'failed' : 'passed' } }
+                     @suite_rows.map do |row|
+                       { id:     row[:opaque_example_id],
+                         status: row[:opaque_example_id] == @suite_rows.first[:opaque_example_id] && !passed ? 'failed' : 'passed' }
+                     end
                    else
                      (1..4).map { |index| { id: sha("example-#{index}"), status: index == 1 && !passed ? 'failed' : 'passed' } }
                    end
@@ -400,7 +411,7 @@ module Legion
               setup_sha256: sha(@prelude), source_digests: selected[:source_digests] }
           end
 
-          def native_snapshot(source_digests:, source: @feedback_source)
+          def native_snapshot(source_digests:)
             { target_path: FEEDBACK, setup_sha256: sha(@prelude), loader_sha256: loader_sha, source_digests: source_digests }
           end
 
@@ -417,7 +428,7 @@ module Legion
 
           def review_policy
             { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-              review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
+              review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }
           end
 
           def loader_sha
