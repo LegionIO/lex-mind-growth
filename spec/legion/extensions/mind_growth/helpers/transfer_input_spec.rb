@@ -22,6 +22,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferInput do
     it 'accepts only a bound real invocation mechanism' do
       digest = Digest::SHA256.hexdigest(feedback)
       invocation = worker.invoke(source: feedback, implementation_sha256: digest)
+      isolation_available = Legion::Extensions::Exec::Helpers::IsolatedRuby.sandbox_available?
+      expect(isolation_available).to be(true) if RUBY_PLATFORM.include?('darwin')
+      unless isolation_available
+        expect(invocation).to be_nil
+        next
+      end
+
       input = Legion::JSON.load(invocation.fetch(:input))
       expect(input[:retained_checks]).to eq(%w[c.b c.c])
       expect(input[:counterexample]).to include(failed_checks: ['c.a'], parent: { kind: 'comparison_baseline', id: 'a' * 64 })
@@ -31,6 +38,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferInput do
       expect(worker.valid?(mechanism: mechanism, input_sha256: input_digest, implementation_sha256: digest)).to be(true)
       mechanism[:feedback_input][:direct_grade] = 'e' * 64
       expect(worker.valid?(mechanism: mechanism, input_sha256: input_digest, implementation_sha256: digest)).to be(false)
+    end
+
+    it 'refuses a valid implementation without launching a process when native isolation is unavailable' do
+      allow(Legion::Extensions::Exec::Helpers::IsolatedRuby).to receive(:sandbox_available?).and_return(false)
+      expect(Process).not_to receive(:spawn)
+
+      expect(worker.invoke(source: feedback, implementation_sha256: Digest::SHA256.hexdigest(feedback))).to be_nil
     end
 
     it 'does not launch a child for bytes whose implementation digest is stale' do
