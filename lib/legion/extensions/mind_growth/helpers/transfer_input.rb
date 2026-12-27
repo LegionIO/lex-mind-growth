@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/comparison_baseline'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
@@ -120,11 +121,25 @@ module Legion
             snapshot = LocalAdoption.new.snapshot(reference: reference, current: current)
             metadata = SelectedBaselineCustody.new.metadata(snapshot: snapshot)
             return unless metadata && @attempt.digest(metadata) == @attempt.digest(target[:selected_baseline])
-            return unless metadata.dig(:authorities, LocalAdoption::TARGET, :kind) == 'verified'
-            return unless metadata.dig(:authorities, LocalAdoption::FEEDBACK_TARGET) == { kind: 'baseline' }
 
-            { source: snapshot[:sources].fetch(LocalAdoption::TARGET),
-              sha256: metadata[:source_digests].fetch(LocalAdoption::TARGET) }
+            context, feedback = contract_targets(feature_set: metadata[:feature_set])
+            return unless context && feedback
+            return unless metadata.dig(:authorities, context[:path], :kind) == 'verified'
+            return unless metadata.dig(:authorities, feedback[:path]) == { kind: 'baseline' }
+
+            { source: snapshot[:sources].fetch(context[:path]),
+              sha256: metadata[:source_digests].fetch(context[:path]),
+              a_path: context[:path], a_owner: context[:owner], a_method: context[:method],
+              b_path: feedback[:path], b_owner: feedback[:owner], b_method: feedback[:method] }
+          end
+
+          # The contract's feature set names the verified context source (A) and
+          # the baseline feedback source (B); neither is pinned to one trial.
+          def contract_targets(feature_set:)
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            [features.fetch('context'), features.fetch('feedback')]
+          rescue ApprovedSourceSet::Rejected => _e
+            nil
           end
 
           def held = { success: false, status: :held, reason: :transfer_input_unavailable }

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.83] - 2026-12-27
+
+### Changed
+- Generalize the transfer handoff (`TransferInput#selected_practice`, `TransferWorker` staging/validation) to derive the verified A target and baseline B target from the contract's feature set via `ApprovedSourceSet.features`, replacing the hardcoded `LocalAdoption::TARGET` (canary\_practice.rb) and literal `CanaryPractice`/`location_input` pins. A v3 contract (`mind_growth_context_v3` targeting `verification_request_input.rb`) now resolves, stages, and validates its own A identity through the same path. The v1 path (`canary_practice.rb` / `location_input`) is byte-identical via constant defaults.
+- Add permanent v3 selection→TransferInput→TransferWorker regression (`transfer_handoff_contract_binding_spec.rb`): given a v3 selection, asserts A at `verification_request_input.rb` / `prepare_verification_input`, staging at the v3 path, and mechanism acceptance. Fails if the transfer handoff hardcodes v1. v1 non-regression locked via parallel assertions on the v1 feature set.
+
 ## [0.3.82] - 2026-12-27
 
 ### Changed

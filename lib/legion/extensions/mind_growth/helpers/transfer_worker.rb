@@ -18,7 +18,11 @@ module Legion
           include Legion::Logging::Helper
 
           A_PATH = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
+          A_OWNER = 'Legion::Extensions::MindGrowth::Helpers::CanaryPractice'
+          A_METHOD = 'location_input'
           B_PATH = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
+          B_OWNER = 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback'
+          B_METHOD = 'feedback_input'
           ENTRY_PATH = 'lib/legion/extensions/mind_growth/helpers/transfer_worker_entry.rb'
           TIMEOUT = 30
           OUTPUT_BYTES = 1_048_576
@@ -30,6 +34,12 @@ module Legion
             @practice = practice
             @task = task
             @input_bytes = input_bytes
+            @a_path = practice[:a_path] || A_PATH
+            @a_owner = practice[:a_owner] || A_OWNER
+            @a_method = practice[:a_method] || A_METHOD
+            @b_path = practice[:b_path] || B_PATH
+            @b_owner = practice[:b_owner] || B_OWNER
+            @b_method = practice[:b_method] || B_METHOD
           end
 
           def invoke(source:, implementation_sha256:)
@@ -46,20 +56,25 @@ module Legion
           end
 
           def valid?(mechanism:, input_sha256:, implementation_sha256:)
-            return false unless mechanism in { pid: Integer, implementation_sha256: String, input_sha256: String,
-                                               location_input: Hash, feedback_input: Hash, ** }
-            return false unless mechanism[:pid].positive? && mechanism[:implementation_sha256] == implementation_sha256
+            return false unless mechanism.is_a?(Hash) && mechanism[:pid].is_a?(Integer) && mechanism[:pid].positive?
+            return false unless mechanism[:implementation_sha256] == implementation_sha256
             return false unless mechanism[:input_sha256] == input_sha256
 
-            location = mechanism[:location_input]
-            feedback = mechanism[:feedback_input]
-            return false unless location in { owner: 'Legion::Extensions::MindGrowth::Helpers::CanaryPractice', method: 'location_input',
+            a_key = @a_method.to_sym
+            b_key = @b_method.to_sym
+            a_owner = @a_owner
+            a_method = @a_method
+            b_owner = @b_owner
+            b_method = @b_method
+            location = mechanism[a_key]
+            feedback = mechanism[b_key]
+            return false unless location in { owner: ^a_owner, method: ^a_method,
                                               path: String, sha256: String, output_sha256: ^input_sha256, ** }
-            return false unless feedback in { owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input',
+            return false unless feedback in { owner: ^b_owner, method: ^b_method,
                                               path: String, sha256: ^implementation_sha256, output_sha256: String,
                                               feedback_digest: String, direct_grade: String, ** }
-            return false unless location[:path].end_with?('/lib/legion/extensions/mind_growth/helpers/canary_practice.rb') &&
-                                feedback[:path].end_with?('/lib/legion/extensions/mind_growth/helpers/revision_feedback.rb')
+            return false unless location[:path].end_with?("/#{@a_path}") &&
+                                feedback[:path].end_with?("/#{@b_path}")
 
             feedback[:direct_grade] == @task[:id] && feedback[:feedback_digest] == @task[:id] &&
               location[:sha256] == @practice[:sha256] && grade_bound?(feedback: feedback)
@@ -79,8 +94,8 @@ module Legion
           def source_snapshot(source:)
             entry = File.binread(File.expand_path('transfer_worker_entry.rb', __dir__))
             Legion::Extensions::Eval::Helpers::SourceSnapshot.new(
-              snapshot: { target_path:      A_PATH,
-                          readonly_sources: { B_PATH     => { source: source, sha256: Digest::SHA256.hexdigest(source) },
+              snapshot: { target_path:      @a_path,
+                          readonly_sources: { @b_path    => { source: source, sha256: Digest::SHA256.hexdigest(source) },
                                               ENTRY_PATH => { source: entry, sha256: Digest::SHA256.hexdigest(entry) } } }
             )
           end
@@ -109,7 +124,7 @@ module Legion
                                                                     input_sha256: Digest::SHA256.hexdigest(response[:input]))
 
             digests = snapshot.digests(dir: dir)
-            return unless digests[:code_sha256] == @practice[:sha256] && digests.dig(:source_snapshot, :source_digests, B_PATH) == implementation_sha256
+            return unless digests[:code_sha256] == @practice[:sha256] && digests.dig(:source_snapshot, :source_digests, @b_path) == implementation_sha256
 
             mechanism[:source_snapshot] = digests[:source_snapshot]
             { success: true, input: response[:input], mechanism: mechanism }
