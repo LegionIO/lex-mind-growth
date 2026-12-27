@@ -9,6 +9,7 @@ require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/successor_outcome'
 require 'legion/extensions/mind_growth/helpers/successor_probe'
+require 'legion/extensions/mind_growth/helpers/recovery_lineage'
 module Legion
   module Extensions
     module MindGrowth
@@ -247,6 +248,16 @@ module Legion
 
             @state.merge!(rollback: loaded.slice(:generation_id, :selected_manifest_sha256, :source_set_sha256, :rolled_back_from),
                           restoration: observation, terminal: true, status: 'recovered', reason: 'original_behavior_restored')
+            lineage = Legion::Extensions::MindGrowth::Helpers::RecoveryLineage.rollback_event(
+              root:                   @root,
+              rolled_back_from:       @state.dig(:successor, :reference, :generation_id),
+              restored_generation_id: @state.dig(:rollback, :generation_id),
+              selection_ref:          @state.dig(:rollback, :selected_manifest_sha256).to_s,
+              approval_ref:           @state.dig(:successor, :verification_id).to_s,
+              restart_proof_ref:      observation[:invocation].to_s
+            )
+            return stop(reason: :recovery_lineage_unavailable) unless lineage[:success] == true
+
             persist
           end
 

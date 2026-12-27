@@ -27,6 +27,7 @@ module Legion
           ].freeze
 
           DIGEST = /\A[0-9a-f]{64}\z/
+          EVENTS = %w[rollback reselection].freeze
 
           class RecordError < StandardError; end
 
@@ -35,7 +36,7 @@ module Legion
             # (nil for the first record in a chain).
             # Raises RecordError on any invalid field.
             def build(generation_id:, parent_generation_id:, base_snapshot_digest:, selection_ref:, # rubocop:disable Metrics/ParameterLists
-                      approval_ref:, restart_proof_ref:, rollback_target:, actor:, now:, prev_record_hash: nil)
+                      approval_ref:, restart_proof_ref:, rollback_target:, actor:, now:, prev_record_hash: nil, event: nil)
               process_fields(
                 generation_id:        generation_id,
                 parent_generation_id: parent_generation_id,
@@ -46,11 +47,12 @@ module Legion
                 rollback_target:      rollback_target,
                 actor:                actor,
                 appended_at:          format_timestamp(now),
-                prev_record_hash:     prev_record_hash
+                prev_record_hash:     prev_record_hash,
+                event:                event
               )
 
               record = {
-                schema_version:       1,
+                schema_version:       event ? 2 : 1,
                 generation_id:        generation_id,
                 parent_generation_id: parent_generation_id,
                 base_snapshot_digest: base_snapshot_digest,
@@ -62,6 +64,7 @@ module Legion
                 appended_at:          format_timestamp(now),
                 prev_record_hash:     prev_record_hash
               }
+              record[:event] = event if event
               record[:record_hash] = digest_for(record)
               record.freeze
               record
@@ -108,17 +111,20 @@ module Legion
             end
 
             def digest_for(fields)
+              keys = FIELDS.dup
+              keys << :event if fields[:event]
               canonical_fields = {}
-              FIELDS.each do |key|
-                canonical_fields[key] = fields.fetch(key) unless key == :schema_version && fields[key] != 1
-              end
+              keys.each { |key| canonical_fields[key] = fields.fetch(key) }
               canonical_fields[:schema_version] = fields.fetch(:schema_version)
               sorted = canonical_fields.transform_keys(&:to_s).sort.to_h
               Digest::SHA256.hexdigest(::JSON.generate(sorted))
             end
 
-            def process_fields(**fields)
-              raise RecordError, 'schema_version must be 1' unless fields[:schema_version].nil? || fields[:schema_version] == 1
+            def process_fields(**fields) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+              raise RecordError, 'event must be nil or a recovery event kind' unless fields[:event].nil? || EVENTS.include?(fields[:event])
+
+              expected_schema = fields[:event] ? 2 : 1
+              raise RecordError, "schema_version must be #{expected_schema}" unless fields[:schema_version].nil? || fields[:schema_version] == expected_schema
 
               raise RecordError, 'generation_id must be a nonempty string' unless fields[:generation_id].is_a?(String) && !fields[:generation_id].empty?
 

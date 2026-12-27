@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.55] - 2026-12-26
+### Added
+- Separate the trial verdict from the durable retention decision. Eval owns the frozen trial verdict (`trial-verdict.json`, write-once, sha256-bound to the frozen retention rule). Growth owns the retention decision (`retention-decision.json`, write-once, bound to the verdict digest). A retention decision cannot rewrite the verdict. Record retained, deferred or declined with a reason; the frozen retention rule (`spec/support/growth_controls/retention_rule.json`) is frozen before generation and linked to both decisions by its file digest.
+- Rollback-aware lineage ledger: schema-2 event records (`rollback`, `reselection`) preserve the chronological generation history while letting the next child parent to the verified active selection after a recovery drill. The existing schema-1 chain behavior is byte-identical.
+- Recovery lineage integration: `SuccessorRecovery.restore` appends a rollback event to the lineage ledger after the original behavior is verified, so a subsequent child of the restored generation can be recorded with the correct parent.
+- `RecoveryLineage` helper records rollback and reselection events idempotently via deterministic event identifiers.
+- `RetentionDecision.activate` reselects the exact winning bytes through native adoption and records a reselection event in the lineage ledger; `confirm_use` and `gain_reported?` gate retained-gain reporting on actual use in the next repair.
+
 ## [0.3.54] - 2026-12-26
 ### Fixed
 - Persist reply and receipt before materialization in CandidateRepair so an interrupted attempt resumes from the stored reply without buying another model call. On restart, validate the receipt against the admission and binding, then materialize and publish. Invalid or missing receipts are recorded as specific failures and held.
