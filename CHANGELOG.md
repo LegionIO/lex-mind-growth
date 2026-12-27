@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.64] - 2026-12-27
+### Fixed
+- The validated trial's `with_overlay` now explicitly surfaces `canary_limits` (max_revisions + output_tokens from the contract's manifest limits) so `repairable_baseline_replay?` guard `canary_limits[:max_revisions].eql?(1)` passes. The replayed baseline now triggers `run_native_correction` → exactly one repair via the pinned route.
+
 ## [0.3.63] - 2026-12-27
 ### Fixed
 - The validated trial's baseline now uses `Contract::Validation#baseline` (the proven mechanism that produced the validation receipt) instead of `CandidateVerification#verify`. The CandidateVerification path's `prepare_baseline_snapshot` requires `Eval::Helpers::SourceSnapshot` and the enrolled binding chain, which the validated trial's fresh workspace does not satisfy. The new path stages `GROWTH_CANDIDATE_A` via the same rspec subprocess as the validation receipt, writes both a `validated-baseline.json` marker (create-once, replayed on restart) and a standard `evaluation-record-*.json` consumable by `CandidateRepair` via `execution_evidence`, and maps the result to `baseline_recorded`/`failed` so `repairable_baseline_replay?` opens the repair on the replayed tick.

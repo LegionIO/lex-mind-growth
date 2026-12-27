@@ -363,7 +363,9 @@ module Legion
 
             active_job = continuation.fetch(:job)
             enriched = contract.merge(trial_root: root)
-            Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: root } }) do
+            Legion::Settings.with_overlay(extensions: { mind_growth: { base_path:     root,
+                                                                       canary_limits: { max_revisions: contract.dig(:limits, :max_revisions) || 1,
+                                                                                        output_tokens: contract.dig(:limits, :output_tokens) || 65_536 } } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
                 snapshot = { request:      settings[:local_verification][:request],
                              scope:        json_load(json_dump(settings[:canary])),
