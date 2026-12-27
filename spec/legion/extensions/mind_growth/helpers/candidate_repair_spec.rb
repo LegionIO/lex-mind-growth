@@ -22,7 +22,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   let(:request) { { mode: 'baseline', trial_id: 'unit-repair', run_id: 'one', path: path } }
   let(:review_policy) do
     Legion::JSON.load(Legion::JSON.dump({ validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                                          review:     Legion::Extensions::Eval.settings[:review] }))
+                                          review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }))
   end
   let(:edit) { { path: path, before: statement, after: 'data = input.to_s' } }
   let(:rejected_reference) { { kind: 'verification', id: 'e' * 64, record_sha256: 'f' * 64 } }

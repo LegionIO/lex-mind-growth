@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.74] - 2026-12-27
+
+### Fixed
+- Reconcile the review-policy reader in `CandidateRepair#current_parent_review_policy?` to use `Legion::Settings.dig(:extensions, :eval, :review) || {}`, matching the writer and baseline expressions exactly and preventing silent policy drift on canonical parents.
+- Add permanent regressions for the v2 canonical baseline mismatch (loader conflict reproducer, SpecExecutionCustody rejection, matches_before? predicate walk), review-policy identity proof, attempt-keyed recovery/idempotency, stale-verifier detection and marker invalidation.
+
 ## [0.3.73] - 2026-12-27
 
 ### Fixed

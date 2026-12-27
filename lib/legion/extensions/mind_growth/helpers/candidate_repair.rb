@@ -392,7 +392,7 @@ module Legion
           def current_parent_review_policy?
             return true unless canonical_parent?
 
-            value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Extensions::Eval.settings[:review] }
+            value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
             @parent[:review_policy].is_a?(Hash) && @parent[:review_policy] == json_load(json_dump(value))
           end
 
