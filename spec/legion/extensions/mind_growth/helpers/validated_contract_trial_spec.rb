@@ -1,0 +1,200 @@
+# frozen_string_literal: true
+
+require 'tmpdir'
+require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+
+RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial do
+  let(:helper) { described_class }
+  let(:gem_root) { File.realpath(File.expand_path('../../../../..', __dir__)) }
+  let(:v2_root) { File.join(gem_root, 'spec/support/growth_controls/growth-v2-709fbb0e391b39d4') }
+  let(:manifest) { Legion::JSON.load(File.binread(File.join(v2_root, 'manifest.json'))) }
+
+  # --- registry ---
+
+  describe '.registered_contracts' do
+    it 'discovers the v2 contract from the real growth controls' do
+      contracts = helper.registered_contracts(gem_root: gem_root)
+      expect(contracts.size).to eq(1)
+      contract = contracts.first
+      expect(contract[:weakness_id]).to eq('709fbb0e391b39d4')
+      expect(contract[:feature_set]).to eq('mind_growth_context_v2')
+      expect(contract[:trial_id]).to eq('growth-v2-709fbb0e391b39d4')
+      expect(contract[:role]).to eq('context')
+      expect(contract[:route]).to eq(provider: 'vllm', instance: 'helios-0001', model: 'gemma-4-31b-it')
+      expect(contract[:limits][:output_tokens]).to eq(65_536)
+      expect(contract[:gem_root]).to eq(gem_root)
+    end
+
+    it 'excludes a package with tampered digests' do
+      Dir.mktmpdir('tampered-controls-') do |tmp|
+        tampered = File.join(tmp, 'growth-v2-709fbb0e391b39d4')
+        FileUtils.cp_r(v2_root, tampered)
+        # tamper the A spec file
+        spec_path = File.join(tampered, 'a/spec.rb')
+        File.write(spec_path, "#{File.read(spec_path)}\n# tampered")
+        expect(helper.registered_contracts(controls: tmp, gem_root: gem_root)).to be_empty
+      end
+    end
+  end
+
+  # --- parent match ---
+
+  describe '.parent_matches?' do
+    it 'matches the real gem source files against the manifest pins' do
+      contract = helper.registered_contracts(gem_root: gem_root).first
+      expect(helper.send(:parent_matches?, contract: contract)).to be(true)
+    end
+
+    it 'rejects a stale parent with different bytes' do
+      Dir.mktmpdir('stale-parent-') do |tmp|
+        contract = helper.registered_contracts(gem_root: gem_root).first
+        # Build a minimal tampered gem root
+        manifest[:input_comparison][:source_files].each do |row|
+          target = File.join(tmp, row[:path])
+          FileUtils.mkdir_p(File.dirname(target))
+          FileUtils.cp(File.join(gem_root, row[:path]), target)
+        end
+        # Tamper governance.rb
+        gov = File.join(tmp, 'lib/legion/extensions/mind_growth/runners/governance.rb')
+        File.write(gov, "#{File.read(gov)}\n# stale")
+
+        tampered_contract = contract.merge(gem_root: tmp)
+        expect(helper.send(:parent_matches?, contract: tampered_contract)).to be(false)
+      end
+    end
+  end
+
+  # --- validation receipt ---
+
+  describe '.ensure_validation_receipt' do
+    around do |example|
+      Dir.mktmpdir('receipt-spec-') do |dir|
+        @root = File.realpath(dir)
+        example.run
+      end
+    end
+
+    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:validator) { instance_double(Legion::Extensions::MindGrowth::Contract::Validation) }
+
+    before do
+      allow(validator).to receive(:baseline).and_return(status: :reproduced, checks: {}, exit_code: 1)
+      allow(validator).to receive(:repair).with(hash_including(control: helper::KNOWN_GOOD_CONTROL))
+                                          .and_return(status: :repaired, candidate_sha256: 'c' * 64, checks: {})
+      allow(validator).to receive(:repair).with(hash_including(control: helper::WRONG_CONTROL))
+                                          .and_return(status: :rejected, checks: {})
+    end
+
+    it 'produces and persists a receipt when none exists' do
+      result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(result[:success]).to be(true)
+      expect(result[:existing]).to be(false)
+      expect(result[:receipt][:receipt_id]).to be_a(String)
+      expect(result[:receipt][:trial_id]).to eq('growth-v2-709fbb0e391b39d4')
+
+      path = helper.receipt_path(root: @root, weakness_id: contract[:weakness_id])
+      expect(File).to exist(path)
+    end
+
+    it 'returns an existing receipt without calling the validator again' do
+      helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(validator).to have_received(:baseline).once
+
+      second = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(second[:success]).to be(true)
+      expect(second[:existing]).to be(true)
+      expect(validator).to have_received(:baseline).once # no additional call
+    end
+
+    it 'does not persist when the fault is not reproduced' do
+      allow(validator).to receive(:baseline).and_return(status: :not_reproduced, checks: {}, exit_code: 0)
+      result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:fault_not_reproduced)
+      expect(File).not_to exist(helper.receipt_path(root: @root, weakness_id: contract[:weakness_id]))
+    end
+
+    it 'does not persist when the wrong control is not rejected' do
+      allow(validator).to receive(:repair).with(hash_including(control: helper::WRONG_CONTROL))
+                                          .and_return(status: :repaired, candidate_sha256: 'd' * 64, checks: {})
+      result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:wrong_control_not_rejected)
+    end
+  end
+
+  # --- bind trial ---
+
+  describe '.bind_trial' do
+    around do |example|
+      Dir.mktmpdir('bind-spec-') do |dir|
+        @root = File.join(File.realpath(dir), 'enrolled')
+        FileUtils.mkdir_p(@root, mode: 0o700)
+        example.run
+      end
+    end
+
+    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+
+    it 'creates a trial root and binding file on first call' do
+      result = helper.bind_trial(contract: contract, run_root: @root)
+      expect(result[:success]).to be(true)
+      expect(result[:existing]).to be(false)
+      expect(File).to exist(File.join(result[:path], 'trial-binding.json'))
+    end
+
+    it 'returns existing on second call without rewriting' do
+      first = helper.bind_trial(contract: contract, run_root: @root)
+      second = helper.bind_trial(contract: contract, run_root: @root)
+      expect(second[:success]).to be(true)
+      expect(second[:existing]).to be(true)
+      expect(second[:path]).to eq(first[:path])
+    end
+
+    it 'rejects a binding that does not match the contract weakness' do
+      first = helper.bind_trial(contract: contract, run_root: @root)
+      # Tamper the binding file
+      path = File.join(first[:path], 'trial-binding.json')
+      data = Legion::JSON.load(File.binread(path))
+      data[:weakness_id] = 'aaaa' * 4
+      data[:binding_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(data.except(:binding_id)))
+      File.write(path, Legion::JSON.dump(data))
+
+      second = helper.bind_trial(contract: contract, run_root: @root)
+      expect(second[:success]).to be(false)
+      expect(second[:reason]).to eq(:trial_binding_mismatch)
+    end
+  end
+
+  # --- derive job ---
+
+  describe '.derive_job' do
+    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+
+    it 'produces a job with valid baseline request fields' do
+      job = helper.derive_job(contract: contract)
+      expect(job[:canary]).to be_a(Hash)
+      expect(job[:canary][:source]).to eq('operator')
+      expect(job[:canary][:repository]).to eq('LegionIO/lex-mind-growth')
+
+      request = job[:local_verification][:request]
+      expect(request[:mode]).to eq('baseline')
+      expect(request[:source_layout]).to eq('canonical')
+      expect(request[:trial_id]).to eq('growth-v2-709fbb0e391b39d4')
+      expect(request[:run_id]).to eq('context')
+      expect(request[:path]).to eq('lib/legion/extensions/mind_growth/runners/governance.rb')
+      expect(request[:source_root]).to eq(gem_root)
+      expect(request[:task_context]).to be_a(Hash)
+      expect(request[:task_context][:selector][:line]).to eq(169)
+
+      repair = job[:local_verification][:repair]
+      expect(repair[:enabled]).to be(true)
+      expect(repair[:provider]).to eq('vllm')
+      expect(repair[:instance]).to eq('helios-0001')
+      expect(repair[:model]).to eq('gemma-4-31b-it')
+      expect(repair[:scope][:path]).to eq('lib/legion/extensions/mind_growth/runners/governance.rb')
+      expect(repair[:scope][:statements].first[:line]).to eq(169)
+    end
+  end
+end

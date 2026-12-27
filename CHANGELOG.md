@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.58] - 2026-12-26
+### Added
+- Registry-driven validated-contract execution in the growth reactor. When the enrolled trial is terminally held, the reactor selects the highest-ranked registered weakness with an independently validated contract (currently `governance_stats` / `709fbb0e391b39d4` in `mind_growth_context_v2`), gates on a deterministic validation receipt (fault reproduced on the untouched parent, known-good control repaired via the native Codegen editor, wrong control rejected) and on the manifest's base-revision source pins matching the current parent. A fresh trial workspace is bound next to the held root; the existing baseline/repair path runs the contract with one repair call via the pinned route. Reader-candidate scheduler preparation reservations are unchanged. `SuccessorEnrollment.resumed_or_held` enforces the contract's `max_recovery_attempts` ceiling and durably holds a rejected episode.
+
 ## [0.3.57] - 2026-12-26
 ### Added
 - Independent contract author and Eval validation for a new growth trial weakness (`governance_stats` pending-bucket defect, weakness ID `709fbb0e391b39d4`). Frozen A/B/sealed-C controls under `growth-v2-709fbb0e391b39d4/` with five A checks (two weakness, three guard), three B checks (one weakness pin, two guard) and three sealed transfer cases (`c45`/`c52`/`c68`). Registered as feature set `mind_growth_context_v2` in `ApprovedSourceSet`. Contract::Author verifies package digests and enforces proposer separation; Contract::Validation reproduces the defect on the untouched parent, applies the in-scope repair through the native Codegen statement editor, accepts a known-good control and rejects a deliberately wrong control. Authorship is recorded as independent with OMP builder assistance; sealed material is excluded from the proposer projection.

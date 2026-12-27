@@ -85,6 +85,23 @@ module Legion
             { status: :held, reason: :successor_episode_unavailable, error: e.message }
           end
 
+          # Resume a contract trial episode, or durably hold it when the
+          # contract allows no recovery attempts. A rejected repair is
+          # never re-run past its ceiling; the hold is created once and
+          # never deleted.
+          def self.resumed_or_held(job:, root:, recovery_attempts:)
+            request = job.dig(:local_verification, :request)
+            return { status: :held, reason: :invalid_successor_job } unless request.is_a?(Hash)
+
+            rejection = rejected_record(root: root, request: request)
+            if rejection && recovery_attempts.is_a?(Integer) && recovery_attempts.zero?
+              return persist_episode_hold(root: root, reason: :recovery_attempts_exhausted,
+                                          reference: rejection[:reference])
+            end
+
+            continuation(job: job, root: root)
+          end
+
           def self.rejected_record(root:, request:)
             codec = new
             paths = Dir.glob(File.join(root, 'verification-record-*.json'))

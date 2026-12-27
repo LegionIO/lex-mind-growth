@@ -259,6 +259,7 @@ module Legion
             require 'legion/extensions/mind_growth/helpers/successor_comparison'
             require 'legion/extensions/mind_growth/helpers/successor_outcome'
             require 'legion/extensions/mind_growth/runners/monitor'
+            require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
           end
 
           def run_reactor_baseline(trace:, job:)
@@ -284,7 +285,9 @@ module Legion
           # A held trial stays closed and immutable. The scheduler reconciles
           # fresh reader evidence, frees the slot exactly once by reserving
           # the next eligible weakness, and returns the recorded state on
-          # replay, restart or duplicate delivery.
+          # replay, restart or duplicate delivery. The registry-driven path
+          # then selects a registered weakness whose contract has been
+          # independently validated and runs it on the existing worker.
           def reconcile_held_baseline(trace:, job:, root:, held:)
             readers = {
               review_outcomes: Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes,
@@ -297,9 +300,65 @@ module Legion
             trace[:steps] << scheduler.merge(step: :growth_scheduler)
             return terminal_reactor_rejection(trace: trace, reason: scheduler[:reason]).merge(scheduler: scheduler) unless scheduler[:success] == true
 
+            handoff = run_validated_contract(trace: trace, root: root)
+            return handoff if handoff
+
             log.info "operation=run_growth_reactor status=#{scheduler[:status]} " \
                      "weakness=#{scheduler.dig(:state, :reserved, :id)} hold=#{held[:reason]}"
             { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
+          end
+
+          # Registry-driven execution. The reader scheduler keeps reserving
+          # preparation work unchanged; this path selects a registered
+          # weakness whose contract carries an independent validation receipt
+          # and a parent that still matches, binds a fresh trial workspace
+          # next to the held trial, and runs the existing baseline/repair
+          # path for it. No model call is spent before both gates pass.
+          def run_validated_contract(trace:, root:)
+            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
+            return nil if contracts.empty?
+
+            selection = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.eligible_contract(
+              contracts: contracts, root: root
+            )
+            trace[:steps] << { step: :validated_contract_selection, success: selection[:success],
+                               reason: selection[:success] ? nil : selection[:reason],
+                               rejected: selection[:rejected] || [] }
+            return nil unless selection[:success]
+
+            contract = selection.fetch(:contract)
+            trial = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.bind_trial(
+              contract: contract, run_root: root
+            )
+            trace[:steps] << { step: :validated_trial_binding, success: trial[:success],
+                               path: trial[:path], existing: trial[:existing] }
+            return failure(trace, :validated_trial_binding_failed) unless trial[:success]
+
+            validated_job = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.derive_job(
+              contract: contract, sampling: settings.dig(:local_verification, :repair),
+              input_action: settings.dig(:local_verification, :input_action) || 'dispatch'
+            )
+            log.info "operation=run_validated_contract status=bound trial=#{contract[:trial_id]} " \
+                     "weakness=#{contract[:weakness_id]} root=#{trial[:path]}"
+            run_validated_trial(trace: trace, job: validated_job, contract: contract, root: trial.fetch(:path))
+          end
+
+          def run_validated_trial(trace:, job:, contract:, root:)
+            continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resumed_or_held(
+              job: job, root: root,
+              recovery_attempts: contract.dig(:limits, :max_recovery_attempts)
+            )
+            if continuation[:status] == :held
+              log.info "operation=run_validated_contract status=held reason=#{continuation[:reason]} root=#{root}"
+              return { success: true, status: :recorded, trial: { root: root, reason: continuation[:reason] }, trace: trace }
+            end
+
+            active_job = continuation.fetch(:job)
+            Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: root } }) do
+              Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
+                run_baseline_verification(trace: trace)
+              end
+            end
           end
 
           def run_reactor_resume(trace:, growth:, selection:, root:)

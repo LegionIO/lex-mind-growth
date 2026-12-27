@@ -1,0 +1,154 @@
+# frozen_string_literal: true
+
+require 'tmpdir'
+require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+
+RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated contract handoff' do
+  let(:verifier) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification) }
+  let(:repairer) { instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateRepair) }
+  let(:validator) { instance_double(Legion::Extensions::MindGrowth::Contract::Validation) }
+
+  let(:reference) { { kind: 'verification', id: 'a' * 64, record_sha256: 'b' * 64 } }
+  let(:held_value) { { success: false, status: :held, reason: 'continuation_rejected', reference: reference } }
+  let(:eval_id) { 'e' * 64 }
+  let(:generation_id) { 'g' * 64 }
+
+  let(:baseline) do
+    { success: true, status: :baseline_recorded, assessment_status: :failed,
+      evaluation_id: eval_id, replayed: false, qualified: false, approved: false }
+  end
+
+  let(:enrollment_request) { { mode: 'baseline', trial_id: 'native-rsi-041', run_id: 'context' } }
+  let(:enrollment_job) do
+    { canary:             { source: 'operator', objective: 'test' },
+      local_verification: { request: enrollment_request, repair: { enabled: true }, enabled: true, input_action: 'dispatch' } }
+  end
+
+  def write_scheduler_state(root:)
+    state = { schema_version: 1,
+              hold: { reason: :continuation_rejected, reference: reference },
+              closed_identity: nil, inputs: {}, candidates: 1, excluded_observed: [],
+              reserved: { id: '2ea672633ead4548', label: 'Factory#run_pipeline',
+                          contract: :preparation, weakness: {}, rank: 1 },
+              reserved_at: Time.now.to_i }
+    File.binwrite(File.join(root, 'growth-scheduler.json'), Legion::JSON.dump(state))
+  end
+
+  around do |example|
+    Dir.mktmpdir('validated-reactor-') do |dir|
+      @test_dir = File.realpath(dir)
+      @enrolled_root = File.join(@test_dir, 'enrolled')
+      FileUtils.mkdir_p(@enrolled_root, mode: 0o700)
+
+      growth = { enabled: true, autonomous_build: true, base_path: @enrolled_root,
+                 canary: nil,
+                 canary_limits: { max_revisions: 1, output_tokens: 65_536, input_bytes: 131_072, output_bytes: 65_536,
+                                  max_files: 6, max_edits: 16, max_recovery_attempts: 0 },
+                 local_verification: { enabled: true, input_action: 'dispatch',
+                                       repair: { enabled: true, temperature: 0.0, top_p: 1.0 },
+                                       enrollment: { trial_id: 'native-rsi-041', job: enrollment_job,
+                                                     route: { provider: 'vllm', instance: 'helios-0001',
+                                                              model: 'gemma-4-31b-it' } },
+                                       successor: {} },
+                 local_adoption: { enabled: true, worker_id: 'growth-test', mode: 'verified_scope',
+                                   scope_sha256: 'c' * 64,
+                                   rollback: { enabled: false, expected_generation_id: nil } } }
+
+      Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
+    end
+  end
+
+  before do
+    File.binwrite(File.join(@enrolled_root, 'successor-a-held.json'), Legion::JSON.dump(held_value))
+    write_scheduler_state(root: @enrolled_root)
+
+    allow(Legion::Extensions::MindGrowth::Runners::Monitor).to receive(:review_outcomes).and_return(
+      success: false, measured: false, reason: :learning_unavailable, checks: [], recoveries: [],
+      invocation_count: 0, failure_count: 0
+    )
+    allow(Legion::Extensions::MindGrowth::Runners::Monitor).to receive(:review_workflow).and_return(
+      success: false, measured: false, reason: :synapse_unavailable, checks: [], recoveries: []
+    )
+    allow(Legion::Extensions::MindGrowth::Runners::Monitor).to receive(:review_changes).and_return(
+      success: false, measured: false, reason: :eval_unavailable, checks: [], recoveries: [],
+      references: [], eligibility: [], reference_status: :eval_unavailable, historical_checks: [],
+      research: {}
+    )
+
+    allow(Legion::Extensions::MindGrowth::Contract::Validation).to receive(:new).and_return(validator)
+    allow(validator).to receive(:baseline).and_return(status: :reproduced, checks: {}, exit_code: 1)
+    allow(validator).to receive(:repair).and_return(status: :repaired, candidate_sha256: 'c' * 64, checks: {})
+    allow(validator).to receive(:repair).with(
+      hash_including(control: Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial::WRONG_CONTROL)
+    ).and_return(status: :rejected, checks: {})
+
+    allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
+    allow(verifier).to receive(:verify).and_return(baseline)
+
+    Legion::Extensions::MindGrowth::Helpers::LocalAdoption.record_loaded(
+      result: { loaded: false, status: :baseline, pid: Process.pid, generation_id: nil,
+                reference: nil, worker_store_path: @enrolled_root, worker_id: 'growth-test',
+                selection_id: nil, verification_id: nil }
+    )
+  end
+
+  it 'runs the validated contract baseline on the first tick without a model call' do
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+
+    result = described_class.run_growth_cycle
+    expect(result).to include(success: true)
+    expect(result[:verification]).to include(status: :baseline_recorded)
+
+    receipt_path = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.receipt_path(
+      root: @enrolled_root, weakness_id: '709fbb0e391b39d4'
+    )
+    expect(File).to exist(receipt_path)
+
+    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    expect(File).to exist(File.join(trial_root, 'trial-binding.json'))
+
+    state = Legion::JSON.load(File.binread(File.join(@enrolled_root, 'growth-scheduler.json')))
+    expect(state[:reserved][:id]).to eq('2ea672633ead4548')
+    expect(state[:reserved][:contract].to_s).to eq('preparation')
+
+    held = Legion::JSON.load(File.binread(File.join(@enrolled_root, 'successor-a-held.json')))
+    expect(held[:reason]).to eq('continuation_rejected')
+  end
+
+  it 'dispatches exactly one repair on the second tick (replayed baseline)' do
+    described_class.run_growth_cycle
+
+    baseline[:replayed] = true
+    allow(verifier).to receive(:verify).and_return(baseline)
+
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).to receive(:new).and_return(repairer)
+    expect(repairer).to receive(:advance).with(parent: { kind: 'evaluation', id: eval_id })
+                                         .and_return(success: true, status: :revision_generated, generation_id: generation_id,
+                                                     qualified: false, approved: false)
+
+    result = described_class.run_growth_cycle
+    expect(result).to include(success: true)
+  end
+
+  it 'returns recorded without any calls when the trial is durably held' do
+    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    FileUtils.mkdir_p(trial_root, mode: 0o700)
+    File.binwrite(File.join(trial_root, 'successor-a-held.json'),
+                  Legion::JSON.dump(success: false, status: :held, reason: :recovery_attempts_exhausted))
+
+    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts.first
+    Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.bind_trial(contract: contract, run_root: @enrolled_root)
+
+    # Produce the receipt so the gate passes
+    Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.eligible_contract(
+      contracts: [contract], root: @enrolled_root, validator: validator
+    )
+
+    expect(verifier).not_to receive(:verify)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+
+    result = described_class.run_growth_cycle
+    expect(result).to include(success: true, status: :recorded)
+  end
+end
