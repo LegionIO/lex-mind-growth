@@ -17,6 +17,7 @@ jobs:
         {
           "legion-llm":{"repository":"LegionIO/legion-llm","ref":"8263740c5285865868b4b0774245e6f09f5188b0"},
           "legion-mcp":{"repository":"LegionIO/legion-mcp","ref":"92f4017b26706b16f0bc8e3523d62b863231b5e6"},
+          "legion-settings":{"repository":"LegionIO/legion-settings","ref":"2f502096c8ffe9cb75629ae352008a85d6b29f17"},
           "lex-agentic-learning":{"repository":"LegionIO/lex-agentic-learning","ref":"d0cfda8f89fcc4ba80a39f7003842ed1795a5bfd"},
           "lex-agentic-affect":{"repository":"LegionIO/lex-agentic-affect","ref":"fe8fa4dfe6301bcbae78320bbfffe1140426ecd2"},
           "lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"69f8e8e20a75ec472e5ff09ce8447099c99199e1"},

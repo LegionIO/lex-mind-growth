@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.101] - 2026-12-28
+
+### Fixed
+- Require layer-preserving settings overlays so an automatically prepared trial cannot inherit a global startup enrollment's job or sealed case array.
+- Exercise the connected native cycle with the original manager policy loaded into the global settings tree, not only a request overlay.
+- Use the existing settings development checkout and its pinned CI companion for this handoff.
+
 ## [0.3.100] - 2026-12-28
 
 ### Added

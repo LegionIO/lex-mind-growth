@@ -55,8 +55,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       Dir.mkdir(@root, 0o700)
       @hold_path = File.join(@root, 'successor-a-held.json')
       File.write(@hold_path, Legion::JSON.dump(hold))
-      Legion::Settings.with_overlay(extensions: { mind_growth: nil }, codegen: { self_generate: { validation: nil } }) do
-        Legion::Settings.with_overlay(extensions: { mind_growth: manager }, codegen: { self_generate: { validation: validation } }) { example.run }
+      original = Legion::Settings.loader.settings[:extensions][:mind_growth]
+      Legion::Settings.loader.settings[:extensions][:mind_growth] = manager
+      begin
+        Legion::Settings.with_overlay(extensions: { mind_growth: nil }, codegen: { self_generate: { validation: nil } }) do
+          Legion::Settings.with_overlay(extensions: { mind_growth: manager }, codegen: { self_generate: { validation: validation } }) { example.run }
+        end
+      ensure
+        Legion::Settings.loader.settings[:extensions][:mind_growth] = original
       end
     end
   end

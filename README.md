@@ -1595,7 +1595,7 @@ credit. Transfer resolves the frozen enrollment rather than a derived B request
 ID, and supplies the real public source to the repairer.
 
 The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.47 and
-Exec 0.1.23. CI pins their exact tested revisions. Native controls exercise
+Exec 0.1.23 and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls exercise
 preparation, independent review, cold G0/G1, nine blinded C executions, cold G2,
 restart, rollback and terminal-slot release. Deterministic test transports are
 not evidence of a model-generated improvement. This profile is trial-only:

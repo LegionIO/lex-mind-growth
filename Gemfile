@@ -18,6 +18,7 @@ companions = File.expand_path('.ci-dependencies', __dir__)
 {
   'legion-llm'           => '../../legion-llm',
   'legion-mcp'           => '../../legion-mcp',
+  'legion-settings'      => '../../legion-settings',
   'lex-agentic-affect'   => '../lex-agentic-affect',
   'lex-agentic-learning' => '../lex-agentic-learning',
   'lex-agentic-self'     => '../lex-agentic-self',
