@@ -17,10 +17,12 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Settings::Helper
 
-          def initialize(root:, cases:, stores:, **)
+          def initialize(root:, cases:, stores:, case_controls: nil, transfer_repair_opts: {}, **)
             @root = root
             @cases = cases
-            @reader = CheckComparisonExecutionReader.new(cases: cases, stores: stores)
+            @case_controls = case_controls
+            @transfer_repair_opts = transfer_repair_opts
+            @reader = CheckComparisonExecutionReader.new(cases: cases, stores: stores, transfer_repair_opts: transfer_repair_opts)
           end
 
           def freeze(plan:, **)
@@ -61,8 +63,21 @@ module Legion
           private
 
           def sealed_data_for(case_id:)
-            cases = settings.dig(:local_verification, :successor, :cases) ||
-                    settings.dig(:local_verification, :enrollment, :cases) || @cases
+            if @case_controls
+              row = @case_controls.find { |item| item[:case_id] == case_id }
+              return row && row[:sealed_data_file]
+            end
+
+            settings_cases = settings.dig(:local_verification, :successor, :cases) ||
+                             settings.dig(:local_verification, :enrollment, :cases)
+            # Prefer settings cases when the case_id exists there; otherwise
+            # fall through to the constructor-supplied cases so confirmation
+            # panels can resolve their own sealed_data documents.
+            cases = if settings_cases.is_a?(Array) && settings_cases.any? { |item| item[:case_id] == case_id }
+                      settings_cases
+                    else
+                      @cases
+                    end
             row = cases.find { |item| item[:case_id] == case_id } if cases.is_a?(Array)
             row && row[:sealed_data_file]
           end

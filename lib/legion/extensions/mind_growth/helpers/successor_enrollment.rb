@@ -359,6 +359,25 @@ module Legion
             { package_root: root, manifest: manifest, feature_set: manifest.fetch(:feature_set, FEATURE_SET), transfer_root: transfer }
           end
 
+          # Confirmation is opt-in at package freeze. Never borrow a rule or
+          # manufacture cases from another profile.
+          def self.retention_materials(enrollment:)
+            resolved = resolve_package(trial_id: enrollment.fetch(:trial_id), enrollment: enrollment)
+            loader = new
+            loader.instance_variable_set(:@package_root, resolved.fetch(:package_root))
+            loader.instance_variable_set(:@enrollment, enrollment)
+            pin = resolved.dig(:manifest, :retention, :rule_file)
+            raise ArgumentError, 'selected package has no pinned retention rule' unless pin
+
+            rule_pin = loader.send(:control_pin, file: pin)
+            rule = loader.json_load(File.binread(rule_pin.fetch(:path)))
+            raise ArgumentError, 'invalid selected retention rule' unless rule.is_a?(Hash)
+
+            rows = resolved.dig(:manifest, :confirmation_cases)
+            cases = (loader.send(:sealed_cases, rows: rows) if rule.dig(:winner_confirmation, :planned) == true && rows.is_a?(Array) && !rows.empty?)
+            resolved.merge(rule: rule, rule_pin: rule_pin, cases: cases)
+          end
+
           def build(configured:, defaults:, contract: nil, **)
             @enrollment = configured.dig(:local_verification, :enrollment)
             return defaults unless @enrollment.is_a?(Hash) && configured[:enabled] != false &&

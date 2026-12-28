@@ -88,21 +88,21 @@ module Legion
             def assemble(definition:, weakness:, parents:, grounding:, revision:, route:, limits:, trial_id:)
               files = {}
               manifest = copy(value: definition.fetch(:manifest))
-              manifest.merge!(schema_version: 2, feature_set: definition.fetch(:feature_set), route: copy(value: route), limits: copy(value: limits))
+              manifest.merge!(schema_version: 2, trial_id: trial_id, feature_set: definition.fetch(:feature_set),
+                              route: copy(value: route), limits: copy(value: limits))
               feature = definition.fetch(:features).fetch('context')
               identity = Legion::Extensions::MindGrowth::Contract::Author.weakness_id(
                 owner: feature.fetch(:owner), method: feature.fetch(:method), repository: definition.fetch(:repository)
               )
-              manifest[:trial_id] = trial_id
               manifest[:weakness] = feature.slice(:owner, :method, :path).merge(
                 id: identity, label: "#{feature.fetch(:owner)}##{feature.fetch(:method)}", base_revision: revision,
                 objective: definition.fetch(:roles).fetch(:context).fetch(:objective),
                 evidence: { kind: 'observed_operation', observed: copy(value: weakness) }
               )
               manifest[:proposer_policy] = { may_author: false, may_alter: false, may_select: false }
-              manifest[:parent_provenance] = { checkout_revision: revision, original_a_sha256: sha(bytes: parents.fetch(:context)),
-                                               frozen_a_sha256: sha(bytes: parents.fetch(:context)),
-                                               preparation_assistance: definition.fetch(:assistance) }
+              parent_sha256 = sha(bytes: parents.fetch(:context))
+              manifest[:parent_provenance] = { checkout_revision: revision, original_a_sha256: parent_sha256,
+                                               frozen_a_sha256: parent_sha256, preparation_assistance: definition.fetch(:assistance) }
               manifest[:input_comparison] = copy(value: definition.fetch(:input_comparison)).merge(
                 parent_revision: revision,
                 source_files:    %i[context feedback].map do |role|
@@ -114,10 +114,21 @@ module Legion
                 manifest[role] = section
                 [role, partition]
               end
+              manifest[:context][:verification_dependencies_file] = feedback_dependency(definition: definition, parents: parents, files: files)
               manifest[:cases] = case_materials(definition: definition, files: files)
               manifest[:case_identities] = manifest[:cases].map { |entry| entry.fetch(:case_id) }
               manifest[:preparation] = preparation_materials(definition: definition, grounding: grounding, expected: expected, files: files)
+              confirmation = confirmation_materials(definition: definition, files: files, existing_case_ids: manifest[:case_identities])
+              manifest[:confirmation_cases] = confirmation if confirmation
               { manifest: manifest, files: files }
+            end
+
+            def feedback_dependency(definition:, parents:, files:)
+              feedback = definition.fetch(:features).fetch('feedback')
+              dependency = { schema_version:   1,
+                             readonly_sources: [{ path: feedback.fetch(:path), sha256: sha(bytes: parents.fetch(:feedback)),
+                                                  source: parents.fetch(:feedback) }] }
+              store_json(files: files, path: 'a/verification_dependencies.json', value: dependency)
             end
 
             def role_materials(role:, definition:, parent:, revision:, files:)
@@ -125,7 +136,7 @@ module Legion
               feature = definition.fetch(:features).fetch(role.to_s)
               prefix = role == :context ? 'a' : 'b'
               selector = selected_statement(parent: parent, feature: feature, original: recipe.fetch(:original))
-              scope = role_scope(definition: definition, feature: feature, recipe: recipe, parent: parent,
+              scope = role_scope(role: role, definition: definition, feature: feature, recipe: recipe, parent: parent,
                                  revision: revision, selector: selector)
               controls = role_controls(selector: selector, recipe: recipe)
               section = role_section(prefix: prefix, parent: parent, scope: scope, controls: controls, recipe: recipe, files: files)
@@ -135,11 +146,13 @@ module Legion
               [section, partition]
             end
 
-            def role_scope(definition:, feature:, recipe:, parent:, revision:, selector:)
-              { source: 'operator', repository: definition.fetch(:repository), base_revision: revision,
-                objective: recipe.fetch(:objective), target: feature.slice(:owner, :method, :path).merge(line: selector.fetch(:line)),
-                files: [{ path: feature.fetch(:path), sha256: sha(bytes: parent) }],
-                allowed_statement_lines: [selector.fetch(:line)], structural_symbol_keys: recipe.fetch(:structural_symbol_keys) }
+            def role_scope(role:, definition:, feature:, recipe:, parent:, revision:, selector:)
+              scope = { source: 'operator', repository: definition.fetch(:repository), base_revision: revision,
+                        objective: recipe.fetch(:objective), target: feature.slice(:owner, :method, :path).merge(line: selector.fetch(:line)),
+                        files: [{ path: feature.fetch(:path), sha256: sha(bytes: parent) }],
+                        allowed_statement_lines: [selector.fetch(:line)], structural_symbol_keys: recipe.fetch(:structural_symbol_keys) }
+              scope[:comparison] = 'static_public_interface' if role == :feedback
+              scope
             end
 
             def role_controls(selector:, recipe:)
@@ -221,6 +234,27 @@ module Legion
                 result = copy(value: entry.fetch(:metadata)).merge(case_id: entry.fetch(:case_id))
                 entry.fetch(:files).each do |name, material|
                   result[name] = store(files: files, path: "transfer/#{entry.fetch(:case_id)}/#{material.fetch(:path)}", bytes: material.fetch(:bytes))
+                end
+                result
+              end
+            end
+
+            # Optional confirmation panel for future packages. Never invents
+            # cases for historical packages that lack them.
+            def confirmation_materials(definition:, files:, existing_case_ids:)
+              confirmation = definition[:confirmation_cases]
+              return unless confirmation.is_a?(Array) && !confirmation.empty?
+
+              ids = confirmation.map { |entry| entry.fetch(:case_id) }
+              unless ids.uniq.size == ids.size && !ids.intersect?(existing_case_ids)
+                raise ArgumentError,
+                      'confirmation cases must be unique and disjoint from transfer cases'
+              end
+
+              confirmation.map do |entry|
+                result = copy(value: entry.fetch(:metadata)).merge(case_id: entry.fetch(:case_id))
+                entry.fetch(:files).each do |name, material|
+                  result[name] = store(files: files, path: "confirmation/#{entry.fetch(:case_id)}/#{material.fetch(:path)}", bytes: material.fetch(:bytes))
                 end
                 result
               end

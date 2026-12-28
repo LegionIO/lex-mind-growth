@@ -7,6 +7,7 @@ require 'open3'
 require 'legion/extensions/codegen/helpers/statement_editor'
 require 'legion/extensions/mind_growth/contract/template_catalog'
 require 'legion/extensions/mind_growth/contract/validation'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
 RSpec.describe Legion::Extensions::MindGrowth::Contract::TemplateCatalog do
   let(:editor_class) { Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor } }
@@ -104,8 +105,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::TemplateCatalog do
 
   # Sealed fixture cases discriminate fractional results from truncation.
   def transfer_cases
+    check_suffixes = %w[a b]
     [
-      { input: [{ status: :passed }], expected_ratio: 1 },
+      { input: [{ status: :passed }, { status: :failed }], expected_ratio: 0.5 },
       { input: [{ status: :passed }, { status: :failed }, { status: :failed }], expected_ratio: 1.0 / 3 },
       { input: [{ status: :passed }, { status: :passed }, { status: :failed }], expected_ratio: 2.0 / 3 }
     ].each_with_index.map do |tc, idx|
@@ -122,23 +124,34 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::TemplateCatalog do
       RUBY
       tc_spec = <<~RUBY
         # frozen_string_literal: true
-        candidate = File.expand_path(ENV.fetch('GROWTH_CANDIDATE_B') { ENV.fetch('GROWTH_CANDIDATE_A') })
-        eval(File.binread(candidate), TOPLEVEL_BINDING, candidate) # rubocop:disable Security/Eval
+        require_relative '../generated'
 
         RSpec.describe '#{cid} sealed transfer' do
           it('#{cid}.a') do
-            result = TemplateCatalogTestB.summarize(entries: #{tc[:input].inspect})
+            result = #{cid.upcase}.call(#{tc[:input].inspect})
             expect(result[:ratio]).to eq(#{tc[:expected_ratio]})
           end
           it('#{cid}.b') do
-            result = TemplateCatalogTestB.summarize(entries: [{ status: :passed }, { status: :passed }])
+            result = #{cid.upcase}.call([{ status: :passed }, { status: :passed }])
             expect(result[:ratio]).to eq(1)
           end
         end
       RUBY
-      { case_id: cid, metadata: { owner: cid.upcase, method: 'call' },
-        files: { source_file: { path: 'source.rb', bytes: src },
-                 spec_file:   { path: 'spec.rb', bytes: tc_spec } } }
+      checks = check_suffixes.each_with_index.map do |suffix, index|
+        native_id = "./spec/generated_spec.rb[1:#{index + 1}]"
+        { check_id: "#{cid}.#{suffix}", native_rspec_id: native_id,
+          opaque_example_id: sha(Legion::JSON.dump([sha(tc_spec), native_id])) }
+      end
+      scope = { source: 'operator', objective: 'Preserve counts and fractional pass ratios.',
+                files: [{ path: 'source.rb', sha256: sha(src) }] }
+      { case_id: cid, metadata: { owner: cid.upcase, method: 'call', source_path: 'source.rb' },
+        files: { source_file:      { path: 'source.rb', bytes: src },
+                 spec_file:        { path: 'spec.rb', bytes: tc_spec },
+                 prelude_file:     { path: 'setup.preload.rb', bytes: prelude },
+                 scope_file:       { path: 'scope.json', bytes: Legion::JSON.dump(scope) },
+                 mapping_file:     { path: 'mapping.json', bytes: Legion::JSON.dump({ required_checks: checks }) },
+                 control_file:     { path: 'control.json', bytes: Legion::JSON.dump({ required_examples: checks.size }) },
+                 sealed_data_file: { path: 'sealed.json', bytes: Legion::JSON.dump(tc) } } }
     end
   end
 
@@ -237,7 +250,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::TemplateCatalog do
 
     let(:definition) { build_definition(source_root: @source_root) }
     let(:builder) { test_builder(definition) }
-    let(:route) { { provider: 'test', instance: 'local', model: 'fixture' } }
+    let(:route) { { provider: 'vllm', instance: 'local', model: 'fixture' } }
     let(:limits) { { input_bytes: 131_072, output_tokens: 65_536, max_revisions: 1, max_recovery_attempts: 0 } }
     let(:trial_id) { 'growth-prepared-test-abc123' }
     let(:weakness) do
@@ -276,6 +289,38 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::TemplateCatalog do
       expect(prep[:expected][:feedback][:failed]).not_to be_empty
       expect(prep[:expected][:feedback][:retained]).not_to be_empty
       expect(manifest[:cases].size).to eq(3)
+    end
+
+    it 'enrolls a materialized package with both scoped targets and its exact readonly dependency' do
+      entry = definition.slice(:id, :feature_set, :repository, :features).merge(builder: builder)
+      stub_const("#{described_class}::ENTRIES", [entry].freeze)
+      installed = double('installed template fixture', full_gem_path: @source_root)
+      allow(Gem.loaded_specs).to receive(:[]).and_call_original
+      allow(Gem.loaded_specs).to receive(:[]).with('template-catalog').and_return(installed)
+      package = File.join(@source_root, 'package')
+      materialized[:files].each do |path, bytes|
+        destination = File.join(package, path)
+        FileUtils.mkdir_p(File.dirname(destination), mode: 0o700)
+        File.binwrite(destination, bytes)
+      end
+      manifest_path = File.join(package, 'manifest.json')
+      File.binwrite(manifest_path, Legion::JSON.dump(materialized[:manifest]))
+      registry = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial
+      contract = registry.registered_contract(manifest_path: manifest_path, gem_root: @source_root)
+      enrolled = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(
+        contract: contract, root: @source_root,
+        configured: { enabled: true, autonomous_build: true, local_verification: { input_action: 'preview' } }
+      )
+      context = enrolled.dig(:local_verification, :enrollment, :job)
+      feedback = enrolled.dig(:local_verification, :successor)
+      descriptor = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new
+      a_scope = context.dig(:local_verification, :repair, :scope)
+      b_scope = feedback.dig(:repair, :scope)
+      expect(descriptor.descriptors(sources: { 'lib/test_a.rb' => source_a }, scope: a_scope).first[:method]).to eq('classify')
+      expect(descriptor.descriptors(sources: { 'lib/test_b.rb' => source_b }, scope: b_scope).first[:method]).to eq('summarize')
+      dependency = Legion::JSON.load(File.binread(context.dig(:local_verification, :request, :verification_dependencies_path)))
+      expect(dependency).to eq(schema_version: 1, readonly_sources: [{ path: 'lib/test_b.rb', sha256: sha(source_b), source: source_b }])
+      expect(feedback[:cases].map { |row| row[:case_id] }).to eq(%w[tc1 tc2 tc3])
     end
 
     it 'reproduces the A fixture weakness on parent bytes in a child process' do

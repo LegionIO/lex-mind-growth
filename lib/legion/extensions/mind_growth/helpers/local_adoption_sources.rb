@@ -66,6 +66,17 @@ module Legion
             @source_set_authority ||= Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
           end
 
+          # An archived transition keeps the scope that independently approved
+          # it. A later contract's scopes govern new edits, not prior ancestry.
+          def source_archive_engine(manifest:)
+            authorities = ApprovedSourceSet.canonical(manifest.fetch(:authorities))
+            scopes = source_set_features.filter_map do |role, feature|
+              descriptor = authorities.fetch(feature[:path])
+              [role, descriptor.fetch('scope_sha256')] if descriptor['kind'] == 'verified'
+            end.to_h
+            ApprovedSourceSet.new(feature_set: @policy[:feature_set], source_scopes: scopes, authority: source_set_authority)
+          end
+
           def select_source_set(verification_id:)
             locked do
               previous = selection
@@ -188,7 +199,9 @@ module Legion
                              manifest.dig(:source_set, :transition, :verification_id) == manifest[:verification_id]
                         source_set_reject!('Invalid generation parent binding')
                       end
-                      source_set_engine.verify(manifest: manifest[:source_set], sources: read_source_tree(id: manifest[:generation_id]), base: base)
+                      source_archive_engine(manifest: manifest[:source_set]).verify(
+                        manifest: manifest[:source_set], sources: read_source_tree(id: manifest[:generation_id]), base: base
+                      )
                     else
                       legacy_source_set(manifest: manifest)
                     end
@@ -354,8 +367,12 @@ module Legion
             end
 
             source_set_features.each_value do |feature|
-              namespace = Legion::Extensions::MindGrowth::Helpers
-              raise SecurityError, 'Growth source is already bound' if namespace.const_defined?(feature[:owner].split('::').last, false)
+              owner = feature[:owner].split('::').reject(&:empty?).reduce(Object) do |namespace, name|
+                break unless namespace.is_a?(Module) && namespace.const_defined?(name, false)
+
+                namespace.const_get(name, false)
+              end
+              raise SecurityError, 'Growth source is already bound' if owner
             end
             manifest = source_set_manifest(pointer: pointer)
             paths = source_set_load_paths(manifest: manifest)
@@ -384,7 +401,9 @@ module Legion
             # present under this root. Ordinary Ruby require owns its cache.
             root = File.join(source_tree_path(id: manifest[:generation_id]), 'lib')
             $LOAD_PATH.unshift(root) unless $LOAD_PATH.include?(root)
-            require context_path.delete_prefix('lib/').delete_suffix('.rb')
+            source_set_features.each_value do |feature|
+              require feature[:path].delete_prefix('lib/').delete_suffix('.rb')
+            end
           end
 
           def source_set_load_paths(manifest:)

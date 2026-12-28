@@ -33,14 +33,9 @@ module Legion
               raise IOError, 'Invalid recovery lock' unless lock.flock(File::LOCK_EX)
 
               @state = File.exist?(@path) ? read_record(path: @path) : {}
-              if @state[:terminal]
-                if fresh_episode_eligible?(loaded: loaded)
-                  append_history
-                  @state = {}
-                  next advance_locked(loaded: loaded)
-                end
-                next result
-              end
+              # A completed drill belongs to this trial. A later improvement
+              # gets its own trial root; it cannot replace these observations.
+              next result if @state[:terminal]
 
               advance_locked(loaded: loaded)
             end
@@ -312,32 +307,6 @@ module Legion
             raise IOError, 'Invalid recovery record' unless record.is_a?(Hash)
 
             record
-          end
-
-          def fresh_episode_eligible?(loaded:)
-            return false unless @state[:status] == 'recovered'
-            return false unless valid_loaded_worker?(loaded: loaded)
-
-            selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
-            return false unless selection.is_a?(Hash) && selection[:success] == true && checksum?(selection[:generation_id])
-            return false unless loaded[:parent_generation_id] == selection[:generation_id]
-
-            identity = loaded.slice(:reference, :verification_id, :source_set_sha256)
-            !(@state[:successor] && @state[:successor] == identity)
-          rescue StandardError => _e
-            false
-          end
-
-          def checksum?(value) = value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
-
-          def append_history
-            history_path = File.join(@root, 'successor-recovery-history.jsonl')
-            line = json_dump(@state.merge(history_recorded_at: ::Time.now.utc.iso8601))
-            File.open(history_path, File::RDWR | File::CREAT | File::APPEND | File::NOFOLLOW, 0o600) do |file|
-              file << line << "\n"
-              file.flush
-              file.fsync
-            end
           end
 
           def persist

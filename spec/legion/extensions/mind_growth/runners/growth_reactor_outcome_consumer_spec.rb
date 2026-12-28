@@ -130,6 +130,33 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthReactor, 'outcome 
     expect(action[:missing]).to include(:progress, :recursion_evidence, :trial_verdict)
   end
 
+  it 'resumes an unfinished confirmation panel instead of admitting another proposal' do
+    result = { success: true, status: :recovered, terminal: true,
+               retention: { success: true, status: :pending, reason: :confirmation_in_progress } }
+
+    expect(reactor.consume(result: result, selection: selection))
+      .to include(next_action: :resume, slot: :confirmation, wake_up: :actor_tick)
+    expect(events.last).to include(classification: 'retention')
+  end
+
+  it 'requests a cold retained parent and yields to distinct work when retention is declined' do
+    retained = { success: true, status: :recovered, terminal: true,
+                 retention: { success: true, decision: 'retained', activation: { generation_id: generation_id } } }
+    expect(reactor.consume(result: retained, selection: selection))
+      .to include(next_action: :resume, slot: :retained_parent, parent_generation_id: generation_id, wake_up: :cold_worker_loaded)
+
+    declined = retained.merge(retention: { success: true, decision: 'declined', reason: 'regression' })
+    expect(reactor.consume(result: declined, selection: selection))
+      .to include(next_action: :admit_other_work, parent: :active_selection, reason: 'regression')
+  end
+
+  it 'does not treat failed retention authentication as a retained parent or fresh proposal budget' do
+    result = { success: true, status: :recovered, terminal: true,
+               retention: { success: false, status: :rejected, reason: :recovery_not_verified } }
+    expect(reactor.consume(result: result, selection: selection))
+      .to include(next_action: :yield_worker, reason: :recovery_not_verified)
+  end
+
   # ── Permanent regression: terminal replay with eligible work ───────
 
   it 'does not replay a stale terminal when a new eligible selection is active' do

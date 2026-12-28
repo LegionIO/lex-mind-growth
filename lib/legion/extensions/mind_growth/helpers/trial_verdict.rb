@@ -3,168 +3,204 @@
 require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/successor_enrollment'
+require 'legion/extensions/mind_growth/helpers/successor_outcome'
+require 'legion/extensions/mind_growth/helpers/successor_confirmation'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
-        # The frozen trial verdict. Eval owns this receipt: it records the
-        # scored result of one successor trial against the frozen retention
-        # rule, bound to the same parent and exact implementation digests that
-        # the durable retention decision later consumes. A verdict is written
-        # once and never rewritten; retention cannot change it.
+        # A retention projection of native receipts, never an alternative Eval
+        # scorer. The original three-case result remains a separate immutable
+        # outcome even when the additional panel cannot justify retention.
         class TrialVerdict
-          include Legion::JSON::Helper
-          include Legion::Logging::Helper
-
           VERDICT_RECEIPT = 'trial-verdict.json'
-          OUTCOMES = %w[win no_win].freeze
           DIGEST = /\A[0-9a-f]{64}\z/
           BOOLEANS = [true, false].freeze
+          PASS_KEYS = %i[subject_passed g0_passed unchanged_passed].freeze
 
           class << self
             include Legion::JSON::Helper
             include Legion::Logging::Helper
 
-            def freeze!(root:, rule_digest:, parent:, subject_implementation_sha256:, # rubocop:disable Metrics/ParameterLists
-                        control_implementation_sha256:, case_results:, route:, limits:,
-                        winner_panel: nil, assistance_cost: nil, owner: 'eval')
-              return rejected(:invalid_rule_digest) unless checksum?(rule_digest)
-              return rejected(:invalid_parent) unless parent_reference?(parent)
-              return rejected(:invalid_implementation_digest) unless checksum?(subject_implementation_sha256) &&
-                                                                     checksum?(control_implementation_sha256)
-              return rejected(:invalid_route) unless valid_route?(route)
-              return rejected(:invalid_limits) unless valid_limits?(limits)
+            def freeze!(root:, parent:, enrollment:)
+              root = authenticated_root(root: root)
+              return rejected(:invalid_workspace) unless root
+              return rejected(:verdict_already_frozen) if File.exist?(File.join(root, VERDICT_RECEIPT))
 
-              native = validate_native(case_results: case_results)
-              return native unless native[:success]
+              payload = native_payload(root: root, parent: parent, enrollment: enrollment)
+              return rejected(:native_evidence_unavailable) unless payload
 
-              panel = validate_panel(winner_panel: winner_panel)
-              return panel unless panel[:success]
-
-              bounds = validate_bounds(assistance_cost: assistance_cost, limits: limits)
-              return bounds unless bounds[:success]
-
-              outcome = native[:passed] && panel[:passed] && bounds[:passed] ? 'win' : 'no_win'
-
-              payload = {
-                schema_version: 1, owner: owner, rule_digest: rule_digest, parent: parent,
-                subject_implementation_sha256: subject_implementation_sha256,
-                control_implementation_sha256: control_implementation_sha256,
-                case_results: case_results, winner_panel: winner_panel,
-                assistance_cost: assistance_cost, route: route, limits: limits, outcome: outcome
-              }
-              payload[:verdict_id] = Digest::SHA256.hexdigest(json_dump(payload))
-
-              root_path = ::File.realpath(root)
-              path = ::File.join(root_path, VERDICT_RECEIPT)
-              return rejected(:verdict_already_frozen) if ::File.exist?(path)
-
-              ::File.open(path, ::File::WRONLY | ::File::CREAT | ::File::EXCL | ::File::NOFOLLOW, 0o600) do |file|
+              payload[:verdict_id] = digest(value: payload)
+              path = File.join(root, VERDICT_RECEIPT)
+              File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o400) do |file|
                 file.write(json_dump(payload))
                 file.flush
                 file.fsync
               end
-              { success: true, status: :frozen, outcome: outcome, verdict_id: payload[:verdict_id],
-                verdict_sha256: Digest::SHA256.file(path).hexdigest, path: path }
-            rescue Errno::EEXIST => e
-              handle_exception(e, level: :warn, operation: :freeze_trial_verdict)
-              rejected(:verdict_already_frozen)
-            rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError => e
-              handle_exception(e, level: :warn, operation: :freeze_trial_verdict)
+              File.open(root, File::RDONLY, &:fsync)
+              payload.merge(success: true, status: :frozen, path: path, verdict_sha256: Digest::SHA256.file(path).hexdigest)
+            rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError => e
+              handle_exception(e, level: :warn, operation: :freeze_native_trial_verdict)
               rejected(:verdict_unavailable)
             end
 
-            def read(root:)
-              root_path = ::File.realpath(root)
-              path = ::File.join(root_path, VERDICT_RECEIPT)
-              return nil unless ::File.file?(path) && ::File.realpath(path) == path
+            def read(root:, parent:, enrollment:)
+              root = authenticated_root(root: root)
+              return unless root
 
-              payload = json_load(::File.binread(path))
-              return nil unless payload.is_a?(Hash) && OUTCOMES.include?(payload[:outcome]) && checksum?(payload[:verdict_id])
+              path = File.join(root, VERDICT_RECEIPT)
+              return unless File.file?(path) && File.realpath(path) == path
 
-              payload.merge(verdict_sha256: Digest::SHA256.file(path).hexdigest)
-            rescue IOError, SystemCallError, Legion::JSON::ParseError => _e
+              bytes = File.binread(path)
+              value = json_load(bytes)
+              return unless value.is_a?(Hash) && value[:schema_version] == 2 &&
+                            checksum?(value[:verdict_id]) && value[:verdict_id] == digest(value: value.except(:verdict_id))
+
+              native = native_payload(root: root, parent: parent, enrollment: enrollment)
+              return unless native && value.except(:verdict_id) == native
+
+              value.merge(verdict_sha256: Digest::SHA256.hexdigest(bytes))
+            rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError => e
+              handle_exception(e, level: :warn, operation: :read_native_trial_verdict)
               nil
-            end
-
-            def intact?(root:, verdict_sha256:)
-              return false unless checksum?(verdict_sha256)
-
-              verdict = read(root: root)
-              verdict.is_a?(Hash) && verdict[:verdict_sha256] == verdict_sha256
             end
 
             private
 
+            def authenticated_root(root:)
+              path = File.realpath(root)
+              workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+              path if workspace[:success] && workspace[:path] == path
+            end
+
+            def native_payload(root:, parent:, enrollment:)
+              return unless parent.is_a?(Hash) && parent.keys.sort == %i[id kind record_sha256] &&
+                            parent[:kind] == 'evaluation' && checksum?(parent[:id]) && checksum?(parent[:record_sha256])
+
+              materials = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.retention_materials(enrollment: enrollment)
+              winner = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: root).winner(parent: parent)
+              return unless winner[:success] && winner[:promotable] && winner[:status].to_s == 'win'
+
+              panel = Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.new(root: root).read(parent: parent, enrollment: enrollment)
+              return unless panel.is_a?(Hash) && panel[:rule] == materials[:rule] && panel[:rule_pin] == materials[:rule_pin]
+
+              rule = materials.fetch(:rule)
+              assessment = assess_panel(panel: panel, materials: materials, winner: winner, parent: parent, enrollment: enrollment)
+              return unless assessment
+
+              {
+                schema_version: 2, parent: parent, enrollment: enrollment.slice(:trial_id, :package_root, :package_sha256),
+                rule: rule, rule_pin: materials.fetch(:rule_pin),
+                native_outcome: winner.slice(:plan_id, :scorecard_id, :decision_id, :qualification_id, :reference, :candidate_sha256).merge(status: 'win'),
+                confirmation: panel.slice(:reference, :case_results, :implementations, :native, :costs),
+                confirmation_status: panel[:status].to_s,
+                outcome: assessment.fetch(:outcome), retention_eligible: assessment.fetch(:eligible),
+                reason: assessment.fetch(:reason)
+              }
+            end
+
+            def assess_panel(panel:, materials:, winner:, parent:, enrollment:)
+              unless panel[:status].to_s == 'scored'
+                return unless %w[unavailable unassessed].include?(panel[:status].to_s)
+
+                return { outcome: 'win', eligible: false, reason: panel[:reason].to_s }
+              end
+              return unless scored_panel_valid?(panel: panel, winner: winner, parent: parent, enrollment: enrollment)
+
+              rule = materials.fetch(:rule)
+              return unless valid_panel_rows?(panel: panel, rule: rule)
+
+              score_panel(panel: panel, rule: rule)
+            end
+
+            def scored_panel_valid?(panel:, winner:, parent:, enrollment:)
+              panel[:success] == true && panel[:parent] == parent && panel[:trial_id] == enrollment[:trial_id] &&
+                valid_panel_reference?(panel: panel) && valid_implementations?(panel: panel, winner: winner) &&
+                valid_panel_native_ids?(panel: panel, winner: winner)
+            end
+
+            def valid_panel_reference?(panel:)
+              ref = panel[:reference]
+              ref.is_a?(Hash) && ref[:kind] == 'successor_confirmation' &&
+                checksum?(ref[:id]) && checksum?(ref[:record_sha256])
+            end
+
+            def valid_panel_native_ids?(panel:, winner:)
+              native = panel[:native]
+              native.is_a?(Hash) && %w[win tie loss].include?(native[:status].to_s) &&
+                %i[plan_id scorecard_id decision_id].all? { |key| checksum?(native[key]) && native[key] != winner[key] }
+            end
+
+            def score_panel(panel:, rule:)
+              rows = panel.fetch(:case_results)
+              subject = rows.count { |row| row[:subject_passed] }
+              margin = [2, rule.dig(:winner_confirmation, :min_case_lead_per_control)].max
+              net = %i[g0_passed unchanged_passed].all? { |key| subject - rows.count { |row| row[key] } >= margin }
+              reason = panel_failure_reason(rows: rows, net: net, panel: panel, rule: rule)
+              { outcome: reason ? 'no_win' : 'win', eligible: reason.nil?, reason: reason || 'both_stages_verified' }
+            end
+
+            def panel_failure_reason(rows:, net:, panel:, rule:)
+              if rows.any? { |row| row[:protected_losses].positive? }
+                'regression'
+              elsif !net || panel.dig(:native, :status).to_s != 'win'
+                'margin_missed'
+              else
+                cost_reason(costs: panel[:costs], bounds: rule[:assistance_cost_bounds])
+              end
+            end
+
+            def valid_implementations?(panel:, winner:)
+              implementations = panel[:implementations]
+              implementations.is_a?(Hash) && implementations.keys.sort == %i[g0 subject unchanged] &&
+                implementations.values.all? { |row| row.is_a?(Hash) && row[:reference].is_a?(Hash) && checksum?(row[:sha256]) } &&
+                implementations[:subject] == { reference: winner[:reference], sha256: winner[:candidate_sha256] }
+            end
+
+            def valid_panel_rows?(panel:, rule:)
+              rows = panel[:case_results]
+              return false unless valid_panel_rule_shape?(rule: rule, rows: rows)
+              return false unless rows.all? { |row| valid_panel_row?(row: row) }
+
+              expected = rule.dig(:winner_confirmation, :additional_case_ids)
+              rows.map { |row| row[:case_id] }.sort == expected.sort
+            end
+
+            def valid_panel_rule_shape?(rule:, rows:)
+              expected = rule.dig(:winner_confirmation, :additional_case_ids)
+              native = rule.dig(:native_path, :sealed_case_ids)
+              rule.dig(:winner_confirmation, :planned) == true &&
+                expected.is_a?(Array) && expected.size == 20 && expected.uniq.size == 20 &&
+                native.is_a?(Array) && native.size == 3 && native.uniq.size == 3 &&
+                !expected.intersect?(native) && rows.is_a?(Array) && rows.size == 20 &&
+                rule.dig(:winner_confirmation, :min_case_lead_per_control).is_a?(Integer) &&
+                rule.dig(:winner_confirmation, :protected_losses_allowed).zero? &&
+                rule.dig(:winner_confirmation, :blind_assignment) == true
+            end
+
+            def valid_panel_row?(row:)
+              row.is_a?(Hash) && row[:case_id].is_a?(String) &&
+                PASS_KEYS.all? { |key| BOOLEANS.include?(row[key]) } &&
+                row[:protected_losses].is_a?(Integer) && row[:protected_losses] >= 0
+            end
+
+            def cost_reason(costs:, bounds:)
+              return 'incomplete_evidence' unless costs.is_a?(Hash) && bounds.is_a?(Hash)
+              return 'incomplete_evidence' unless %i[output_tokens max_output_tokens max_revisions provider_calls].all? do |key|
+                costs[key].is_a?(Integer) && costs[key] >= 0
+              end
+              return 'incomplete_evidence' unless %i[max_output_tokens max_revisions].all? { |key| bounds[key].is_a?(Integer) && bounds[key] >= 0 }
+
+              'bounds_exceeded' if costs[:output_tokens] > bounds[:max_output_tokens] ||
+                                   costs[:max_revisions] > bounds[:max_revisions]
+            end
+
             def checksum?(value) = value.is_a?(String) && value.match?(DIGEST)
-
-            def parent_reference?(value)
-              value.is_a?(Hash) && value[:kind] == 'evaluation' && checksum?(value[:id]) && checksum?(value[:record_sha256])
-            end
-
-            def valid_route?(route)
-              route.is_a?(Hash) && route[:provider].is_a?(String) && !route[:provider].empty? &&
-                route[:instance].is_a?(String) && !route[:instance].empty? &&
-                route[:model].is_a?(String) && !route[:model].empty?
-            end
-
-            def valid_limits?(limits)
-              limits.is_a?(Hash) && limits[:output_tokens].is_a?(Integer) && limits[:output_tokens].positive? &&
-                limits[:max_revisions].is_a?(Integer) && limits[:max_revisions].positive?
-            end
-
-            def validate_native(case_results:)
-              return rejected(:invalid_case_results) unless case_results.is_a?(Array) && !case_results.empty?
-
-              valid = case_results.all? do |row|
-                row.is_a?(Hash) && row[:case_id].is_a?(String) && !row[:case_id].empty? &&
-                  BOOLEANS.include?(row[:subject_passed]) &&
-                  BOOLEANS.include?(row[:stronger_control_passed]) &&
-                  BOOLEANS.include?(row[:prior_positives_preserved])
-              end
-              return rejected(:invalid_case_results) unless valid
-
-              preserved = case_results.all? { |row| row[:prior_positives_preserved] }
-              lead = case_results.count { |row| row[:subject_passed] && !row[:stronger_control_passed] }
-              { success: true, passed: preserved && lead >= 1 }
-            end
-
-            def validate_panel(winner_panel:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
-              return { success: true, passed: true } if winner_panel.nil?
-              return rejected(:invalid_winner_panel) unless winner_panel.is_a?(Hash) && winner_panel[:status] == 'scored'
-
-              rows = winner_panel[:case_results]
-              return rejected(:invalid_winner_panel) unless rows.is_a?(Array) && !rows.empty?
-
-              rows.all? do |row|
-                row.is_a?(Hash) && row[:case_id].is_a?(String) &&
-                  BOOLEANS.include?(row[:subject_passed]) &&
-                  BOOLEANS.include?(row[:g0_passed]) &&
-                  BOOLEANS.include?(row[:unchanged_passed]) &&
-                  row[:protected_losses].is_a?(Integer) && row[:protected_losses] >= 0
-              end
-
-              g0_lead = rows.count { |row| row[:subject_passed] && !row[:g0_passed] }
-              unchanged_lead = rows.count { |row| row[:subject_passed] && !row[:unchanged_passed] }
-              total_losses = rows.sum { |row| row[:protected_losses] }
-              { success: true, passed: g0_lead >= 2 && unchanged_lead >= 2 && total_losses.zero? }
-            end
-
-            def validate_bounds(assistance_cost:, limits:)
-              return { success: true, passed: true } if assistance_cost.nil?
-              return rejected(:invalid_assistance_cost) unless assistance_cost.is_a?(Hash) &&
-                                                               assistance_cost[:output_tokens].is_a?(Integer) &&
-                                                               assistance_cost[:revisions].is_a?(Integer)
-
-              within = assistance_cost[:output_tokens] <= limits[:output_tokens] &&
-                       assistance_cost[:revisions] <= limits[:max_revisions]
-              { success: true, passed: within }
-            end
-
-            def rejected(reason)
-              { success: false, status: :rejected, reason: reason }
-            end
+            def digest(value:) = Digest::SHA256.hexdigest(json_dump(value))
+            def rejected(reason) = { success: false, status: :rejected, reason: reason }
           end
         end
       end

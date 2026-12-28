@@ -13,6 +13,7 @@ require 'legion/extensions/mind_growth/helpers/successor_worker'
 require 'legion/extensions/mind_growth/helpers/successor_comparison'
 require 'legion/extensions/mind_growth/helpers/successor_recovery'
 require 'legion/extensions/mind_growth/helpers/successor_outcome'
+require 'legion/extensions/mind_growth/helpers/retention_decision'
 
 module Legion
   module Extensions
@@ -48,14 +49,12 @@ module Legion
             return held(:invalid_successor_selection) unless status == :active
 
             loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
-            if loaded.is_a?(Hash) && (loaded[:parent_generation_id] || loaded[:rolled_back_from])
-              return Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery.new(root: @root).advance(loaded: loaded)
-            end
-
             terminal = read_terminal
-            return terminal if terminal && terminal_matches?(terminal: terminal, selection: selection)
-
+            return terminal if negative_terminal?(terminal: terminal, selection: selection)
             return held(:successor_not_loaded) unless loaded_active?(loaded: loaded, selection: selection)
+
+            return advance_recovery(loaded: loaded) if recovery_started?(loaded: loaded)
+            return terminal if terminal && terminal_matches?(terminal: terminal, selection: selection)
 
             # A contract-enrolled job carries its own trial policy (enrollment,
             # successor, adoption) derived by for_contract.  Use those directly
@@ -122,8 +121,9 @@ module Legion
           # this once per tick after advance/compare returns.
           def consume(result:, selection:)
             result = {} unless result.is_a?(Hash)
-            classification = classify(result: result)
+            classification = result[:retention].is_a?(Hash) ? :retention : classify(result: result)
             action = case classification
+                     when :retention then retention_action(result: result[:retention])
                      when :rejection then rejection_action(result: result, selection: selection)
                      when :held then held_action(result: result)
                      when :tie_loss then tie_loss_action(result: result)
@@ -140,6 +140,12 @@ module Legion
           # Negative terminal outcomes release this trial's reservation; they
           # neither select a parent nor grant a candidate another attempt.
           def recorded_disposition
+            decision = Legion::Extensions::MindGrowth::Helpers::RetentionDecision.read(root: @root)
+            if decision && %w[deferred declined].include?(decision[:decision])
+              return { status: :closed, reason: decision[:reason],
+                       reference: { kind: 'retention_decision', id: decision[:decision_id] } }
+            end
+
             recovery = read_recovery_state
             terminal = recovery&.dig(:terminal) == true ? recovery : read_terminal
             return unless terminal.is_a?(Hash)
@@ -154,6 +160,30 @@ module Legion
           end
 
           private
+
+          def negative_terminal?(terminal:, selection:)
+            terminal && terminal_matches?(terminal: terminal, selection: selection) &&
+              !(terminal[:status].to_s == 'win' && terminal[:promotable] == true)
+          end
+
+          # Inherited ancestry alone does not start this trial's recovery drill.
+          def recovery_started?(loaded:)
+            (loaded[:parent_generation_id] || loaded[:rolled_back_from]) &&
+              (read_recovery_state || File.file?(File.join(@root, 'recursion-evidence.json')))
+          end
+
+          def advance_recovery(loaded:)
+            recovery = Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery.new(root: @root).advance(loaded: loaded)
+            return recovery unless recovery[:success] == true && recovery[:terminal] == true && recovery[:status].to_s == 'recovered'
+
+            enrollment = settings.dig(:local_verification, :enrollment)
+            return recovery.merge(retention: held(:successor_trial_unconfigured)) unless enrollment.is_a?(Hash)
+
+            retention = Legion::Extensions::MindGrowth::Helpers::RetentionDecision.advance(
+              root: @root, enrollment: enrollment, recovery: recovery
+            )
+            recovery.merge(retention: retention)
+          end
 
           def loaded_active?(loaded:, selection:)
             loaded.is_a?(Hash) && loaded[:loaded] == true && loaded[:pid] == ::Process.pid &&
@@ -413,6 +443,21 @@ module Legion
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :read_reactor_recovery)
             nil
+          end
+
+          def retention_action(result:)
+            return { next_action: :resume, slot: :confirmation, wake_up: :actor_tick } if result[:status].to_s == 'pending'
+            return held_action(result: result) unless result[:success] == true
+
+            case result[:decision].to_s
+            when 'deferred', 'declined'
+              { next_action: :admit_other_work, parent: :active_selection, reason: result[:reason] }
+            when 'retained'
+              { next_action: :resume, slot: :retained_parent, wake_up: :cold_worker_loaded,
+                parent_generation_id: result.dig(:activation, :generation_id) }
+            else
+              { next_action: :yield_worker, reason: :retention_decision_unavailable, wake_up: :actor_tick }
+            end
           end
 
           def rejection_action(result:, selection:)

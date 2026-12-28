@@ -221,6 +221,46 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
     end.to raise_error(described_class::Rejected)
   end
 
+  it 'preserves a retained parent authority while a distinct contract approves the next edit' do
+    _, first, = transition(base: baseline, feature: :context)
+    parent = set.with_reference(state: first, reference: reference('retained parent'))
+    next_scopes = { context: sha('next context scope'), feedback: sha('next feedback scope') }
+    next_set = described_class.new(feature_set: feature_set, source_scopes: next_scopes, authority: authority)
+    id = sha('next contract feedback approval')
+    records[id] = native_record(feature: :feedback, base: parent, id: id)
+    records[id][:binding][:request][:scope_sha256] = next_scopes[:feedback]
+
+    draft = next_set.compose(base: parent, verification_id: id)
+    child = next_set.verify(manifest: draft[:manifest], sources: draft[:sources], base: parent)
+    retained_path = features.fetch('context').fetch(:path)
+    changed_path = features.fetch('feedback').fetch(:path)
+    expect(child[:authorities][retained_path]).to eq(parent[:authorities][retained_path])
+    expect(child[:sources][retained_path]).to eq(parent[:sources][retained_path])
+    expect(child[:authorities][changed_path]).to include(verification_id: id, scope_sha256: next_scopes[:feedback])
+    expect(child[:sources][changed_path]).to eq(records[id][:candidate_sources][changed_path])
+    expect(draft[:manifest][:transition][:parent_reference]).to eq(parent[:reference])
+  end
+
+  it 'does not let inherited approval authorize a new edit under an obsolete contract scope' do
+    _, first, = transition(base: baseline, feature: :context)
+    parent = set.with_reference(state: first, reference: reference('old contract parent'))
+    next_set = described_class.new(feature_set: feature_set,
+                                   source_scopes: scopes.merge(feedback: sha('new feedback scope')), authority: authority)
+    id = sha('new edit with old scope')
+    records[id] = native_record(feature: :feedback, base: parent, id: id)
+
+    expect { next_set.compose(base: parent, verification_id: id) }.to raise_error(described_class::Rejected, 'scope mismatch')
+  end
+
+  it 'rejects an inherited approval whose authenticated scope no longer matches its descriptor' do
+    _, first, id = transition(base: baseline, feature: :context)
+    parent = set.with_reference(state: first, reference: reference('original scope'))
+    records[id][:binding][:request][:scope_sha256] = sha('substituted original scope')
+
+    expect { set.with_reference(state: parent, reference: parent[:reference]) }
+      .to raise_error(described_class::Rejected, 'inherited authority mismatch')
+  end
+
   it 'rejects unknown feature sets before consuming authority' do
     expect { described_class.new(feature_set: 'unknown', source_scopes: scopes, authority: authority) }.to raise_error(described_class::Rejected)
     expect(authority).not_to have_received(:verified)

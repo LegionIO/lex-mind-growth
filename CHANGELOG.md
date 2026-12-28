@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.96] - 2026-12-28
+
+### Added
+- Add selected-package confirmation panels through native transfer and Eval, with fresh blinded arm identities bound to the original proposals.
+- Derive retention verdicts from native comparison evidence, complete cost records and authenticated recovery observations instead of caller-supplied scores.
+
+### Fixed
+- Preserve inherited approval scopes when a later contract authorizes a new edit. Keep new edits subject to the current contract and reject changed prior authority.
+- Allow an independently approved context successor to use previously approved feedback. Cold-load every registered role rather than relying on the context file to import its sibling.
+- Keep completed recovery drills immutable and connect terminal recovery to confirmation, retention and durable next-action dispositions without rerunning first proposals.
+- Materialize the feedback comparison scope and exact readonly dependency required by native enrollment, rather than leaving prepared packages unenrollable.
+- Pass confirmation-specific sealed controls and transfer aliases through the actual evaluator; preserve baseline failure diagnostics and incomplete-panel status.
+
 ## [0.3.95] - 2026-12-27
 
 ### Added

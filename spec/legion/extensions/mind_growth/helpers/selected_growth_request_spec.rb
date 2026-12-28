@@ -115,6 +115,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest do
     expect(result[:job][:local_verification][:request]).to include(trial_id: start_with('b-'), run_id: start_with('b-'))
     expect(result[:job][:local_verification][:request][:source_root]).to eq(source_root)
     expect(result[:job][:local_verification][:repair]).to eq(policy[:repair])
+
+    # A later independently approved A can retain an earlier B as its edit
+    # base. The native snapshot reader remains the authority for both sources.
+    snapshot[:authorities][target] = { kind: 'verified', verification_id: 'e' * 64 }
+    snapshot[:source_set_sha256] = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(
+      value: snapshot.slice(:feature_set, :source_digests, :authorities)
+    )
+    @loaded = @loaded.merge(Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: snapshot))
+    allow(@reader).to receive(:verified).with(verification_id: 'e' * 64)
+                                        .and_return(binding: { request: { trial_id: 'previous-feedback', run_id: 'previous-run' } })
+    continued = resolver.successor(policy: policy, loaded: @loaded)
+    expect(continued[:success]).to be(true)
+    expect(continued.dig(:job, :local_verification, :request)).to include(source_root: source_root, selected_baseline: reference)
+    expect(continued.dig(:job, :local_verification, :repair, :scope, :source_sha256)).to eq(Digest::SHA256.hexdigest(source))
+
+    @loaded = @loaded.merge(verification_id: 'e' * 64)
+    expect(resolver.successor(policy: policy, loaded: @loaded)).to include(success: false, reason: :selected_source_changed)
   end
 
   it 'rejects a malformed successor policy before reading a selected source' do

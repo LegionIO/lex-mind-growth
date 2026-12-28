@@ -25,6 +25,7 @@ RSpec.describe 'Growth reactor cold handoff' do
     expect(File).to exist(baseline[:selected_manifest_path])
 
     @fixture.record_baseline!(selection: baseline)
+    baseline_manifest = File.binread(@fixture.baseline_manifest_path)
     first_baseline = probe_worker
     expect(first_baseline[:success]).to be(true), first_baseline.inspect
     expect(first_baseline.dig(:probe, :success)).to be(true)
@@ -57,9 +58,9 @@ RSpec.describe 'Growth reactor cold handoff' do
     expect(final_baseline.dig(:probe, :success)).to be(true)
     expect(read_invocation(final_baseline).fetch(:input_sha256)).to eq(@fixture.old_input_sha256)
     expect(Digest::SHA256.file(File.join(@fixture.gem_root, Legion::Extensions::MindGrowth::SpecSupport::ColdHandoffFixture::CANARY))).to eq(
-      Digest::SHA256.file(File.join(@fixture.gem_root, Legion::Extensions::MindGrowth::SpecSupport::ColdHandoffFixture::CANARY))
+      Digest::SHA256.hexdigest(@fixture.canary_source)
     )
-    expect(File.binread(@fixture.baseline_manifest_path)).to eq(File.binread(@fixture.baseline_manifest_path))
+    expect(File.binread(@fixture.baseline_manifest_path)).to eq(baseline_manifest)
   end
 
   private

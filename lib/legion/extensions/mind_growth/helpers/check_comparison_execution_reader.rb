@@ -23,7 +23,7 @@ module Legion
           LEGACY_CASE_FIELDS = %i[case_id common_pins parent reset_sha256].freeze
           GENERATION_FIELDS = %i[admission_sha256 arm_id artifact_sha256 generation_id kind parent].freeze
 
-          def initialize(cases:, stores:, **)
+          def initialize(cases:, stores:, transfer_repair_opts: {}, **)
             @attempt = CheckComparisonAttempt.new
             raise ArgumentError, 'native comparison cases are required' unless case_catalogue?(cases: cases)
             raise ArgumentError, 'native arm stores are required' unless stores.is_a?(Hash) && !stores.empty?
@@ -35,6 +35,7 @@ module Legion
             @enrollment_cases = {}
             rows.each { |row| @enrollment_cases[row[:parent]] ||= row[:case_id] }
             @stores = stores.transform_keys(&:to_s).transform_values(&:dup).freeze
+            @transfer_repair_opts = transfer_repair_opts.freeze
           end
 
           def call(reference:, expectation:, **)
@@ -90,7 +91,7 @@ module Legion
             parent = @attempt.authenticated_parent(reference: row[:parent])
             return unless parent && controls_match?(row: row, parent: parent)
 
-            admitted = TransferRepair.new(root: workspace[:path]).read(reference: reference)
+            admitted = TransferRepair.new(root: workspace[:path], **@transfer_repair_opts).read(reference: reference)
             return unless admitted.is_a?(Hash) && admitted[:source].is_a?(String) && admitted[:proof].is_a?(Hash)
 
             proof = admitted[:proof]

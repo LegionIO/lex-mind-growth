@@ -40,8 +40,8 @@ module Legion
             false
           end
 
-          # Only a cold context successor with the original feedback source can
-          # start the second job. The selected reference alone proves neither.
+          # The latest approved edit must be the context role. Feedback may
+          # already carry an authenticated gain retained from an earlier trial.
           def successor_source?(loaded:, metadata:)
             return false unless successor_source_inputs?(loaded: loaded, metadata: metadata)
 
@@ -119,7 +119,7 @@ module Legion
             context = authorities.fetch(features.fetch('context')[:path])
             feedback = authorities.fetch(features.fetch('feedback')[:path])
             context[:kind] == 'verified' && context[:verification_id] == loaded[:verification_id] &&
-              feedback == { kind: 'baseline' }
+              (feedback == { kind: 'baseline' } || feedback[:kind] == 'verified')
           end
 
           def successor_loaded_sources_match?(loaded:, metadata:, features:)

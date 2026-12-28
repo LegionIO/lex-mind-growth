@@ -4,326 +4,549 @@ require 'tmpdir'
 require 'digest/sha2'
 require 'fileutils'
 require 'legion/extensions/mind_growth/helpers/retention_decision'
-require 'legion/extensions/mind_growth/helpers/trial_verdict'
+require 'legion/extensions/mind_growth/helpers/recovery_lineage'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
-  let(:rule_digest) { described_class.rule[:rule_digest] }
+  let(:helpers) { Legion::Extensions::MindGrowth::Helpers }
   let(:parent) { { kind: 'evaluation', id: 'a' * 64, record_sha256: 'b' * 64 } }
+  let(:enrollment) { { trial_id: 'unit-retention', package_root: nil, package_sha256: nil } }
+  let(:qualification_id) { 'e' * 64 }
   let(:subject_sha) { 'c' * 64 }
-  let(:route) { { provider: 'vllm', instance: 'helios-0001', model: 'gemma-4-31b-it' } }
-  let(:limits) { { output_tokens: 65_536, max_revisions: 1 } }
-  let(:native_cases) do
-    [
-      { case_id: 'c07', subject_passed: true, stronger_control_passed: false, prior_positives_preserved: true },
-      { case_id: 'c19', subject_passed: true, stronger_control_passed: true, prior_positives_preserved: true },
-      { case_id: 'c31', subject_passed: true, stronger_control_passed: true, prior_positives_preserved: true }
-    ]
+  let(:winner_reference) do
+    { kind: 'repair_generation', arm_id: 'arm-subject', parent: parent,
+      generation_id: '1' * 64, admission_sha256: '2' * 64, artifact_sha256: '3' * 64 }
   end
+  let(:winner) do
+    { success: true, status: :win, promotable: true,
+      plan_id: '4' * 64, scorecard_id: '5' * 64, decision_id: '6' * 64,
+      qualification_id: qualification_id, reference: winner_reference, candidate_sha256: subject_sha }
+  end
+  let(:rule) do
+    { schema_version:         1,
+      native_path:            { sealed_case_ids: %w[c07 c19 c31], min_case_lead: 1 },
+      winner_confirmation:    { planned: true, additional_case_ids: (1..20).map { |i| "p#{i.to_s.rjust(2, '0')}" },
+                             min_case_lead_per_control: 2, protected_losses_allowed: 0, blind_assignment: true },
+      assistance_cost_bounds: { max_output_tokens: 65_536, max_revisions: 1 },
+      decisions:              { decline_reasons: %w[margin_missed regression bounds_exceeded],
+                                defer_reasons:   %w[panel_unavailable_at_freeze incomplete_evidence execution_uncertain] } }
+  end
+  let(:rule_pin) { { path: '/controls/retention_rule.json', sha256: '7' * 64 } }
+  let(:materials) { { rule: rule, rule_pin: rule_pin, cases: nil, package_root: '/controls', manifest: {}, feature_set: 'mind_growth_context_v1' } }
+  let(:scored_panel) do
+    { success: true, status: :scored, parent: parent, trial_id: enrollment[:trial_id],
+      reference: { kind: 'successor_confirmation', id: '8' * 64, record_sha256: '9' * 64 },
+      rule: rule, rule_pin: rule_pin,
+      case_results: (1..20).map do |i|
+        { case_id: "p#{i.to_s.rjust(2, '0')}", subject_passed: true,
+          g0_passed: i <= 18, unchanged_passed: i <= 18, protected_losses: 0 }
+      end,
+      implementations: { subject:   { reference: winner_reference, sha256: subject_sha },
+                         g0:        { reference: { kind: 'repair_generation', arm_id: 'arm-g0' }, sha256: 'd' * 64 },
+                         unchanged: { reference: { kind: 'unchanged', arm_id: 'arm-unchanged' }, sha256: 'f' * 64 } },
+      native: { plan_id: sha('confirmation-plan'), scorecard_id: sha('confirmation-scorecard'),
+                decision_id: sha('confirmation-decision'), status: 'win' },
+      costs: { output_tokens: 1000, max_output_tokens: 500, max_revisions: 1, provider_calls: 20 } }
+  end
+  let(:successor_ref) { { generation_id: '2' * 64 } }
+  let(:successor_source_set) { '6' * 64 }
+  let(:rollback_source_set) { '1' * 64 }
+  let(:selected_generation) { sha('selected-generation') }
+  let(:original_input_sha) { sha('original-input') }
+  let(:successor_input_sha) { sha('successor-input') }
+  let(:next_parent_id) { sha('next-evaluation') }
+  let(:next_parent_proof) do
+    { kind: 'evaluation', id: next_parent_id, record_sha256: sha('next-evaluation-record'),
+      selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } } }
+  end
+  let(:recovery) do
+    { success: true, status: :recovered, terminal: true, reason: :original_behavior_restored,
+      artifact: File.join(@root, 'successor-recovery.json') }
+  end
+  let(:verified_record) do
+    { approved: true, qualified: true, verification_id: qualification_id,
+      classification: 'model_generated_repair',
+      binding: { candidate_id: '1' * 64,
+                 comparison:   { candidate_sha256: subject_sha, reference: winner_reference },
+                 admission:    { parent: parent.slice(:kind, :id), generation_id: '1' * 64 } } }
+  end
+  let(:feedback_path) { 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb' }
 
   around do |example|
     Dir.mktmpdir('retention-decision-') do |directory|
-      @root = directory
+      @root = File.realpath(directory)
       example.run
     end
   end
 
-  def freeze_verdict!(**overrides)
-    Legion::Extensions::MindGrowth::Helpers::TrialVerdict.freeze!(
-      root: @root, rule_digest: rule_digest, parent: parent,
-      subject_implementation_sha256: subject_sha, control_implementation_sha256: 'd' * 64,
-      case_results: native_cases, route: route, limits: limits, **overrides
+  def sha(value) = Digest::SHA256.hexdigest(value)
+
+  # Boundary fixtures only: approval, confirmation and repair metadata are synthetic.
+  # Cold producer/consumer coverage below uses the existing cold handoff support.
+  def build_invocation(pid:, input_sha256:, reference:, source_set_sha256:)
+    mechanism = { request_input:  { output_sha256: input_sha256, sha256: sha("req-#{pid}") },
+                  feedback_input: { sha256: sha("fb-#{pid}"), output_sha256: input_sha256 } }
+    artifact = { pid: pid, reference: reference, source_set_sha256: source_set_sha256,
+                 input_sha256: input_sha256, mechanism: mechanism }
+    bytes = Legion::JSON.dump(artifact)
+    name = "successor-invocation-#{Digest::SHA256.hexdigest(bytes)}.json"
+    [name, bytes]
+  end
+
+  def write_recovery!
+    act_name, act_bytes = build_invocation(pid: 100, input_sha256: successor_input_sha,
+                                           reference: successor_ref, source_set_sha256: successor_source_set)
+    rst_name, rst_bytes = build_invocation(pid: 200, input_sha256: successor_input_sha,
+                                           reference: successor_ref, source_set_sha256: successor_source_set)
+    res_name, res_bytes = build_invocation(pid: 300, input_sha256: original_input_sha,
+                                           reference: { generation_id: 'c' * 64 }, source_set_sha256: rollback_source_set)
+
+    require 'legion/extensions/mind_growth/lineage'
+    ledger_path = File.join(@root, 'lineage.jsonl')
+    ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: ledger_path)
+    # First record: original baseline generation (parent nil)
+    ledger.append_record(generation_id: 'c' * 64, parent_generation_id: nil, base_snapshot_digest: rollback_source_set,
+                         selection_ref: 'baseline', approval_ref: 'baseline',
+                         restart_proof_ref: 'baseline', rollback_target: 'c' * 64,
+                         actor: 'growth-outcome-handler')
+    # Second record: the successor activation (child of baseline)
+    act_hash = ledger.append_record(generation_id: successor_ref[:generation_id],
+                                    parent_generation_id: 'c' * 64, base_snapshot_digest: successor_source_set,
+                                    selection_ref: 'sel', approval_ref: qualification_id,
+                                    restart_proof_ref: act_name, rollback_target: 'c' * 64,
+                                    actor: 'growth-outcome-handler')
+
+    state = { status: 'recovered', terminal: true, reason: 'original_behavior_restored', parent: parent,
+              activation: { pid: 100, behavior: { input_sha256: successor_input_sha }, invocation: act_name, record_hash: act_hash },
+              restart: { pid: 200, behavior: { input_sha256: successor_input_sha }, invocation: rst_name },
+              rollback: { generation_id: 'c' * 64, selected_manifest_sha256: 'e' * 64,
+                          source_set_sha256: rollback_source_set, rolled_back_from: '2' * 64 },
+              restoration: { pid: 300, behavior: { input_sha256: original_input_sha }, invocation: res_name },
+              successor: { reference: successor_ref, verification_id: qualification_id, source_set_sha256: successor_source_set },
+              original: { pid: 50, behavior: { input_sha256: original_input_sha } } }
+
+    File.write(File.join(@root, act_name), act_bytes)
+    File.write(File.join(@root, rst_name), rst_bytes)
+    File.write(File.join(@root, res_name), res_bytes)
+    File.write(File.join(@root, 'successor-recovery.json'), Legion::JSON.dump(state))
+    @recovery_state = state
+  end
+
+  before do
+    workspace = instance_double(helpers::BuildWorkspace, resolve: { success: true, path: @root })
+    allow(helpers::BuildWorkspace).to receive(:new).and_return(workspace)
+    allow(helpers::SuccessorEnrollment).to receive(:retention_materials).with(enrollment: enrollment).and_return(materials)
+
+    verifier = instance_double(helpers::CandidateVerification)
+    allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+    allow(verifier).to receive(:verified).with(verification_id: qualification_id).and_return(verified_record)
+    allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
+
+    outcome = instance_double(helpers::SuccessorOutcome, winner: winner)
+    allow(helpers::SuccessorOutcome).to receive(:new).with(root: @root).and_return(outcome)
+    allow(helpers::SuccessorConfirmation).to receive(:new).with(root: @root).and_return(
+      instance_double(helpers::SuccessorConfirmation, advance: nil, read: scored_panel)
+    )
+
+    adoption = instance_double(helpers::LocalAdoption)
+    allow(helpers::LocalAdoption).to receive(:new).and_return(adoption)
+    allow(adoption).to receive(:select).with(verification_id: qualification_id).and_return(
+      success: true, status: :selected, generation_id: selected_generation, selection_id: sha('selection'),
+      selected_manifest_sha256: sha('manifest')
+    )
+    allow(helpers::RecoveryLineage).to receive(:reselection_event).and_return(
+      success: true, status: :recorded, event_hash: sha('lineage')
+    )
+    allow(helpers::ApprovedSourceSet).to receive(:features).and_return(
+      'feedback' => { path: feedback_path, owner: 'RevisionFeedback', method: 'feedback_input' }
     )
   end
 
-  def write_recovery_state!
-    path = File.join(@root, 'successor-recovery.json')
-    File.write(path, Legion::JSON.dump(status: 'recovered', terminal: true))
-  end
+  # ── Retained lifecycle ───────────────────────────────────────────
 
-  it 'loads the frozen retention rule with a stable digest' do
-    result = described_class.rule
-    expect(result).to include(success: true)
-    expect(result[:rule_digest]).to match(/\A[0-9a-f]{64}\z/)
-    expect(result[:rule][:schema_version]).to eq(1)
-  end
-
-  it 'records a deferred decision without a verdict' do
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'incomplete_evidence',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits
+  it 'advances the retained lifecycle with synthetic boundary evidence' do
+    write_recovery!
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: true, status: :recorded, decision: 'retained', reason: 'both_stages_verified')
+    expect(result[:confirm_use_contract]).to include(
+      retained_generation_id:    selected_generation,
+      retained_candidate_sha256: subject_sha,
+      feedback_target:           feedback_path
     )
-    expect(result).to include(success: true, status: :recorded, decision: 'deferred')
+    expect(File).to exist(File.join(@root, 'retention-decision.json'))
+    expect(File).to exist(File.join(@root, 'retention-activation.json'))
   end
 
-  it 'records a declined decision on a no_win verdict' do
-    no_lead = native_cases.map { |row| row.merge(stronger_control_passed: true) }
-    verdict = freeze_verdict!(case_results: no_lead)
-    expect(verdict[:outcome]).to eq('no_win')
-
-    result = described_class.record(
-      root: @root, decision: 'declined', reason: 'margin_missed',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256]
+  it 'returns :pending when confirmation advance itself reports pending' do
+    write_recovery!
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation, advance: { success: true, status: :pending },
+                                                      read:    { success: true, status: :pending })
     )
-    expect(result).to include(success: true, status: :recorded, decision: 'declined')
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: true, status: :pending, reason: :confirmation_in_progress)
+    expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
   end
 
-  it 'rejects retained when the verdict is a no_win' do
-    no_lead = native_cases.map { |row| row.merge(stronger_control_passed: true) }
-    verdict = freeze_verdict!(case_results: no_lead)
-
-    result = described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
+  it 'returns :pending when read shows :unassessed/:confirmation_incomplete (slots remaining)' do
+    write_recovery!
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation,
+                      advance: { success: true, status: :advanced },
+                      read:    { success: false, status: :unassessed, reason: :confirmation_incomplete })
     )
-    expect(result).to include(success: false, reason: :retention_requires_win)
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: true, status: :pending, reason: :confirmation_in_progress)
+    expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
   end
 
-  it 'rejects retained when the winner panel is missing' do
-    verdict = freeze_verdict!
-    write_recovery_state!
+  it 'freezes only after all slots complete: first pending → restart → scored without premature verdict' do
+    write_recovery!
+    tick = 0
+    confirmation_double = instance_double(helpers::SuccessorConfirmation)
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(confirmation_double)
+    allow(confirmation_double).to receive(:advance) do
+      tick += 1
+      tick < 3 ? { success: true, status: :pending } : { success: true, status: :complete }
+    end
+    allow(confirmation_double).to receive(:read) do
+      tick < 3 ? { success: false, status: :unassessed, reason: :confirmation_incomplete } : scored_panel
+    end
 
-    result = described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
+    # First two ticks: pending, no verdict file
+    r1 = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(r1).to include(status: :pending)
+    expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
+
+    r2 = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(r2).to include(status: :pending)
+    expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
+
+    # Third tick: terminal, now freezes verdict and records decision
+    r3 = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(r3).to include(success: true, status: :recorded, decision: 'retained')
+    expect(File).to exist(File.join(@root, 'trial-verdict.json'))
+  end
+
+  it 'treats :unassessed with a saved-refusal reason as terminal (not pending)' do
+    write_recovery!
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation,
+                      advance: { success: false, status: :unassessed },
+                      read:    { success: false, status: :unassessed, reason: :slot_refusal_saved, rule: rule, rule_pin: rule_pin })
     )
-    expect(result).to include(success: false, reason: :retention_requires_both_stages)
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    # Terminal unassessed → freezes verdict (which maps to no_win/deferred)
+    expect(result[:status]).not_to eq(:pending)
   end
 
-  it 'rejects a second decision for the same trial' do
-    described_class.record(
-      root: @root, decision: 'deferred', reason: 'incomplete_evidence',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits
+  it 'resumes activation when decision exists but activation receipt is missing' do
+    write_recovery!
+    first = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(first[:success]).to be(true)
+    File.delete(File.join(@root, 'retention-activation.json'))
+    second = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(second).to include(success: true, status: :activation_resumed)
+  end
+
+  # ── Deferred ────────────────────────────────────────────────────
+
+  it 'defers when the confirmation panel is unavailable at freeze' do
+    write_recovery!
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation, advance: nil, read: {
+                        success: false, status: :unavailable, reason: :panel_unavailable_at_freeze, rule: rule, rule_pin: rule_pin
+                      })
     )
-    second = described_class.record(
-      root: @root, decision: 'deferred', reason: 'incomplete_evidence',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: true, decision: 'deferred', reason: 'panel_unavailable_at_freeze')
+  end
+
+  # ── Declined ────────────────────────────────────────────────────
+
+  it 'declines when protected losses outweigh gains' do
+    write_recovery!
+    bad_rows = scored_panel[:case_results].dup
+    bad_rows[0..2] = bad_rows[0..2].map { |r| r.merge(subject_passed: false, protected_losses: 1) }
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation, advance: nil, read: scored_panel.merge(case_results: bad_rows))
     )
-    expect(second).to include(success: false, reason: :decision_already_recorded)
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: true, decision: 'declined', reason: 'regression')
   end
 
-  it 'rejects a decision bound to a tampered verdict' do
-    verdict = freeze_verdict!
-    path = File.join(@root, 'trial-verdict.json')
-    File.write(path, File.read(path).sub('"win"', '"no_win"'))
+  # ── Recovery corruption negatives ───────────────────────────────
 
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'incomplete_evidence',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256]
+  it 'rejects when invocation artifact content is altered after creation' do
+    write_recovery!
+    # Find and corrupt one invocation file
+    invocation_files = Dir.glob(File.join(@root, 'successor-invocation-*.json'))
+    expect(invocation_files).not_to be_empty
+    File.write(invocation_files.first, '{"corrupted":true}')
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: false, reason: :recovery_not_verified)
+  end
+
+  it 'rejects when invocation PID does not match the stage PID' do
+    # Build an invocation with wrong PID, still content-addressed
+    wrong_pid_artifact = { pid: 999, reference: successor_ref, source_set_sha256: successor_source_set,
+                           input_sha256: successor_input_sha,
+                           mechanism: { request_input:  { output_sha256: successor_input_sha, sha256: sha('req-999') },
+                                        feedback_input: { sha256: sha('fb-999'), output_sha256: successor_input_sha } } }
+    wrong_bytes = Legion::JSON.dump(wrong_pid_artifact)
+    wrong_name = "successor-invocation-#{Digest::SHA256.hexdigest(wrong_bytes)}.json"
+    write_recovery!
+    # Replace activation invocation with wrong-PID artifact
+    state = Legion::JSON.load(File.read(File.join(@root, 'successor-recovery.json')))
+    old_name = state[:activation][:invocation]
+    FileUtils.rm_f(File.join(@root, old_name))
+    File.write(File.join(@root, wrong_name), wrong_bytes)
+    state[:activation][:invocation] = wrong_name
+    File.write(File.join(@root, 'successor-recovery.json'), Legion::JSON.dump(state))
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: false, reason: :recovery_not_verified)
+  end
+
+  it 'rejects when behavioral chain has no gain (activation equals original)' do
+    write_recovery!
+    state = Legion::JSON.load(File.read(File.join(@root, 'successor-recovery.json')))
+    # Make activation match original behavior — breaks the gain invariant
+    old_act = state[:activation][:invocation]
+    FileUtils.rm_f(File.join(@root, old_act))
+    new_name, new_bytes = build_invocation(pid: 100, input_sha256: original_input_sha,
+                                           reference: successor_ref, source_set_sha256: successor_source_set)
+    File.write(File.join(@root, new_name), new_bytes)
+    state[:activation][:invocation] = new_name
+    state[:activation][:behavior][:input_sha256] = original_input_sha
+    File.write(File.join(@root, 'successor-recovery.json'), Legion::JSON.dump(state))
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: false, reason: :recovery_not_verified)
+  end
+
+  it 'rejects when all four PIDs are not distinct' do
+    write_recovery!
+    state = Legion::JSON.load(File.read(File.join(@root, 'successor-recovery.json')))
+    state[:restoration][:pid] = 100 # same as activation
+    File.write(File.join(@root, 'successor-recovery.json'), Legion::JSON.dump(state))
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: false, reason: :recovery_not_verified)
+  end
+
+  it 'rejects when verification is not model_generated_repair' do
+    write_recovery!
+    allow(helpers::CandidateVerification).to receive(:new).and_return(
+      instance_double(helpers::CandidateVerification,
+                      verified:           verified_record.merge(classification: 'assisted_mechanics_only'),
+                      execution_evidence: nil)
     )
-    expect(result).to include(success: false, reason: :verdict_altered)
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result).to include(success: false, reason: :recovery_not_verified)
   end
 
-  it 'rejects a decision with a mismatched parent' do
-    verdict = freeze_verdict!
-    other_parent = parent.merge(id: 'e' * 64)
+  # ── Confirm use ─────────────────────────────────────────────────
 
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'incomplete_evidence',
-      parent: other_parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256]
-    )
-    expect(result).to include(success: false, reason: :parent_mismatch)
+  def advance_retained!
+    write_recovery!
+    described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
   end
 
-  it 'reports gain_reported? false when no decision exists' do
-    result = described_class.gain_reported?(root: @root)
-    expect(result).to include(reported: false, reason: :no_decision)
-  end
-
-  # ── Package sealed cases ──────────────────────────────────────────
-
-  it 'loads the default package case IDs with sealed digests' do
-    result = described_class.package_cases
-    expect(result).to include(success: true)
-    expect(result[:case_ids]).to eq(%w[c07 c19 c31])
-    expect(result[:sealed].keys).to match_array(%w[c07 c19 c31])
-    result[:sealed].each_value { |v| expect(v).to match(/\A[0-9a-f]{64}\z/) }
-  end
-
-  it 'loads the v2 package case IDs which are disjoint from the default set' do
-    v2 = File.join(Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS,
-                   'growth-v2-709fbb0e391b39d4', 'manifest.json')
-    result = described_class.package_cases(manifest_path: v2)
-    expect(result).to include(success: true)
-    expect(result[:case_ids]).to eq(%w[c45 c52 c68])
-
-    default = described_class.package_cases
-    expect(result[:case_ids] & default[:case_ids]).to be_empty
-  end
-
-  it 'rejects a nonexistent package manifest' do
-    result = described_class.package_cases(manifest_path: '/tmp/does-not-exist.json')
-    expect(result).to include(success: false, reason: :package_manifest_unavailable)
-  end
-
-  # ── Evidence-driven retained ──────────────────────────────────────
-
-  let(:panel) do
-    { status:       'scored',
-      case_results: (1..20).map do |i|
-        { case_id: "p#{i.to_s.rjust(2, '0')}", subject_passed: true,
-          g0_passed: i <= 18, unchanged_passed: i <= 18, protected_losses: 0 }
-      end }
-  end
-
-  def freeze_win_with_panel!
-    freeze_verdict!(winner_panel: panel)
-  end
-
-  def write_recovery_state!
-    path = File.join(@root, 'successor-recovery.json')
-    File.write(path, Legion::JSON.dump(status: 'recovered', terminal: true))
-  end
-
-  it 'records a retained decision with full evidence' do
-    verdict = freeze_win_with_panel!
-    write_recovery_state!
-    result = described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
-    )
-    expect(result).to include(success: true, status: :recorded, decision: 'retained')
-  end
-
-  it 'rejects retained when verdict case IDs do not match the selected package' do
-    verdict = freeze_win_with_panel!
-    write_recovery_state!
-    v2 = File.join(Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS,
-                   'growth-v2-709fbb0e391b39d4', 'manifest.json')
-    result = described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json',
-      package_manifest_path: v2
-    )
-    expect(result).to include(success: false, reason: :case_mapping_mismatch)
-  end
-
-  # ── Deferred tightening ──────────────────────────────────────────
-
-  it 'records deferred panel_unavailable_at_freeze with a win verdict and no panel' do
-    verdict = freeze_verdict!
-    expect(verdict[:outcome]).to eq('win')
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'panel_unavailable_at_freeze',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256]
-    )
-    expect(result).to include(success: true, decision: 'deferred')
-  end
-
-  it 'rejects deferred panel_unavailable_at_freeze when a panel exists' do
-    verdict = freeze_win_with_panel!
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'panel_unavailable_at_freeze',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256]
-    )
-    expect(result).to include(success: false, reason: :defer_requires_missing_panel)
-  end
-
-  it 'rejects deferred panel_unavailable_at_freeze without a verdict' do
-    result = described_class.record(
-      root: @root, decision: 'deferred', reason: 'panel_unavailable_at_freeze',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits
-    )
-    expect(result).to include(success: false, reason: :defer_requires_verdict)
-  end
-
-  # ── Confirm use with invocation evidence ─────────────────────────
-
-  it 'confirms use when the invocation artifact references the retained generation' do
-    verdict = freeze_win_with_panel!
-    write_recovery_state!
-    described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
-    )
-
-    gen_id = 'f' * 64
-    activation_receipt = {
-      success: true, status: :activated, decision: 'retained',
-      generation_id: gen_id, selection_id: 'e' * 64,
-      manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601
+  def write_repair_artifact!(next_root:, overrides: {})
+    defaults = {
+      classification: 'model_generated_repair', status: 'proposed',
+      native_metadata: { request_id: 'native-unit-request', routing: { provider: 'vllm' },
+                         tokens: { output: 32 }, stop: { reason: 'end_turn' } },
+      binding: {
+        parent:            { kind: 'evaluation', id: next_parent_id },
+        input_mechanism:   {
+          request_input:  { output_sha256: sha('next-input'), sha256: sha('request-source') },
+          feedback_input: { sha256: sha('feedback-source'), direct_grade: parent[:id] }
+        },
+        source_digests:    { feedback_path => subject_sha },
+        selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } }
+      },
+      admission_sha256: nil,
+      candidate_sources: { 'target.rb' => 'edited' }, edits: [{ path: 'target.rb', before: 'a', after: 'b' }]
     }
-    File.open(File.join(@root, 'retention-activation.json'), 'wx', 0o600) do |f|
-      f.write(Legion::JSON.dump(activation_receipt))
-    end
-
-    invocation_name = 'successor-invocation-test.json'
-    invocation_data = { reference: { generation_id: gen_id }, input_sha256: '0' * 64 }
-    File.write(File.join(@root, invocation_name), Legion::JSON.dump(invocation_data))
-    invocation_sha = Digest::SHA256.file(File.join(@root, invocation_name)).hexdigest
-
-    result = described_class.confirm_use(root: @root, next_repair: {
-                                           generation_id: '1' * 64, parent_generation_id: gen_id,
-      invocation: invocation_name, invocation_sha256: invocation_sha
-                                         })
-    expect(result).to include(success: true, status: 'confirmed', retained_generation_id: gen_id)
+    record = defaults.merge(overrides)
+    parent_id = record.dig(:binding, :parent, :id)
+    marker = { binding: record[:binding].slice(:parent), call_id: 'a' * 24, started_at: Time.now.utc.iso8601 }
+    marker_bytes = Legion::JSON.dump(marker)
+    File.write(File.join(next_root, "repair-attempt-#{parent_id}.json"), marker_bytes)
+    record[:admission_sha256] = Digest::SHA256.hexdigest(marker_bytes)
+    record[:generation_id] = sha(Legion::JSON.dump(record))
+    artifact_path = File.join(next_root, "repair-#{parent_id}.json")
+    File.write(artifact_path, Legion::JSON.dump(record))
+    { generation_id: record[:generation_id], parent_generation_id: selected_generation,
+      parent_evaluation_id: parent_id, next_root: next_root,
+      artifact_path: artifact_path, artifact_sha256: Digest::SHA256.file(artifact_path).hexdigest }
   end
 
-  it 'rejects confirm_use when invocation fields are missing' do
-    verdict = freeze_win_with_panel!
-    write_recovery_state!
-    described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
-    )
-    gen_id = 'f' * 64
-    File.open(File.join(@root, 'retention-activation.json'), 'wx', 0o600) do |f|
-      f.write(Legion::JSON.dump(success: true, status: :activated, decision: 'retained',
-                                generation_id: gen_id, selection_id: 'e' * 64,
-                                manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
+  it 'confirms use with synthetic cross-root repair metadata and an execution-evidence boundary double' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      verifier = instance_double(helpers::CandidateVerification)
+      allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+      allow(verifier).to receive(:verified).and_return(verified_record)
+      allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: true, status: 'confirmed', retained_source_digest: subject_sha)
     end
-
-    result = described_class.confirm_use(root: @root, next_repair: {
-                                           generation_id: '1' * 64, parent_generation_id: gen_id
-                                         })
-    expect(result).to include(success: false, reason: :use_invocation_missing)
   end
 
-  it 'rejects confirm_use when invocation references a different generation' do
-    verdict = freeze_win_with_panel!
-    write_recovery_state!
-    described_class.record(
-      root: @root, decision: 'retained', reason: 'both_stages_verified',
-      parent: parent, subject_implementation_sha256: subject_sha,
-      route: route, limits: limits, verdict_sha256: verdict[:verdict_sha256],
-      approval_ref: 'x', cold_execution_ref: 'y', recovery_ref: 'successor-recovery.json'
-    )
-    gen_id = 'f' * 64
-    File.open(File.join(@root, 'retention-activation.json'), 'wx', 0o600) do |f|
-      f.write(Legion::JSON.dump(success: true, status: :activated, decision: 'retained',
-                                generation_id: gen_id, selection_id: 'e' * 64,
-                                manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
+  it 'rejects confirm_use for a probe artifact' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      next_repair = write_repair_artifact!(next_root: next_root, overrides: { classification: nil })
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_artifact_not_repair)
     end
+  end
 
-    invocation_name = 'successor-invocation-wrong.json'
-    invocation_data = { reference: { generation_id: '2' * 64 }, input_sha256: '0' * 64 }
-    File.write(File.join(@root, invocation_name), Legion::JSON.dump(invocation_data))
-    invocation_sha = Digest::SHA256.file(File.join(@root, invocation_name)).hexdigest
+  it 'rejects confirm_use when retained source is not loaded' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      bad = { parent:            { kind: 'evaluation', id: next_parent_id },
+              input_mechanism:   { request_input:  { output_sha256: sha('next-input'), sha256: sha('request-source') },
+                                   feedback_input: { sha256: sha('feedback-source') } },
+              source_digests:    {},
+              selected_baseline: { reference: { generation_id: selected_generation } } }
+      next_repair = write_repair_artifact!(next_root: next_root, overrides: { binding: bad })
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_retained_source_missing)
+    end
+  end
 
-    result = described_class.confirm_use(root: @root, next_repair: {
-                                           generation_id: '1' * 64, parent_generation_id: gen_id,
-      invocation: invocation_name, invocation_sha256: invocation_sha
-                                         })
-    expect(result).to include(success: false, reason: :use_invocation_unverified)
+  it 'rejects confirm_use when admission marker is missing' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      parent_id = next_parent_id
+      File.delete(File.join(next_root, "repair-attempt-#{parent_id}.json"))
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_admission_marker_missing)
+    end
+  end
+
+  it 'rejects confirm_use when artifact is outside next_root' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      Dir.mktmpdir('wrong-root-') do |wrong_directory|
+        wrong_root = File.realpath(wrong_directory)
+        next_repair = write_repair_artifact!(next_root: wrong_root)
+        next_repair[:next_root] = next_root
+        result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+        expect(result).to include(success: false, reason: :use_artifact_missing)
+      end
+    end
+  end
+
+  # ── Producer-to-consumer evidence chain ─────────────────────────
+  # Consumer regressions using fixture-written recovery/invocation documents.
+  # Approval, comparison, confirmation and selection are upstream test doubles.
+  # These examples do not establish native cold execution or retained use.
+
+  it 'authenticates recovery evidence through RecoveryEvidenceReader with real Lineage::Ledger records' do
+    write_recovery!
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    expect(evidence).not_to be_nil, 'RecoveryEvidenceReader.authenticate returned nil — evidence chain broken'
+    expect(evidence[:parent]).to eq(parent)
+    expect(evidence[:verification_id]).to eq(qualification_id)
+    expect(evidence[:verified]).to eq(verified_record)
+    expect(evidence[:successor_generation_id]).to eq(successor_ref[:generation_id])
+    expect(evidence[:source_set_sha256]).to eq(successor_source_set)
+    expect(evidence[:rollback]).to include(
+      generation_id:     'c' * 64,
+      rolled_back_from:  successor_ref[:generation_id],
+      source_set_sha256: rollback_source_set
+    )
+  end
+
+  it 'rejects recovery evidence when lineage ledger chain is broken' do
+    write_recovery!
+    # Corrupt the lineage file — breaks the chain integrity check
+    ledger_path = File.join(@root, 'lineage.jsonl')
+    File.write(ledger_path, "{}\n")
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    expect(evidence).to be_nil
+  end
+
+  it 'binds a fixture-derived retained decision to its verdict and activation' do
+    write_recovery!
+    # Step 1: RecoveryEvidenceReader authenticates the on-disk recovery
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    expect(evidence).not_to be_nil
+
+    # Step 2: TrialVerdict freezes from the same native evidence
+    verdict = helpers::TrialVerdict.freeze!(root: @root, parent: parent, enrollment: enrollment)
+    expect(verdict[:success]).to be(true), "TrialVerdict.freeze! failed: #{verdict[:reason]}"
+    expect(verdict[:outcome]).to eq('win')
+    expect(verdict[:retention_eligible]).to be(true)
+    expect(verdict[:verdict_id]).to match(/\A[0-9a-f]{64}\z/)
+
+    # Step 3: RetentionDecision records from the same terminal evidence
+    # (verdict file already exists, so advance reads it back)
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result[:success]).to be(true), "RetentionDecision.advance failed: #{result[:reason]}"
+    expect(result[:decision]).to eq('retained')
+    expect(result[:reason]).to eq('both_stages_verified')
+
+    # Step 4: Verify the activation receipt binds the same winner
+    activation = Legion::JSON.load(File.binread(File.join(@root, 'retention-activation.json')))
+    expect(activation[:candidate_sha256]).to eq(subject_sha)
+    expect(activation[:generation_id]).to eq(selected_generation)
+
+    # Step 5: Decision file integrity — read back and validate digest binding
+    decision = described_class.read(root: @root)
+    expect(decision).not_to be_nil
+    expect(decision[:decision]).to eq('retained')
+    expect(decision[:verdict_id]).to eq(verdict[:verdict_id])
+  end
+
+  it 'declines a fixture-derived confirmation regression without activating it' do
+    write_recovery!
+    bad_rows = scored_panel[:case_results].dup
+    bad_rows[0..2] = bad_rows[0..2].map { |r| r.merge(subject_passed: false, protected_losses: 1) }
+    allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+      instance_double(helpers::SuccessorConfirmation, advance: nil, read: scored_panel.merge(case_results: bad_rows))
+    )
+
+    # RecoveryEvidenceReader authenticates even when the panel shows losses
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    expect(evidence).not_to be_nil
+
+    # Verdict freezes with no_win/regression
+    verdict = helpers::TrialVerdict.freeze!(root: @root, parent: parent, enrollment: enrollment)
+    expect(verdict[:success]).to be(true)
+    expect(verdict[:outcome]).to eq('no_win')
+    expect(verdict[:retention_eligible]).to be(false)
+    expect(verdict[:reason]).to eq('regression')
+
+    # Decision maps to declined
+    result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    expect(result[:decision]).to eq('declined')
+    expect(result[:reason]).to eq('regression')
+    expect(File).not_to exist(File.join(@root, 'retention-activation.json'))
+  end
+
+  # ── Gain reporting ──────────────────────────────────────────────
+
+  it 'reports no gain when no decision exists' do
+    expect(described_class.gain_reported?(root: @root)).to include(reported: false, reason: :no_decision)
+  end
+
+  # ── Read validation ─────────────────────────────────────────────
+
+  it 'rejects a tampered decision file' do
+    write_recovery!
+    described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    path = File.join(@root, 'retention-decision.json')
+    File.chmod(0o644, path)
+    File.write(path, File.read(path).sub('"retained"', '"declined"'))
+    expect(described_class.read(root: @root)).to be_nil
   end
 end

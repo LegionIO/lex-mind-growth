@@ -40,11 +40,15 @@ module Legion
                      schema: { type: 'object', additionalProperties: false, required: ['body'],
                                properties: { body: { type: 'string', minLength: 1 } } } }.freeze
 
-          def initialize(root:)
+          def initialize(root:, private_root: nil, public_root: nil, arm_prefix: nil, arm_aliases: nil)
             @root = root
             @bytes = Legion::Extensions::Eval.settings[:comparison][:record_bytes]
             @input = TransferInput.new(root: root)
             @editor = Legion::Extensions::Codegen::Client.new
+            @private_root = private_root || File.join(root, 'comparison-private')
+            @public_root = public_root || File.join(root, 'comparison')
+            @arm_prefix = arm_prefix || 'comparison-arms'
+            @arm_aliases = arm_aliases
           end
 
           def advance(plan_id:, arm_id:, case_id:, parent:, baseline:, implementation:, control:, store:)
@@ -119,7 +123,7 @@ module Legion
             File.realpath(File.dirname(path)) == File.dirname(path) && (!File.exist?(path) || File.realpath(path) == path)
           end
 
-          def arm_path(id) = File.join(@root, 'comparison-arms', id)
+          def arm_path(id) = File.join(@root, @arm_prefix, id)
 
           def record_names(slot:)
             key = CODEC.digest(value: slot.slice(:arm_id, :case_id))
@@ -133,6 +137,7 @@ module Legion
           def authenticate(request:)
             return unless implementation_matches_request?(request: request)
             return unless request[:control].is_a?(Hash) && request[:control][:case_id] == request[:case_id]
+            return unless authenticate_aliases!
 
             baseline = authenticated_baseline(request: request)
             return unless baseline
@@ -155,7 +160,8 @@ module Legion
             return false unless %w[unchanged repair_generation].include?(implementation[:kind])
             return false unless implementation[:arm_id].is_a?(String) && implementation[:parent].is_a?(Hash)
 
-            implementation.slice(:arm_id, :parent) == request.slice(:arm_id, :parent)
+            expected_arm = resolve_arm(arm_id: request[:arm_id])
+            implementation[:arm_id] == expected_arm && implementation[:parent] == request[:parent]
           end
 
           def authenticated_baseline(request:)
@@ -169,8 +175,16 @@ module Legion
           end
 
           def authenticated_candidate(request:, trial:, baseline:)
-            stores = trial[:ids].slice(:g0, :g1).values.to_h { |id| [id, arm_path(id)] }
-            row = baseline.slice(:reset_sha256, :common_pins).merge(parent: request[:parent], case_id: trial[:cases].first[:case_id])
+            if @arm_aliases
+              resolve_arm(arm_id: request[:arm_id])
+              original_private = STORE.read_only(root: File.join(@root, 'comparison-private'), bytes: @bytes)
+              original_trial = original_private.read(name: 'trial.json')[:payload]
+              stores = original_trial[:ids].slice(:g0, :g1).values.to_h { |id| [id, File.join(@root, 'comparison-arms', id)] }
+              row = baseline.slice(:reset_sha256, :common_pins).merge(parent: request[:parent], case_id: original_trial[:cases].first[:case_id])
+            else
+              stores = trial[:ids].slice(:g0, :g1).values.to_h { |id| [id, arm_path(id)] }
+              row = baseline.slice(:reset_sha256, :common_pins).merge(parent: request[:parent], case_id: trial[:cases].first[:case_id])
+            end
             reader = CheckComparisonExecutionReader.new(cases: [row], stores: stores)
             candidate = reader.proposal(reference: request[:implementation], case_id: row[:case_id])
             return unless candidate in { source: String, proof: Hash }
@@ -179,14 +193,15 @@ module Legion
           end
 
           def proof_matches_candidate?(request:, baseline:, candidate:, proof:)
+            expected_arm = resolve_arm(arm_id: request[:arm_id])
             proof.slice(:reset_sha256, :common_pins, :parent, :case_id) ==
               baseline.slice(:reset_sha256, :common_pins).merge(parent: request[:parent], case_id: candidate[:row][:case_id]) &&
-              proof[:arm_id] == request[:arm_id] && proof[:implementation_sha256] == sha(candidate[:source])
+              proof[:arm_id] == expected_arm && proof[:implementation_sha256] == sha(candidate[:source])
           end
 
           def enrolled_trial(request:, baseline:)
-            trial = STORE.read_only(root: File.join(@root, 'comparison-private'), bytes: @bytes).read(name: 'trial.json')[:payload]
-            plan = STORE.read_only(root: File.join(@root, 'comparison'), bytes: @bytes).read(name: 'plan.json')
+            trial = STORE.read_only(root: @private_root, bytes: @bytes).read(name: 'trial.json')[:payload]
+            plan = STORE.read_only(root: @public_root, bytes: @bytes).read(name: 'plan.json')
             return unless plan[:id] == request[:plan_id]
 
             definition = plan[:payload].fetch(:definition)
@@ -430,8 +445,31 @@ module Legion
             policy.slice(*OPTIONS).compact
           end
 
+          # Validate caller-supplied arm_aliases against the persisted
+          # alias-mapping.json in the confirmation private store.
+          def authenticate_aliases!
+            return true unless @arm_aliases
+
+            return false unless @arm_aliases.is_a?(Hash)
+
+            archive = STORE.read_only(root: @private_root, bytes: @bytes)
+            persisted = archive.read(name: 'alias-mapping.json')[:payload]
+            trial = archive.read(name: 'trial.json')[:payload]
+            persisted[:binding] == trial[:binding] &&
+              CODEC.digest(value: persisted[:confirmation_to_original]) == CODEC.digest(value: @arm_aliases)
+          rescue *ERRORS => e
+            handle_exception(e, level: :warn, operation: :authenticate_aliases)
+            false
+          end
+
           def held(reason) = { success: false, status: :held, reason: reason }
           def sha(value) = Digest::SHA256.hexdigest(value)
+
+          def resolve_arm(arm_id:)
+            return arm_id unless @arm_aliases
+
+            @arm_aliases[arm_id] || @arm_aliases[arm_id.to_sym]
+          end
         end
       end
     end

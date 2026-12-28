@@ -147,7 +147,7 @@ module Legion
             verify_parent!(base: base, binding: binding, feature: feature)
             verify_scope!(binding: binding, role: role)
             candidate = candidate_source(record: record, binding: binding, path: feature[:path])
-            authorities = base[:authorities].merge(feature[:path] => verified_authority(record: record, verification_id: verification_id, role: role))
+            authorities = base[:authorities].merge(feature[:path] => verified_authority(record: record, verification_id: verification_id))
             next_state = state(reference: nil, sources: base[:sources].merge(feature[:path] => candidate), authorities: authorities)
             manifest = next_state.slice(:feature_set, :source_digests, :authorities, :source_set_sha256).merge(
               schema_version: 1, transition: { feature: role, verification_id: verification_id,
@@ -212,11 +212,12 @@ module Legion
             base[:authorities].each do |path, descriptor|
               next if descriptor[:kind] == 'baseline'
 
-              role = @features.find { |_, item| item[:path] == path }.first
               record, binding = verified_record(verification_id: descriptor[:verification_id])
-              verify_scope!(binding: binding, role: role)
+              _, feature = changed_feature(binding: binding)
+              raise Rejected, 'inherited target mismatch' unless feature[:path] == path
+
               actual = candidate_source(record: record, binding: binding, path: path)
-              expected = verified_authority(record: record, verification_id: descriptor[:verification_id], role: role)
+              expected = verified_authority(record: record, verification_id: descriptor[:verification_id])
               raise Rejected, 'inherited authority mismatch' unless expected == descriptor && actual == base[:sources][path]
             end
           end
@@ -289,7 +290,7 @@ module Legion
             sources[path]
           end
 
-          def verified_authority(record:, verification_id:, role:)
+          def verified_authority(record:, verification_id:)
             provenance = { classification: record['classification'] }
             if record['classification'] == 'model_generated_repair'
               admission = normalized_map(record.dig('binding', 'admission'))
@@ -303,7 +304,8 @@ module Legion
               provenance.merge!(generation_id: admission['generation_id'], artifact_sha256: admission['artifact_sha256'],
                                 parent: { kind: parent['kind'], id: parent['id'] })
             end
-            authority_value({ kind: 'verified', verification_id: verification_id, scope_sha256: @source_scopes[role], provenance: provenance })
+            scope = normalized_map(record.dig('binding', 'request'))['scope_sha256']
+            authority_value({ kind: 'verified', verification_id: verification_id, scope_sha256: scope, provenance: provenance })
           end
 
           def authority_value(value)

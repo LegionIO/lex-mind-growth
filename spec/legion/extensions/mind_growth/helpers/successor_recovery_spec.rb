@@ -51,7 +51,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery do
     expect(result).to include(success: false, status: :held, terminal: true, reason: :wrong_successor)
   end
 
-  # ── Fresh episode on recovery ────────────────────────────────────
+  # Completed drills remain evidence of their original trial.
 
   let(:terminal_state) do
     { status: 'recovered', terminal: true, reason: 'original_behavior_restored',
@@ -69,12 +69,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery do
     File.write(File.join(@root, 'successor-recovery.json'), Legion::JSON.dump(state))
   end
 
-  it 'starts a fresh episode when a distinct child of the restored parent is loaded (branch a)' do
+  it 'preserves the completed trial when a later child arrives with stale selection evidence' do
     write_terminal!
+    path = File.join(@root, 'successor-recovery.json')
+    original = File.binread(path)
     adoption = instance_double(Legion::Extensions::MindGrowth::Helpers::LocalAdoption)
     allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).to receive(:new).and_return(adoption)
     allow(adoption).to receive(:pending_selection).and_return(
-      success: true, status: :rolled_back, generation_id: reference[:generation_id]
+      success: true, status: :active, generation_id: reference[:generation_id]
     )
 
     new_child = { loaded: true, pid: Process.pid, generation_id: '7' * 64,
@@ -83,33 +85,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery do
                   verification_id: '8' * 64, source_set_sha256: '9' * 64 }
     result = described_class.new(root: @root).advance(loaded: new_child)
 
-    # New episode started: the state is no longer 'recovered' terminal replay
-    expect(result[:status]).not_to eq(:recovered)
-    # History was appended
-    history = File.join(@root, 'successor-recovery-history.jsonl')
-    expect(File).to exist(history)
-    lines = File.readlines(history)
-    expect(lines.size).to eq(1)
-    expect(Legion::JSON.load(lines.first)).to include(status: 'recovered', terminal: true)
-  end
-
-  it 'starts a fresh episode when G2 is reselected and a distinct child is loaded (branch b)' do
-    write_terminal!
-    adoption = instance_double(Legion::Extensions::MindGrowth::Helpers::LocalAdoption)
-    allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).to receive(:new).and_return(adoption)
-    # G2 was reselected via retention activation
-    allow(adoption).to receive(:pending_selection).and_return(
-      success: true, status: :active, generation_id: '2' * 64
-    )
-
-    new_child = { loaded: true, pid: Process.pid, generation_id: 'n' * 64,
-                  parent_generation_id: '2' * 64,
-                  reference: { generation_id: 'n' * 64 },
-                  verification_id: 'q' * 64, source_set_sha256: 'r' * 64 }
-    result = described_class.new(root: @root).advance(loaded: new_child)
-
-    expect(result[:status]).not_to eq(:recovered)
-    expect(File).to exist(File.join(@root, 'successor-recovery-history.jsonl'))
+    expect(result).to include(success: true, status: :recovered, terminal: true)
+    expect(File.binread(path)).to eq(original)
+    expect(File).not_to exist(File.join(@root, 'successor-recovery-history.jsonl'))
   end
 
   it 'blocks replay when the same successor identity is loaded again' do
