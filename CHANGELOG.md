@@ -12,7 +12,7 @@
 - Surface failed confirmation advances with bounded case and execution-stage diagnostics instead of repeating an in-progress status; preserve private verifier output and do not issue a retention decision.
 - Run confirmation from its authenticated frozen G1 selection after rollback creates a new selection ID; ordinary comparison inputs still require the current selected parent.
 - Forward cold confirmation inference through the daemon's existing single-use channel, gated by authenticated completed recovery and the exact rollback selection; keep provider configuration out of cold workers.
-- Give complete CI RSpec matrices and native-isolation jobs a 45-minute budget without weakening Ruby coverage, sandbox checks or required-job semantics.
+- Give complete CI RSpec matrices and native-isolation jobs a 60-minute budget without weakening Ruby coverage, sandbox checks or required-job semantics.
 
 ## [0.3.105] - 2026-12-28
 
