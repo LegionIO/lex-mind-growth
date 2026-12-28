@@ -101,9 +101,45 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       expect(result[:existing]).to be(false)
       expect(result[:receipt][:receipt_id]).to be_a(String)
       expect(result[:receipt][:trial_id]).to eq('growth-v2-709fbb0e391b39d4')
+      expect(result[:receipt][:control_source_sha256]).to eq(Digest::SHA256.file(File.join(gem_root, helper::VALIDATION_SPEC)).hexdigest)
 
       path = helper.receipt_path(root: @root, weakness_id: contract[:weakness_id])
       expect(File).to exist(path)
+    end
+
+    it 'binds a cross-gem receipt to the consumed controls and preserves an incorrectly attributed spent receipt' do
+      package = File.join(gem_root, 'spec/support/growth_controls/growth-factory-2ea672633ead4548')
+      manifest_path = File.join(package, 'manifest.json')
+      frozen = Legion::JSON.load(File.binread(manifest_path))
+      role = frozen.fetch(:context)
+      weakness = frozen.fetch(:weakness)
+      target = File.join(@root, weakness.fetch(:path))
+      FileUtils.mkdir_p(File.dirname(target))
+      FileUtils.cp(File.join(package, role.dig(:parent_file, :path)), target)
+      trial = { package_path: package, manifest_path: manifest_path, manifest: frozen, gem_root: @root,
+                role: 'context', weakness: weakness, weakness_id: weakness[:id], trial_id: frozen[:trial_id], feature_set: frozen[:feature_set] }
+      bytes = File.binread(File.join(package, role.dig(:controls_file, :path)))
+      controls = Legion::JSON.load(bytes)
+      allow(validator).to receive(:repair).with(hash_including(control: controls.fetch(:good).slice(:line, :original, :code)))
+                                          .and_return(status: :repaired, candidate_sha256: 'a' * 64)
+      allow(validator).to receive(:repair).with(hash_including(control: controls.fetch(:wrong).slice(:line, :original, :code)))
+                                          .and_return(status: :rejected)
+      root = File.join(@root, 'run')
+      FileUtils.mkdir_p(root)
+      result = helper.ensure_validation_receipt(contract: trial, root: root, validator: validator)
+      expect(result.fetch(:receipt)[:control_source_sha256]).to eq(Digest::SHA256.hexdigest(bytes))
+      expect(helper.ensure_validation_receipt(contract: trial, root: root, validator: validator)).to include(existing: true)
+
+      stale = result[:receipt].except(:receipt_id).merge(control_source_sha256: Digest::SHA256.file(File.join(gem_root, helper::VALIDATION_SPEC)).hexdigest)
+      stale[:receipt_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(stale))
+      path = helper.receipt_path(root: root, weakness_id: weakness[:id])
+      File.binwrite(path, Legion::JSON.dump(stale))
+      trial_root = helper.bind_trial(contract: trial, run_root: root).fetch(:path)
+      File.write(File.join(trial_root, 'repair-dispatched.json'), '{}')
+      expect(helper.ensure_validation_receipt(contract: trial, root: root, validator: validator))
+        .to include(success: false, reason: :validation_receipt_conflict)
+      expect(File.binread(path)).to eq(Legion::JSON.dump(stale))
+      expect(validator).to have_received(:baseline).once
     end
 
     it 'returns an existing receipt without calling the validator again' do
@@ -254,7 +290,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       end
     end
 
-    it 'resolves the shared validation spec against the growth gem root for cross-gem contracts' do
+    it 'resolves the legacy governance target independently of the controls directory' do
       Dir.mktmpdir('cross-gem-parent-') do |tmp|
         parent_dir = File.join(tmp, 'lib', 'legion', 'extensions', 'mind_growth', 'runners')
         FileUtils.mkdir_p(parent_dir)

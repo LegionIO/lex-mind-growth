@@ -1534,8 +1534,9 @@ already belong to the repair scope; the span must identify the full method.
 Only literal `nil` keyword defaults on the target method are permitted. Positional
 defaults, block defaults, other expressions and nested definitions are excluded.
 
-For registered trials, the control probes establish eligibility. The canonical
-Eval child measures the repair parent separately. A dispatch marker consumes
+For registered trials, the control probes establish eligibility. Their receipt
+pins the package's editor controls, or the shared probes for legacy governance.
+The canonical Eval child measures the repair parent separately. A dispatch marker consumes
 the generation slot, not the verdict: the next cycle can restore the saved
 proposal for verification without dispatching the generator again. A refused
 baseline replay remains unassessed. The scheduler retains its reference and

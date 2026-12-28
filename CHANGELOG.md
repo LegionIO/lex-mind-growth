@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.93] - 2026-12-27
+
+### Fixed
+- Bind validation receipts to the exact package control bytes used by the editor. Only legacy governance uses the shared probe digest. Refuse a mismatched receipt for an attempted trial without replacing its evidence or rerunning the probes.
+
 ## [0.3.92] - 2026-12-27
 
 ### Fixed
