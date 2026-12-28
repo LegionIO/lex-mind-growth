@@ -20,6 +20,7 @@ require 'legion/extensions/mind_growth/helpers/region_correction'
 require 'legion/extensions/mind_growth/helpers/statement_correction'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/verification_request_input'
+require 'legion/extensions/mind_growth/helpers/sibling_repair_evidence'
 require 'legion/extensions/mind_growth/runners/monitor'
 
 module Legion
@@ -465,6 +466,13 @@ module Legion
           end
 
           def request_input
+            if @location && @scope[:sibling_evidence]
+              facts = @scope.fetch(:sibling_evidence)
+              observed = Legion::Extensions::MindGrowth::Helpers::SiblingRepairEvidence.project(**facts)
+              @evidence = @evidence.merge(observed, sibling_client: facts.fetch(:code))
+            end
+            @evidence = @evidence.merge(public_obligations: @scope[:public_obligations]) if @location && @scope[:public_obligations]
+
             return location_input if @location
             return correction_input if @regions
             return json_dump({ objective: @scope[:objective], files: @editable, caller_context: @context, counterexample: @observation }) if @diagnostic

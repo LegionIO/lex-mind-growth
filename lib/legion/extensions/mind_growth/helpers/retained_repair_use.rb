@@ -131,6 +131,33 @@ module Legion
             retained
           end
 
+          # The verified generation tree is the next edit base. The installed
+          # checkout still owns the template, grounding and dependency bundle.
+          def self.source_root(descriptor:, feature_set:, current:)
+            retained = authenticate_parent(descriptor: descriptor, feature_set: feature_set)
+            return unless retained
+
+            snapshot = retained.fetch(:snapshot)
+            reference = snapshot.fetch(:reference)
+            if current
+              active = with_context(root: retained[:root], decision: retained[:decision]) do
+                Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: reference, current: true)
+              end
+              return unless active == snapshot
+            end
+            tree = File.join(retained.fetch(:store_root), 'local-adoption', reference.fetch(:worker_id),
+                             "generation-#{reference.fetch(:generation_id)}")
+            return unless File.realpath(tree) == tree && snapshot.fetch(:sources).all? do |path, source|
+              file = File.join(tree, path)
+              File.file?(file) && File.realpath(file) == file && File.binread(file) == source
+            end
+
+            tree
+          rescue IOError, SystemCallError, KeyError, TypeError => e
+            handle_exception(e, level: :warn, operation: :read_retained_source_tree)
+            nil
+          end
+
           def self.inherited_parent(root:, policy:)
             descriptor = policy[:retained_parent]
             return unless descriptor

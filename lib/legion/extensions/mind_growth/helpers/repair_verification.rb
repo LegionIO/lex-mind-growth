@@ -530,8 +530,14 @@ module Legion
             return false unless parent.dig(:counts, :failures).is_a?(Integer) && parent[:counts][:failures].positive?
             return false unless parent[:review_policy].is_a?(Hash) && !parent[:review_policy].empty?
 
-            binding[:limits] == parent[:limits] && digest(value: binding[:request]) == digest(value: parent[:request]) &&
-              digest(value: binding[:repair]) == digest(value: parent[:repair]) && digest(value: binding[:policy]) == digest(value: parent[:review_policy])
+            mismatches = []
+            mismatches << :limits unless binding[:limits] == parent[:limits]
+            %i[request repair].each do |key|
+              mismatches << key unless digest(value: binding[key]) == digest(value: parent[key])
+            end
+            mismatches << :review_policy unless digest(value: binding[:policy]) == digest(value: parent[:review_policy])
+            log.warn "operation=repair_policy_join mismatched_fields=#{mismatches.join(',')}" unless mismatches.empty?
+            mismatches.empty?
           end
 
           def repair_admission?(admission:)

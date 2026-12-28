@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/contract/templates/pinned_materials'
+require 'legion/extensions/mind_growth/contract/templates/codegen_sibling'
 
 module Legion
   module Extensions
@@ -17,7 +18,7 @@ module Legion
           # registered here only when their DEFINITION is complete: all
           # source pins, grounding, causal evidence, and transfer cases
           # must be real sha256 strings, never placeholders.
-          BUILDERS = [].freeze
+          BUILDERS = [Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling].freeze
 
           ENTRIES = begin
             entries = BUILDERS.map do |builder|

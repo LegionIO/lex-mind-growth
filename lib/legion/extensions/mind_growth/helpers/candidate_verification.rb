@@ -605,6 +605,7 @@ module Legion
           def review_policy
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
                       review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }
+            value[:candidate_delivery] = 'inert_snapshot' if settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
             json_load(json_dump(value))
           end
 

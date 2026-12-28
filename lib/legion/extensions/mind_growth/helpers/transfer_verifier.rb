@@ -21,6 +21,20 @@ module Legion
             new.case_inputs(case_id: case_id)
           end
 
+          # Eval stages the sealed vectors beside the trusted, pinned case spec,
+          # not beside a copy of the entire author's controls directory.
+          def self.verify_staged(case_id:, module_name:, required_checks:, regression_checks:, required_vectors:,
+                                 source:, source_sha256:, sealed_data:)
+            sealed_data_path = sealed_data.fetch(:path)
+            sealed_data_sha256 = sealed_data.fetch(:sha256)
+            inputs = { module_name: module_name, required_checks: required_checks, regression_checks: regression_checks,
+                       required_vectors: required_vectors, sealed_data_file: sealed_data }
+            new(root: File.dirname(sealed_data_path)).send(
+              :verify_inputs, case_id: case_id, source: source, source_sha256: source_sha256, inputs: inputs,
+              sealed_data_path: sealed_data_path, sealed_data_sha256: sealed_data_sha256
+            )
+          end
+
           def initialize(root: ROOT, executor: nil, **)
             @root = File.realpath(root)
             @executor = executor || Legion::Extensions::Exec::Helpers::PublicCall.new
@@ -55,6 +69,20 @@ module Legion
 
           def verify(case_id:, source:, source_sha256:, sealed_data_path:, sealed_data_sha256:, **)
             inputs = case_inputs(case_id: case_id)
+            verify_inputs(case_id: case_id, source: source, source_sha256: source_sha256, inputs: inputs,
+                          sealed_data_path: sealed_data_path, sealed_data_sha256: sealed_data_sha256)
+          end
+
+          private
+
+          def verify_inputs(case_id:, source:, source_sha256:, inputs:, sealed_data_path:, sealed_data_sha256:)
+            checks = inputs[:required_checks]
+            protected_ids = inputs[:regression_checks]
+            unless checks.is_a?(Array) && checks.any? && checks.uniq == checks && protected_ids.is_a?(Array) &&
+                   (protected_ids - checks).empty? && inputs[:required_vectors].is_a?(Integer) && inputs[:required_vectors] >= checks.size
+              return unassessed(case_id: case_id, reason: :invalid_sealed_data)
+            end
+
             return unassessed(case_id: case_id, reason: :invalid_source) unless valid_source_identity?(source: source, sha256: source_sha256)
 
             pin = inputs.fetch(:sealed_data_file)
@@ -72,8 +100,6 @@ module Legion
           rescue IOError, SystemCallError, Legion::JSON::ParseError => e
             { case_id: case_id, status: 'unassessed', reason: :transfer_verification_unavailable, error: e.class.name }
           end
-
-          private
 
           def valid_source_identity?(source:, sha256:)
             source.is_a?(String) && checksum?(sha256) && Digest::SHA256.hexdigest(source) == sha256
@@ -116,7 +142,7 @@ module Legion
             scope = read_json(path: File.join(@root, refs.fetch(:scope_file).fetch(:path)))
             valid = scope.is_a?(Hash) && scope[:case_id] == row[:case_id] &&
                     scope[:method] == 'call' && scope[:module] == row[:module] &&
-                    scope[:source_path] == refs.dig(:source_file, :path) &&
+                    scope[:source_path] == row.fetch(:source_path, refs.dig(:source_file, :path)) &&
                     scope[:source_sha256] == refs.dig(:source_file, :sha256)
             raise ArgumentError, 'invalid transfer scope' unless valid
           end

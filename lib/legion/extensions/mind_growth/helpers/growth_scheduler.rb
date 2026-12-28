@@ -280,7 +280,17 @@ module Legion
           end
 
           def all_fragments
-            @all_fragments ||= technical_fragments + workflow_fragments + change_fragments
+            @all_fragments ||= technical_fragments + workflow_fragments + change_fragments + diagnostic_fragments
+          end
+
+          def diagnostic_fragments
+            result = @readers[:review_diagnostics]
+            return [] unless result.is_a?(Hash) && result[:measured] == true
+
+            Array(result[:checks]).filter_map do |row|
+              operation_fragment(reader: :review_diagnostics, row: row, recovered: false, confirmed: true,
+                                 reproduction: 1, jobs: 1, harm: row[:failures])
+            end
           end
 
           def collapse_fragments(fragments)
@@ -646,9 +656,11 @@ module Legion
           end
 
           def reader_inputs
-            { review_outcomes: reader_input(:review_outcomes),
-              review_workflow: reader_input(:review_workflow),
-              review_changes:  reader_input(:review_changes) }
+            inputs = { review_outcomes: reader_input(:review_outcomes),
+                       review_workflow: reader_input(:review_workflow),
+                       review_changes:  reader_input(:review_changes) }
+            inputs[:review_diagnostics] = reader_input(:review_diagnostics) if @readers.key?(:review_diagnostics)
+            inputs
           end
 
           def reader_input(reader)

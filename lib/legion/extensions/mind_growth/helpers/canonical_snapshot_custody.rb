@@ -19,6 +19,7 @@ module Legion
             request = binding[:request]
             return false unless canonical_request?(request: request, sources: sources)
             return false unless helper?(verifier: binding[:verifier], expected: snapshot_helper_sha256)
+            return false unless delivery_matches?(record: record, kind: kind)
 
             dependencies = enrolled_dependencies(binding: binding, bytes: verification_dependencies, snapshot: identity[:selected_snapshot])
             return false unless dependencies && setup.is_a?(String)
@@ -36,6 +37,15 @@ module Legion
           end
 
           private
+
+          def delivery_matches?(record:, kind:)
+            expected = record.dig(:binding, :policy, :candidate_delivery)
+            return true unless expected
+            return false unless expected == 'inert_snapshot'
+
+            arms = kind == 'evaluation' ? [:evaluation] : %i[baseline candidate]
+            arms.all? { |arm| record.dig(arm, :stages, :specs, :evidence, :candidate_delivery) == expected }
+          end
 
           def supported?(record:, kind:)
             return true if kind == 'evaluation'

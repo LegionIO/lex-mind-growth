@@ -121,7 +121,11 @@ module Legion
                 child_settings: { extensions: { mind_growth: { local_adoption: { enabled: false } } } }
               )
             end
-            runner = Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: source_snapshot)
+            runner = if source_snapshot && settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
+                       Legion::Extensions::Eval::Helpers::SpecRunner.for_inert_snapshot(source_snapshot: source_snapshot)
+                     else
+                       Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: source_snapshot)
+                     end
             Legion::Extensions::Eval::Client.new(spec_runner: runner, measured_review_context: measured_review_context)
           end
 

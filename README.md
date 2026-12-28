@@ -1577,6 +1577,30 @@ full execution, setup, loader, spec, and helper identities must match custody.
 An absent selector preserves flat behavior. Canonical baseline enrollment does
 not approve a repair or permit a flat child grade to masquerade as canonical.
 
+## Autonomous native sibling contracts
+
+The compiled `codegen_sibling_v1` template diagnoses an omitted sibling API
+declaration and a separate false rejection in Codegen's API validator. A cited
+pipeline failure only wakes diagnosis: the template must independently reproduce
+its own failed and protected checks against the pinned source before enrollment.
+The scheduler then creates, validates and freezes the package without a manually
+authored trial directory. Unsupported observations remain preparation work.
+
+Each package binds its editable methods, public obligations, independent good
+and wrong controls, selected source, route, limits and private transfer cases.
+Qualification uses Eval's inert canonical snapshot delivery and Exec's native
+read-confined child. The actual Codegen calls supply the delivered evidence;
+timestamps, identities, cached output and an already-visible fact earn no causal
+credit. Transfer resolves the frozen enrollment rather than a derived B request
+ID, and supplies the real public source to the repairer.
+
+The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.47 and
+Exec 0.1.23. CI pins their exact tested revisions. Native controls exercise
+preparation, independent review, cold G0/G1, nine blinded C executions, cold G2,
+restart, rollback and terminal-slot release. Deterministic test transports are
+not evidence of a model-generated improvement. This profile is trial-only:
+without a separately frozen confirmation panel it cannot earn durable retention.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot

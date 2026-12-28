@@ -53,9 +53,18 @@ module Legion
 
             features.each_with_object({}) do |(feature, expected), result|
               name = expected[:method]
-              next unless canary.method_defined?(name) || canary.private_method_defined?(name)
+              owner = bound_owner(name: expected[:owner])
+              next unless owner && (owner.method_defined?(name, false) || owner.private_method_defined?(name, false))
 
-              result[feature] = method_identity(implementation: canary.instance_method(name))
+              result[feature] = method_identity(implementation: owner.instance_method(name))
+            end
+          end
+
+          def bound_owner(name:)
+            name.split('::').reduce(Object) do |namespace, part|
+              break nil unless namespace.is_a?(Module) && namespace.const_defined?(part, false) && !namespace.autoload?(part, false)
+
+              namespace.const_get(part, false)
             end
           end
 

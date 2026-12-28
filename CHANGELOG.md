@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.100] - 2026-12-28
+
+### Added
+- Independently reproduce a diagnosed improvement-process failure, freeze a complete compiled sibling-API contract, and bind its reservation to native execution without a hand-authored trial directory.
+- Add source-bound Codegen sibling evidence, exact causal request comparison, isolated qualification and registered sibling transfer with the actual public repair source.
+- Exercise automatic preparation, independent A/B review, all nine blinded C executions, cold G2 use, restart, rollback and slot release through permanent native controls; deterministic provider/reviewer transports remain explicit test boundaries.
+
+### Fixed
+- Preserve exact verifier policy ordering across cold worker transport and resolve transfer packages by their frozen enrollment identity rather than a derived B request ID.
+- Separate registered editable methods from public invocation methods; carry the actual feature pair and private case identities through every selected-path consumer.
+- Carry authenticated retained source descriptors into future preparation and release completed retained slots without treating an unverified pointer as authority.
+
 ## [0.3.99] - 2026-12-28
 
 ### Fixed

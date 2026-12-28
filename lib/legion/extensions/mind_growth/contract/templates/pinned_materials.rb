@@ -18,7 +18,7 @@ module Legion
           module PinnedMaterials
             include Legion::JSON::Helper
 
-            def materialize(weakness:, source_root:, route:, limits:, trial_id:, **)
+            def materialize(weakness:, source_root:, route:, limits:, trial_id:, retained_parent: nil, **)
               definition = const_get(:DEFINITION, false)
               return { reason: :unsupported_observation } unless matching_operation?(weakness: weakness, definition: definition)
               raise ArgumentError, 'trial_id must be a non-empty String' unless trial_id.is_a?(String) && !trial_id.empty?
@@ -29,16 +29,36 @@ module Legion
 
               parents = role_sources(root: root, definition: definition)
               return { reason: :unsupported_source } unless parents
+
+              if retained_parent
+                parents = retained_sources(descriptor: retained_parent, definition: definition)
+                return { reason: :retained_parent_unavailable } unless parents
+              end
               return { reason: :stale_observation } unless sha(bytes: parents.fetch(:context)) == weakness.fetch(:source_sha256)
 
               grounding = grounding_sources(root: root, definition: definition)
               return { reason: :unsupported_requirements } unless grounding
 
-              assemble(definition: definition, weakness: weakness, parents: parents, grounding: grounding,
-                       revision: revision, route: route, limits: limits, trial_id: trial_id)
+              material = assemble(definition: definition, weakness: weakness, parents: parents, grounding: grounding,
+                                  revision: revision, route: route, limits: limits, trial_id: trial_id)
+              material[:manifest][:retained_parent] = retained_parent if retained_parent
+              material
             end
 
             private
+
+            def retained_sources(descriptor:, definition:)
+              require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+              retained = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.authenticate_parent(
+                descriptor: descriptor, feature_set: definition.fetch(:feature_set)
+              )
+              return unless retained
+
+              %i[context feedback].to_h do |role|
+                path = definition.fetch(:features).fetch(role.to_s).fetch(:path)
+                [role, retained.fetch(:snapshot).fetch(:sources).fetch(path)]
+              end
+            end
 
             def matching_operation?(weakness:, definition:)
               return false unless weakness.is_a?(Hash)
@@ -115,12 +135,24 @@ module Legion
                 [role, partition]
               end
               manifest[:context][:verification_dependencies_file] = feedback_dependency(definition: definition, parents: parents, files: files)
-              manifest[:cases] = case_materials(definition: definition, files: files)
-              manifest[:case_identities] = manifest[:cases].map { |entry| entry.fetch(:case_id) }
+              transfer_materials(definition: definition, manifest: manifest, files: files)
               manifest[:preparation] = preparation_materials(definition: definition, grounding: grounding, expected: expected, files: files)
               confirmation = confirmation_materials(definition: definition, files: files, existing_case_ids: manifest[:case_identities])
               manifest[:confirmation_cases] = confirmation if confirmation
               { manifest: manifest, files: files }
+            end
+
+            def transfer_materials(definition:, manifest:, files:)
+              manifest[:cases] = case_materials(definition: definition, files: files)
+              manifest[:case_identities] = manifest[:cases].map { |entry| entry.fetch(:case_id) }
+              if const_defined?(:TRANSFER_CASES, false)
+                document = const_get(:TRANSFER_CASES, false).case_manifest(rows: manifest[:cases])
+                manifest[:transfer_manifest_file] = store_json(files: files, path: 'transfer/case_manifest.json', value: document)
+              end
+              return unless definition[:retention_rule]
+
+              rule = store_json(files: files, path: 'retention_rule.json', value: definition[:retention_rule])
+              manifest[:retention] = manifest.fetch(:retention, {}).merge(rule_file: rule)
             end
 
             def feedback_dependency(definition:, parents:, files:)
@@ -139,9 +171,17 @@ module Legion
               scope = role_scope(role: role, definition: definition, feature: feature, recipe: recipe, parent: parent,
                                  revision: revision, selector: selector)
               controls = role_controls(selector: selector, recipe: recipe)
-              section = role_section(prefix: prefix, parent: parent, scope: scope, controls: controls, recipe: recipe, files: files)
-              checks = role_checks(recipe: recipe, section: section)
+              checks = role_checks(recipe: recipe, spec_sha256: sha(bytes: recipe.fetch(:spec)))
               partition = role_partition(recipe: recipe, checks: checks)
+              if recipe.fetch(:checks).any? { |row| row.key?(:obligation) }
+                scope[:public_obligations] = checks.zip(recipe[:checks]).to_h do |check, row|
+                  obligation = row.fetch(:obligation)
+                  raise ArgumentError, 'invalid public obligation' unless obligation.is_a?(String) && !obligation.strip.empty?
+
+                  [check.fetch(:opaque_example_id), obligation]
+                end
+              end
+              section = role_section(prefix: prefix, parent: parent, scope: scope, controls: controls, recipe: recipe, files: files)
               role_mappings(prefix: prefix, section: section, checks: checks, revision: revision, parent: parent, recipe: recipe, files: files)
               [section, partition]
             end
@@ -152,6 +192,10 @@ module Legion
                         files: [{ path: feature.fetch(:path), sha256: sha(bytes: parent) }],
                         allowed_statement_lines: [selector.fetch(:line)], structural_symbol_keys: recipe.fetch(:structural_symbol_keys) }
               scope[:comparison] = 'static_public_interface' if role == :feedback
+              fixture = definition.dig(:causal, :fixture)
+              if role == :feedback && (fixture in { code: String, siblings: Array })
+                scope[:sibling_evidence] = copy(value: fixture.slice(:code, :siblings))
+              end
               scope
             end
 
@@ -169,11 +213,11 @@ module Legion
                 structural_symbol_keys: recipe.fetch(:structural_symbol_keys) }
             end
 
-            def role_checks(recipe:, section:)
+            def role_checks(recipe:, spec_sha256:)
               recipe.fetch(:checks).each_with_index.map do |check, index|
                 native = "./spec/generated_spec.rb[1:#{index + 1}]"
                 { check_id: check.fetch(:id), native_rspec_id: native,
-                  opaque_example_id: sha(bytes: json_generate([section.fetch(:spec_file).fetch(:sha256), native])) }
+                  opaque_example_id: sha(bytes: json_generate([spec_sha256, native])) }
               end
             end
 

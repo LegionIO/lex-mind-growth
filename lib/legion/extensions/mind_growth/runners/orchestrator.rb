@@ -317,15 +317,18 @@ module Legion
 
           def schedule_prepared_growth(trace:, job:, root:, held:, readers:)
             preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root)
+            diagnostics = preparation.diagnose(readers: readers)
+            readers = readers.merge(review_diagnostics: diagnostics) if diagnostics
             contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts + preparation.registered_contracts
             dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
+            retained_parents = dispositions.values.filter_map { |row| row[:retained_parent] }.uniq
             operation_targets = preparation.operation_targets(contracts: contracts)
             candidates = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.observations(
               job: job, held: held, readers: readers, operation_targets: operation_targets
             )
             prepared = preparation.reconcile(candidates: candidates, contracts: contracts,
                                              route: settings.dig(:local_verification, :enrollment, :route),
-                                             limits: settings[:canary_limits], blocked_ids: dispositions.keys)
+                                             limits: settings[:canary_limits], blocked_ids: dispositions.keys, retained_parents: retained_parents)
             trace[:steps] << prepared.except(:contracts).merge(step: :contract_preparation)
             contracts = (contracts + prepared.fetch(:contracts, [])).uniq { |contract| contract[:weakness_id] }
             readiness = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: settings,

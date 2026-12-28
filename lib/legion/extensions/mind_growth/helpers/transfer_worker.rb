@@ -6,6 +6,7 @@ require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/extensions/eval/helpers/source_snapshot'
 require 'legion/extensions/exec/helpers/isolated_ruby'
+require 'legion/extensions/mind_growth/helpers/sibling_transfer_entry'
 
 module Legion
   module Extensions
@@ -28,23 +29,31 @@ module Legion
           ENTRY_PATH = 'lib/legion/extensions/mind_growth/helpers/transfer_worker_entry.rb'
           TIMEOUT = 30
           OUTPUT_BYTES = 1_048_576
+          SIBLING_ENTRY_PATH = 'lib/legion/extensions/mind_growth/helpers/sibling_transfer_entry.rb'
 
           def self.contract_version(context:, feedback:)
-            return unless feedback.values_at(:path, :owner, :method) == [B_PATH, B_OWNER, B_METHOD]
-
-            case context.values_at(:path, :owner, :method)
-            when [A_PATH, A_OWNER, A_METHOD] then :v1
-            when [PREPARATION_PATH, PREPARATION_OWNER, 'prepare_verification_input'] then :v3
+            if feedback.values_at(:path, :owner, :method) == [B_PATH, B_OWNER, B_METHOD]
+              case context.values_at(:path, :owner, :method)
+              when [A_PATH, A_OWNER, A_METHOD] then return :v1
+              when [PREPARATION_PATH, PREPARATION_OWNER, 'prepare_verification_input'] then return :v3
+              end
             end
+
+            sibling = SiblingTransferEntry
+            return :codegen_sibling_v1 if context.values_at(:path, :owner, :method) == [sibling::A_PATH, sibling::A_OWNER, sibling::A_METHOD] &&
+                                          feedback.values_at(:path, :owner, :method) == [sibling::B_PATH, sibling::B_OWNER, sibling::B_METHOD]
+
+            nil
           end
 
-          def initialize(practice:, task:, input_bytes:, **)
+          def initialize(practice:, task:, input_bytes:, protected_paths: nil, **)
             raise ArgumentError, 'invalid transfer practice' unless practice in { source: String, sha256: String }
             raise ArgumentError, 'invalid transfer task' unless task.is_a?(Hash)
 
             @practice = practice
             @task = task
             @input_bytes = input_bytes
+            @protected_paths = protected_paths
             @a_path = practice[:a_path] || A_PATH
             @a_owner = practice[:a_owner] || A_OWNER
             @a_method = practice[:a_method] || A_METHOD
@@ -55,7 +64,11 @@ module Legion
               context:  { path: @a_path, owner: @a_owner, method: @a_method },
               feedback: { path: @b_path, owner: @b_owner, method: @b_method }
             )
-            @request_source = File.binread(File.expand_path('canary_practice.rb', __dir__)) if @contract_version == :v3
+            if @contract_version == :codegen_sibling_v1
+              @sibling_evidence_source = File.binread(File.expand_path('sibling_repair_evidence.rb', __dir__))
+            elsif @contract_version == :v3
+              @request_source = File.binread(File.expand_path('canary_practice.rb', __dir__))
+            end
           end
 
           def invoke(source:, implementation_sha256:)
@@ -66,8 +79,12 @@ module Legion
             Dir.mktmpdir('growth-transfer') do |dir|
               snapshot = source_snapshot(source: source)
               snapshot.stage(dir: dir, code: @practice[:source])
-              payload = json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes,
-                                    a_method: @a_method, b_method: @b_method, a_owner: @a_owner, b_owner: @b_owner })
+              payload = if @contract_version == :codegen_sibling_v1
+                          json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes })
+                        else
+                          json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes,
+                                      a_method: @a_method, b_method: @b_method, a_owner: @a_owner, b_owner: @b_owner })
+                        end
               result = launch(dir: dir, payload: payload)
               return parse(result: result, implementation_sha256: implementation_sha256, snapshot: snapshot, dir: dir)
             end
@@ -75,9 +92,8 @@ module Legion
 
           def valid?(mechanism:, input_sha256:, implementation_sha256:)
             return false unless @contract_version
-            return false unless mechanism.is_a?(Hash) && mechanism[:pid].is_a?(Integer) && mechanism[:pid].positive?
-            return false unless mechanism[:implementation_sha256] == implementation_sha256
-            return false unless mechanism[:input_sha256] == input_sha256
+            return false unless bound_result?(mechanism: mechanism, input_sha256: input_sha256, implementation_sha256: implementation_sha256)
+            return sibling_valid?(mechanism: mechanism) if @contract_version == :codegen_sibling_v1
 
             a_key = @a_method.to_sym
             b_key = @b_method.to_sym
@@ -101,6 +117,11 @@ module Legion
 
           private
 
+          def bound_result?(mechanism:, input_sha256:, implementation_sha256:)
+            mechanism.is_a?(Hash) && mechanism[:pid].is_a?(Integer) && mechanism[:pid].positive? &&
+              mechanism[:implementation_sha256] == implementation_sha256 && mechanism[:input_sha256] == input_sha256
+          end
+
           def request_bound?(mechanism:, input_sha256:, feedback:)
             return mechanism.dig(:location_input, :output_sha256) == input_sha256 if @contract_version == :v1
             return false unless mechanism[:schema_version] == 2
@@ -122,7 +143,38 @@ module Legion
               feedback.dig(:scope, :objective) == @task[:objective] && feedback.dig(:scope, :location, :path) == @task[:path]
           end
 
+          def sibling_valid?(mechanism:)
+            return false unless mechanism[:schema_version] == 3
+            return false unless mechanism[:code_sha256] == @task[:raw_source_sha256]
+
+            a_owner = SiblingTransferEntry::A_OWNER
+            a_method = SiblingTransferEntry::A_ENTRY_METHOD
+            b_owner = SiblingTransferEntry::B_OWNER
+            b_method = SiblingTransferEntry::B_ENTRY_METHOD
+            a = mechanism[:sibling_api_contract]
+            b = mechanism[:cross_file_api_mismatches]
+            return false unless a in { owner: ^a_owner, method: ^a_method, path: String, sha256: String, output_sha256: String, ** }
+            return false unless b in { owner: ^b_owner, method: ^b_method, path: String, sha256: String, output_sha256: String, ** }
+            return false unless a[:path].end_with?("/#{@a_path}") && b[:path].end_with?("/#{@b_path}")
+            return false unless a[:sha256] == @practice[:sha256]
+            return false unless b[:sha256] == mechanism[:implementation_sha256]
+
+            expected_digests = (@task[:public_siblings] || []).map { |s| { path: s[:path], sha256: Digest::SHA256.hexdigest(s[:source]) } }
+            mechanism[:sibling_digests] == expected_digests
+          end
+
           def source_snapshot(source:)
+            if @contract_version == :codegen_sibling_v1
+              entry = File.binread(File.expand_path('sibling_transfer_entry.rb', __dir__))
+              evidence = @sibling_evidence_source
+              readonly = {
+                @b_path                             => { source: source, sha256: Digest::SHA256.hexdigest(source) },
+                SIBLING_ENTRY_PATH                  => { source: entry, sha256: Digest::SHA256.hexdigest(entry) },
+                SiblingTransferEntry::EVIDENCE_PATH => { source: evidence, sha256: Digest::SHA256.hexdigest(evidence) }
+              }
+              return Legion::Extensions::Eval::Helpers::SourceSnapshot.new(snapshot: { target_path: @a_path, readonly_sources: readonly })
+            end
+
             entry = File.binread(File.expand_path('transfer_worker_entry.rb', __dir__))
             readonly = { @b_path    => { source: source, sha256: Digest::SHA256.hexdigest(source) },
                          ENTRY_PATH => { source: entry, sha256: Digest::SHA256.hexdigest(entry) } }
@@ -131,11 +183,12 @@ module Legion
           end
 
           def launch(dir:, payload:)
+            entry_path = @contract_version == :codegen_sibling_v1 ? SIBLING_ENTRY_PATH : ENTRY_PATH
             load_paths = [File.join(File.realpath(dir), 'lib')] + dependency_paths
-            Legion::Extensions::Exec::Helpers::IsolatedRuby.new.launch(
-              dir: File.realpath(dir), entry: File.join(File.realpath(dir), ENTRY_PATH), input: payload,
-              load_paths: load_paths, timeout: TIMEOUT, output_bytes: OUTPUT_BYTES
-            )
+            opts = { dir: File.realpath(dir), entry: File.join(File.realpath(dir), entry_path), input: payload,
+                     load_paths: load_paths, timeout: TIMEOUT, output_bytes: OUTPUT_BYTES }
+            opts[:protected_paths] = @protected_paths if @protected_paths.is_a?(Array) && @protected_paths.any?
+            Legion::Extensions::Exec::Helpers::IsolatedRuby.new.launch(**opts)
           end
 
           def dependency_paths

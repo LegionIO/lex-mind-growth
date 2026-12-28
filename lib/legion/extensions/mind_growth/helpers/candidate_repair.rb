@@ -12,6 +12,7 @@ require 'legion/extensions/mind_growth/helpers/retained_repair_use'
 require 'legion/extensions/mind_growth/helpers/repair_proposal_custody'
 require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
 require 'legion/extensions/mind_growth/helpers/task_method_context'
+require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
 module Legion
   module Extensions
     module MindGrowth
@@ -378,7 +379,11 @@ module Legion
 
           def capture_verification_input
             @retained_use = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.new
-            @retained_use.capture_input do
+            @retained_use.capture_input { observed_verification_input }
+          end
+
+          def observed_verification_input
+            Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation.capture(scope: @parent[:scope]) do
               Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
             end
           end
@@ -427,6 +432,7 @@ module Legion
             return true unless canonical_parent?
 
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
+            value[:candidate_delivery] = 'inert_snapshot' if settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
             @parent[:review_policy].is_a?(Hash) && @parent[:review_policy] == json_load(json_dump(value))
           end
 
@@ -604,7 +610,7 @@ module Legion
           end
 
           def current_input?
-            input = Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
+            input = observed_verification_input
             input[:success] && input[:mechanism] == @binding[:input_mechanism] && input.dig(:mechanism, :rejected_history) == @binding[:rejected_history] &&
               input.dig(:mechanism, :task_context) == @binding[:task_context] &&
               input.dig(:mechanism, :selected_baseline) == @binding[:selected_baseline] &&

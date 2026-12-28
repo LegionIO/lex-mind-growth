@@ -9,6 +9,7 @@ require 'legion/extensions/mind_growth/helpers/comparison_baseline'
 require 'legion/extensions/mind_growth/helpers/comparison_input'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/feedback_first_comparison_input'
+require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/check_comparison_transfer'
 require 'legion/extensions/mind_growth/helpers/transfer_repair'
@@ -353,6 +354,11 @@ module Legion
             CODEC.reject!(reason: :invalid_comparison_lineage) unless changed.one?
 
             role = changed.keys.first
+            if feature_set == 'codegen_sibling_v1'
+              CODEC.reject!(reason: :invalid_comparison_lineage) unless role == 'context'
+              return SiblingComparisonInput
+            end
+
             role == 'feedback' ? FeedbackFirstComparisonInput : ComparisonInput
           rescue ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :debug, operation: :comparator_class)

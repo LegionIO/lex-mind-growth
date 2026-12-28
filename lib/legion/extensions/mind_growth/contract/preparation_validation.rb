@@ -115,7 +115,16 @@ module Legion
             coverage = verify_expected_coverage(preparation: preparation, role: role, required_checks: inputs[:required_checks])
             return coverage unless coverage[:success]
 
-            run_role_suite(validator: validator, role: role, inputs: inputs, gem_root: contract[:gem_root],
+            bundle_root = if contract[:feature_set] == 'codegen_sibling_v1'
+                            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT
+                          elsif contract[:manifest][:retained_parent]
+                            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+                              feature_set: contract[:feature_set], fallback: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT
+                            )
+                          else
+                            contract[:gem_root]
+                          end
+            run_role_suite(validator: validator, role: role, inputs: inputs, gem_root: bundle_root,
                            expected_failed: coverage[:failed], expected_retained: coverage[:retained])
           rescue Legion::Extensions::MindGrowth::Contract::Author::Incomplete => e
             failure(reason: :"#{role}_file_missing", diagnostics: e.message)

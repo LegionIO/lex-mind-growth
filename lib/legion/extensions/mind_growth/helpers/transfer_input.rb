@@ -6,6 +6,7 @@ require 'legion/extensions/mind_growth/helpers/comparison_baseline'
 require 'legion/extensions/mind_growth/helpers/successor_enrollment'
 require 'legion/settings/helper'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
+require 'legion/extensions/mind_growth/helpers/sibling_transfer_entry'
 
 module Legion
   module Extensions
@@ -26,7 +27,10 @@ module Legion
           # name alone cannot make an unrelated owner transfer-compatible.
           def self.transfer_compatible?(feature_set:)
             features = ApprovedSourceSet.features(feature_set: feature_set)
-            !TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback')).nil?
+            version = TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback'))
+            return feature_set == SiblingTransferEntry::FEATURE_SET if version == :codegen_sibling_v1
+
+            !version.nil? && feature_set != SiblingTransferEntry::FEATURE_SET
           rescue ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :debug, operation: :transfer_compatible)
             false
@@ -76,10 +80,34 @@ module Legion
             grade, objective = transfer_grade(baseline: baseline, control: control, case_id: case_id, parent: parent, target: target)
             return unless grade
 
-            { practice: practice, input_bytes: target.dig(:limits, :input_bytes),
-              task: grade.slice(:source, :path, :counts, :failed_checks, :retained_checks, :raw_source_sha256).merge(
-                objective: objective, id: grade[:id], method: control[:method]
-              ) }
+            task = grade.slice(:source, :path, :counts, :failed_checks, :retained_checks, :raw_source_sha256).merge(
+              objective: objective, id: grade[:id], method: control[:method]
+            )
+            job = { practice: practice, input_bytes: target.dig(:limits, :input_bytes), task: task }
+            return job unless target.dig(:selected_baseline, :feature_set) == SiblingTransferEntry::FEATURE_SET
+
+            # ComparisonBaseline reopened the pinned scope and independently graded
+            # this client. Neither the scope nor the control catalogue crosses stdin.
+            task[:public_siblings] = grade[:scope][:public_siblings]
+            return unless SiblingTransferEntry.valid_task?(task: task)
+
+            job.merge(protected_paths: sibling_protected_paths(control: control))
+          end
+
+          def sibling_protected_paths(control:)
+            package = settings.dig(:local_verification, :enrollment, :package_root)
+            sealed = control.dig(:sealed_data_file, :path)
+            project = ApprovedSourceSet::PROJECT_ROOT
+            paths = [@root]
+            paths << package if package.is_a?(String)
+            paths << File.dirname(sealed) if sealed.is_a?(String)
+            # Private contract templates and controls must not be readable by the candidate child.
+            # The helpers the child needs (sibling_repair_evidence.rb) are staged in scratch.
+            paths << File.join(project, 'lib', 'legion', 'extensions', 'mind_growth', 'contract')
+            paths << File.join(project, 'spec', 'support', 'growth_controls')
+            home = File.expand_path('~/.legionio')
+            paths << home if File.directory?(home)
+            paths.select { |p| p.is_a?(String) && File.exist?(p) }.map { |p| File.realpath(p) }.uniq
           end
 
           def valid_transfer_case?(baseline:, control:, case_id:, parent:)
@@ -93,6 +121,9 @@ module Legion
 
             feature_set = contract_feature_set(target.dig(:request, :trial_id))
             return unless feature_set && self.class.transfer_compatible?(feature_set: feature_set)
+
+            selected = target.dig(:selected_baseline, :feature_set)
+            return if selected != feature_set && [selected, feature_set].include?(SiblingTransferEntry::FEATURE_SET)
 
             expected = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
             target if target.dig(:request, :path) == expected
@@ -180,7 +211,8 @@ module Legion
             return FEATURE_SET_FALLBACK unless trial_id.is_a?(String) && !trial_id.empty?
 
             enrollment = settings.dig(:local_verification, :enrollment)
-            resolved = SuccessorEnrollment.resolve_package(trial_id: trial_id, enrollment: enrollment || {})
+            package_trial = enrollment.is_a?(Hash) && enrollment.key?(:trial_id) ? enrollment[:trial_id] : trial_id
+            resolved = SuccessorEnrollment.resolve_package(trial_id: package_trial, enrollment: enrollment || {})
             resolved[:feature_set]
           rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
             handle_exception(e, level: :debug, operation: :contract_feature_set)

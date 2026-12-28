@@ -113,7 +113,7 @@ module Legion
             observed = context.dig(:loaded, :loaded_sources)
             return false unless observed.is_a?(Hash) && binding[:input_mechanism].is_a?(Hash)
 
-            map = registered_mechanism_map(feature_set: feature_set)
+            map = registered_mechanism_map(feature_set: feature_set || context.dig(:implementation, :feature_set))
             return false if map.empty?
 
             map.all? do |path, method|
@@ -179,7 +179,7 @@ module Legion
           def baseline_observation(state:)
             return unless state && state[:reference].nil?
 
-            observation = GrowthSourceStatus.new.capture
+            observation = GrowthSourceStatus.new.capture(feature_set: state[:feature_set])
             return unless observation[:status] == :baseline && observation[:pid] == ::Process.pid
 
             receipt = observation[:adoption]

@@ -22,6 +22,11 @@ module Legion
           include Legion::Logging::Helper
           include Legion::LLM::Helper
 
+          REVIEW_FIELDS = %i[spec_timeout_seconds spec_output_bytes project_input_bytes project_file_limit
+                             minimum_confidence light_review_confidence auto_approve_confidence experiment_tie_margin review_models].freeze
+          VALIDATION_FIELDS = %i[syntax_check run_specs llm_review quality_gate max_retries review_k review_models].freeze
+          COMPARISON_FIELDS = %i[max_arms max_cases input_bytes record_bytes].freeze
+
           # Anonymous and inherited only by the immediate child. There is no
           # listener, arbitrary method dispatch, or transport retry.
           class Channel
@@ -110,24 +115,27 @@ module Legion
             Thread.current[:mind_growth_successor_channel] = channel
             request = channel.start
             task = request.fetch(:task)
-            result = Legion::Settings.with_overlay(request.fetch(:profile)) do
-              require 'legion/data/local'
-              require 'legion/extensions/codegen'
-              require 'legion/extensions/eval'
-              # A G0 child loads the authenticated immediate parent of G1.
-              # Only root trials use installed source; neither path changes
-              # the active selection or binds G1 in this interpreter.
-              comparison_parent = task.dig(:job, :local_verification, :request, :selected_baseline) if task[:role] == 'g0'
-              Thread.current[:mind_growth_comparison_parent] = comparison_parent
-              discovery = if task[:role] == 'g0' && comparison_parent.nil?
-                            { local_adoption: { enabled: false } }
-                          else
-                            {}
-                          end
-              Legion::Settings.with_overlay(extensions: { mind_growth: discovery }) do
-                require 'legion/extensions/mind_growth'
+            # The parent froze the effective verifier policy. A cold process
+            # must not merge default review fields back into that exact policy.
+            result = Legion::Settings.with_overlay(extensions: { eval: { review: nil, comparison: nil } },
+                                                   codegen:    { self_generate: { validation: nil } }) do
+              Legion::Settings.with_overlay(request.fetch(:profile)) do
+                require 'legion/data/local'
+                require 'legion/extensions/codegen'
+                require 'legion/extensions/eval'
+                # G0 loads the immediate approved parent, not the active G1.
+                comparison_parent = task.dig(:job, :local_verification, :request, :selected_baseline) if task[:role] == 'g0'
+                Thread.current[:mind_growth_comparison_parent] = comparison_parent
+                discovery = if task[:role] == 'g0' && comparison_parent.nil?
+                              { local_adoption: { enabled: false } }
+                            else
+                              {}
+                            end
+                Legion::Settings.with_overlay(extensions: { mind_growth: discovery }) do
+                  require 'legion/extensions/mind_growth'
+                end
+                new(root: request.fetch(:root)).perform(task: task)
               end
-              new(root: request.fetch(:root)).perform(task: task)
             end
             symbols = result.keys.select { |key| result[key].is_a?(Symbol) }
             channel.write(result: result, symbols: symbols, pid: ::Process.pid)
@@ -194,18 +202,20 @@ module Legion
           def profile
             growth = settings.slice(:enabled, :autonomous_build, :base_path, :canary, :canary_limits, :local_adoption, :local_verification, :build)
             evaluation = Legion::Settings.dig(:extensions, :eval)
+            # Policy digests bind serialized key order, not just Hash equality.
             review = if evaluation.is_a?(Hash)
-                       evaluation[:review]&.slice(
-                         :spec_timeout_seconds, :spec_output_bytes, :project_input_bytes, :project_file_limit,
-                         :minimum_confidence, :light_review_confidence, :auto_approve_confidence, :experiment_tie_margin, :review_models
-                       )
+                       evaluation[:review]&.then { |policy| policy.slice(*policy.keys.intersection(REVIEW_FIELDS)) }
                      else
                        {}
                      end
-            comparison = evaluation.is_a?(Hash) ? evaluation[:comparison]&.slice(:max_arms, :max_cases, :input_bytes, :record_bytes) : {}
+            comparison = if evaluation.is_a?(Hash)
+                           evaluation[:comparison]&.then { |policy| policy.slice(*policy.keys.intersection(COMPARISON_FIELDS)) }
+                         else
+                           {}
+                         end
             validation = Legion::Settings.dig(:codegen, :self_generate, :validation)
             validation = if validation.is_a?(Hash)
-                           validation.slice(:syntax_check, :run_specs, :llm_review, :quality_gate, :max_retries, :review_k, :review_models)
+                           validation.slice(*validation.keys.intersection(VALIDATION_FIELDS))
                          else
                            {}
                          end

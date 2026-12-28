@@ -300,7 +300,8 @@ module Legion
 
             manifest_path = File.realpath(contract.fetch(:manifest_path))
             package_root = File.realpath(contract.fetch(:package_path))
-            manifest = new.json_load(File.binread(manifest_path))
+            builder = new
+            manifest = builder.json_load(File.binread(manifest_path))
             unless manifest_path == File.join(package_root, 'manifest.json') && manifest == contract.fetch(:manifest) &&
                    manifest.values_at(:trial_id, :feature_set, :weakness, :route, :limits) ==
                    contract.values_at(:trial_id, :feature_set, :weakness, :route, :limits)
@@ -316,18 +317,30 @@ module Legion
             end
 
             package_sha256 = Digest::SHA256.file(manifest_path).hexdigest
-            identity = Digest::SHA256.hexdigest(new.json_dump([manifest[:trial_id], contract[:weakness_id], package_sha256]))
+            identity = Digest::SHA256.hexdigest(builder.json_dump([manifest[:trial_id], contract[:weakness_id], package_sha256]))
             enrollment = { trial_id: manifest.fetch(:trial_id), route: manifest.fetch(:route),
                            package_root: package_root, package_sha256: package_sha256 }
+            adoption = { enabled: true, worker_id: "growth-#{identity[0, 32]}" }
+            if manifest.key?(:retained_parent)
+              require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+              descriptor = manifest.fetch(:retained_parent)
+              tree = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.source_root(
+                descriptor: descriptor, feature_set: manifest[:feature_set], current: false
+              )
+              raise ArgumentError, 'retained enrollment source mismatch' unless tree && tree == contract[:gem_root] && descriptor[:root] != root
+
+              adoption[:retained_parent] = descriptor
+              adoption[:worker_id] = descriptor.fetch(:reference).fetch(:worker_id)
+            end
             configured = configured.slice(:enabled, :autonomous_build, :build).merge(
               base_path: File.realpath(root), canary_limits: manifest.fetch(:limits),
-              local_adoption: { enabled: true, worker_id: "growth-#{identity[0, 32]}" },
+              local_adoption: adoption,
               local_verification: { enabled: true, input_action: configured.dig(:local_verification, :input_action) || 'dispatch',
                                     enrollment: enrollment,
                                     repair: (configured.dig(:local_verification, :repair) || {}).slice(:seed, :temperature, :top_p) }
             )
             defaults = Legion::Extensions::MindGrowth.default_settings
-            new.build(configured: configured, defaults: defaults, contract: contract)
+            builder.build(configured: configured, defaults: defaults, contract: contract)
           end
 
           # The serialized enrollment is produced by for_contract, never read
@@ -397,6 +410,8 @@ module Legion
             @repair = defaults.dig(:local_verification, :repair).merge(enabled: true, **@enrollment.fetch(:route))
             @repair.merge!(configured.dig(:local_verification, :repair) || {})
             context = target(role: :context, control: manifest.fetch(:context))
+            descriptor = configured.dig(:local_adoption, :retained_parent) if contract
+            context[:request][:selected_baseline] = descriptor.fetch(:reference) if descriptor
             feedback = target(role: :feedback, control: manifest.fetch(:feedback))
             feedback[:cases] = sealed_cases(rows: manifest.fetch(:cases))
             verify_dependencies!(request: context[:request], feedback: feedback)
@@ -444,6 +459,7 @@ module Legion
               feature_set: @effective_feature_set, source_scopes: scopes,
               worker_id: configured.dig(:local_adoption, :worker_id)
             )
+            adoption[:retained_parent] = @contract[:manifest].fetch(:retained_parent) if @contract&.dig(:manifest, :retained_parent)
             # The native overlay merges hashes and unions arrays. Keep both
             # jobs out of the active slots so switching jobs cannot union them.
             action = configured[:local_verification].fetch(:input_action, 'dispatch')

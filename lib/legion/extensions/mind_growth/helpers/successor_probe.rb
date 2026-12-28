@@ -7,6 +7,7 @@ require 'legion/settings/helper'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/canary'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
+require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
 
 module Legion
   module Extensions
@@ -101,9 +102,11 @@ module Legion
 
             result = nil
             Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job) do
-              result = Legion::Extensions::MindGrowth::Helpers::Canary.new.probe_verification_input(
-                parent: parent.slice(:kind, :id), scope: job[:local_verification][:repair][:scope]
-              )
+              result = Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation.capture(scope: job[:canary]) do
+                Legion::Extensions::MindGrowth::Helpers::Canary.new.probe_verification_input(
+                  parent: parent.slice(:kind, :id), scope: job[:local_verification][:repair][:scope]
+                )
+              end
             end
             return held(reason: result[:reason]) unless result.is_a?(Hash) && result[:success] == true && result[:input].is_a?(String)
 

@@ -137,11 +137,18 @@ module Legion
             { next_action: :yield_worker, reason: :consumer_unavailable, wake_up: :actor_tick }
           end
 
-          # Negative terminal outcomes release this trial's reservation; they
-          # neither select a parent nor grant a candidate another attempt.
+          # Release completed trials only after any winning selection is
+          # authenticated. An interrupted activation still owns its slot.
           def recorded_disposition
             decision = Legion::Extensions::MindGrowth::Helpers::RetentionDecision.read(root: @root)
-            if decision && %w[deferred declined].include?(decision[:decision])
+            case decision&.[](:decision)
+            when 'retained'
+              descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.parent_descriptor(root: @root)
+              return unless descriptor
+
+              return { status: :closed, reason: :retained, retained_parent: descriptor,
+                       reference: { kind: 'retention_decision', id: decision[:decision_id] } }
+            when 'deferred', 'declined'
               return { status: :closed, reason: decision[:reason],
                        reference: { kind: 'retention_decision', id: decision[:decision_id] } }
             end
@@ -453,8 +460,13 @@ module Legion
             when 'deferred', 'declined'
               { next_action: :admit_other_work, parent: :active_selection, reason: result[:reason] }
             when 'retained'
-              { next_action: :resume, slot: :retained_parent, wake_up: :cold_worker_loaded,
-                parent_generation_id: result.dig(:activation, :generation_id) }
+              descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.parent_descriptor(root: @root)
+              unless descriptor && descriptor.dig(:reference, :generation_id) == result.dig(:activation, :generation_id)
+                return { next_action: :yield_worker, reason: :retained_parent_unavailable, wake_up: :actor_tick }
+              end
+
+              { next_action: :admit_other_work, parent: :retained_parent, retained_parent: descriptor,
+                parent_generation_id: descriptor.dig(:reference, :generation_id), wake_up: :new_observation }
             else
               { next_action: :yield_worker, reason: :retention_decision_unavailable, wake_up: :actor_tick }
             end

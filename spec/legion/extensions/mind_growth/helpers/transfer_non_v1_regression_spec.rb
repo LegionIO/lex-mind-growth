@@ -133,7 +133,7 @@ RSpec.describe 'non-v1 transfer regression' do
   # -- TransferInput feature set resolution via SuccessorEnrollment.resolve_package --
 
   describe Legion::Extensions::MindGrowth::Helpers::TransferInput do
-    it 'resolves v3 feature set from a prepared package root with matching sha256' do
+    it 'resolves the prepared enrollment for a derived successor request' do
       Dir.mktmpdir('prepared-package') do |dir|
         manifest = { trial_id: 'growth-v3-e9e0f4fc71247d6d', feature_set: 'mind_growth_context_v3', schema_version: 1 }
         manifest_bytes = Legion::JSON.dump(manifest)
@@ -146,13 +146,13 @@ RSpec.describe 'non-v1 transfer regression' do
                                                                             package_root: File.realpath(dir), package_sha256: package_sha } }
                                       } }) do
           input = described_class.new(root: Dir.tmpdir)
-          result = input.send(:contract_feature_set, 'growth-v3-e9e0f4fc71247d6d')
+          result = input.send(:contract_feature_set, "b-#{'1' * 32}")
           expect(result).to eq('mind_growth_context_v3')
         end
       end
     end
 
-    it 'holds when prepared package trial_id does not match — never falls back' do
+    it 'holds when the prepared manifest differs from its frozen enrollment trial' do
       Dir.mktmpdir('wrong-package') do |dir|
         manifest = { trial_id: 'other-trial', feature_set: 'factory_context_v1', schema_version: 1 }
         manifest_path = File.join(dir, 'manifest.json')
@@ -160,12 +160,12 @@ RSpec.describe 'non-v1 transfer regression' do
         package_sha = Digest::SHA256.file(manifest_path).hexdigest
 
         Legion::Settings.with_overlay(extensions: { mind_growth: {
-                                        local_verification: { enrollment: { trial_id: 'other-trial',
+                                        local_verification: { enrollment: { trial_id: 'growth-v3-e9e0f4fc71247d6d',
                                                                             package_root: File.realpath(dir), package_sha256: package_sha } }
                                       } }) do
           input = described_class.new(root: Dir.tmpdir)
-          # Prepared package is authoritative: trial mismatch → nil (hold), not v1 fallback
-          result = input.send(:contract_feature_set, 'growth-v3-e9e0f4fc71247d6d')
+          # B has a derived request ID; its frozen enrollment still owns the package.
+          result = input.send(:contract_feature_set, "b-#{'1' * 32}")
           expect(result).to be_nil
         end
       end

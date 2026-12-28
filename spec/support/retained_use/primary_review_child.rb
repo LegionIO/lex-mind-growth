@@ -12,6 +12,7 @@ Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: false } }) d
   require 'legion/extensions/mind_growth/runners/orchestrator'
 end
 require 'legion/extensions/mind_growth/helpers/successor_worker'
+require 'legion/extensions/mind_growth/helpers/growth_reactor'
 
 input = Legion::JSON.load(File.binread(ARGV.fetch(0)))
 helpers = Legion::Extensions::MindGrowth::Helpers
@@ -34,6 +35,15 @@ Legion::LLM.define_singleton_method(:structured) do |**arguments|
 end
 
 result = Legion::Settings.with_overlay(input.fetch(:profile)) do
+  descriptor = job.dig(:local_adoption, :retained_parent)
+  disposition = helpers::GrowthReactor.new(root: descriptor[:root]).recorded_disposition
+  unless disposition && disposition[:status] == :closed && disposition[:retained_parent] == descriptor
+    raise "retained activation never released the prior slot: #{disposition.inspect}"
+  end
+
+  tree = helpers::RetainedRepairUse.source_root(descriptor: descriptor, feature_set: descriptor[:feature_set], current: true)
+  raise 'retained source tree does not match the next repair base' unless tree == job.dig(:local_verification, :request, :source_root)
+
   trace = { started_at: Time.now.utc, steps: [] }
   evaluated = Legion::Extensions::MindGrowth::Runners::Orchestrator.send(
     :run_validated_trial, trace: trace, job: job, contract: input.fetch(:contract), root: root

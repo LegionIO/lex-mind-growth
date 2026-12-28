@@ -59,18 +59,18 @@ module Legion
             return { status: :rejected, reason: applied[:reason] } unless applied[:success]
 
             captures = { base: parent_bytes, applied: applied[:candidate], restored: parent_bytes }.transform_values do |source|
-              run_probe(probe: probe, fixture: fixture, gem_root: gem_root, candidate_a: source)
+              run_probe(probe: probe, fixture: fixture, gem_root: gem_root, candidate_a: source, sibling: fact_path == %i[evidence sibling_api])
             end
             return { status: :failed, reason: :probe_failed } if captures.values.any?(&:nil?)
 
             reports = captures.transform_values { |bytes| json_load(bytes) }
             documents = reports.transform_values { |report| json_load(report.fetch(:input)) }
             before, after, restored = documents.values_at(:base, :applied, :restored)
-            appears = before.dig(*fact_path).nil? && after.dig(*fact_path) == expected_fact && !expected_fact.empty?
-            without_fact = json_load(json_dump(after))
-            container = fact_path.size == 1 ? without_fact : without_fact.dig(*fact_path[0...-1])
-            container.delete(fact_path.last) if container.is_a?(Hash)
-            preserved = container.is_a?(Hash) && without_fact == before
+            if fact_path == %i[evidence sibling_api]
+              appears, preserved = sibling_delta(before: before, after: after, declaration: expected_fact)
+            else
+              appears, preserved = fact_delta(before: before, after: after, fact_path: fact_path, expected_fact: expected_fact)
+            end
             disappears = restored == before
             { status: appears && preserved && disappears ? :established : :disproved,
               difference_appears: appears, protected_preserved: preserved, difference_disappears: disappears,
@@ -79,20 +79,41 @@ module Legion
 
           private
 
-          def run_probe(probe:, fixture:, gem_root:, candidate_a:)
+          def fact_delta(before:, after:, fact_path:, expected_fact:)
+            appears = before.dig(*fact_path).nil? && after.dig(*fact_path) == expected_fact && !expected_fact.empty?
+            without_fact = json_load(json_dump(after))
+            container = fact_path.size == 1 ? without_fact : without_fact.dig(*fact_path[0...-1])
+            container.delete(fact_path.last) if container.is_a?(Hash)
+            [appears, container.is_a?(Hash) && without_fact == before]
+          end
+
+          def sibling_delta(before:, after:, declaration:)
+            require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
+
+            valid = Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput.declaration_delta?(
+              before: before, after: after, declaration: declaration
+            )
+            [valid, valid]
+          end
+
+          def run_probe(probe:, fixture:, gem_root:, candidate_a:, sibling:)
             Dir.mktmpdir('growth-causal-') do |workspace|
-              File.binwrite(File.join(workspace, 'candidate_a.rb'), candidate_a)
+              target = sibling ? 'lib/legion/extensions/codegen/helpers/sibling_context.rb' : 'candidate_a.rb'
+              candidate = File.join(workspace, target)
+              FileUtils.mkdir_p(File.dirname(candidate))
+              File.binwrite(candidate, candidate_a)
               File.binwrite(File.join(workspace, 'causal_fixture.json'), fixture)
+              bundle_root = sibling ? File.realpath('../../../../..', __dir__) : gem_root
               out_path = File.join(workspace, 'causal_request.txt')
-              env = { 'GROWTH_CANDIDATE_A'    => File.join(workspace, 'candidate_a.rb'),
+              env = { 'GROWTH_CANDIDATE_A'    => candidate,
                       'GROWTH_CAUSAL_FIXTURE' => File.join(workspace, 'causal_fixture.json'),
                       'GROWTH_CAUSAL_OUT'     => out_path,
-                      'BUNDLE_GEMFILE'        => File.join(gem_root, 'Gemfile'),
+                      'BUNDLE_GEMFILE'        => File.join(bundle_root, 'Gemfile'),
                       'BUNDLE_FROZEN'         => nil,
                       'BUNDLE_LOCKFILE'       => nil,
                       'BUNDLE_PATH'           => nil,
                       'BUNDLE_WITHOUT'        => nil }
-              cmd = ['bundle', 'exec', 'ruby', File.realpath(probe)]
+              cmd = ['bundle', 'exec', 'ruby', '-I', File.join(bundle_root, 'lib'), File.realpath(probe)]
               stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
               raise IOError, "causal probe failed (#{status&.exitstatus}): #{stdout}" unless status&.success? && File.file?(out_path)
 
@@ -183,7 +204,8 @@ module Legion
                 exception_message_prefix: ex.dig(:exception, :message)&.slice(0, 200) }
             end
 
-            { checks: checks, exit_code: status.exitstatus, diagnostics: stdout,
+            messages = raw.is_a?(Hash) ? Array(raw[:messages]).grep(String) : []
+            { checks: checks, exit_code: status.exitstatus, diagnostics: ([stdout] + messages).reject(&:empty?).join("\n"),
               evidence: evidence, example_count: examples.size,
               errors_outside_examples: errors, pending_count: pending_count }
           end

@@ -372,14 +372,22 @@ module Legion
             manifest = checked[:manifest]
             role = resolve_contract_role(manifest: manifest)
             validate_contract_pins!(manifest: manifest)
+            source_root = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+              feature_set: manifest.fetch(:feature_set), fallback: gem_root
+            )
+            if manifest.key?(:retained_parent)
+              require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+              source_root = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.source_root(
+                descriptor: manifest[:retained_parent], feature_set: manifest[:feature_set], current: false
+              )
+              raise ArgumentError, 'retained contract source is unavailable' unless source_root
+            end
 
             { feature_set: manifest.fetch(:feature_set), role: role, trial_id: manifest[:trial_id],
               weakness: manifest.fetch(:weakness), weakness_id: manifest.fetch(:weakness).fetch(:id),
               package_path: package, manifest_path: manifest_path, manifest: manifest,
               route: manifest.fetch(:route), limits: manifest.fetch(:limits),
-              gem_root: File.realpath(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
-                                        feature_set: manifest.fetch(:feature_set), fallback: gem_root
-                                      )) }
+              gem_root: File.realpath(source_root) }
           end
 
           def self.resolve_contract_role(manifest:)

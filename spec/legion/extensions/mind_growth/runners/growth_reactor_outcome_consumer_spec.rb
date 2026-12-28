@@ -139,11 +139,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthReactor, 'outcome 
     expect(events.last).to include(classification: 'retention')
   end
 
-  it 'requests a cold retained parent and yields to distinct work when retention is declined' do
+  it 'does not release a retained parent on a caller-supplied activation alone and yields on decline' do
     retained = { success: true, status: :recovered, terminal: true,
                  retention: { success: true, decision: 'retained', activation: { generation_id: generation_id } } }
     expect(reactor.consume(result: retained, selection: selection))
-      .to include(next_action: :resume, slot: :retained_parent, parent_generation_id: generation_id, wake_up: :cold_worker_loaded)
+      .to include(next_action: :yield_worker, reason: :retained_parent_unavailable, wake_up: :actor_tick)
 
     declined = retained.merge(retention: { success: true, decision: 'declined', reason: 'regression' })
     expect(reactor.consume(result: declined, selection: selection))
