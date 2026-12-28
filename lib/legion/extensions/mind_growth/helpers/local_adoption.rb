@@ -192,7 +192,7 @@ module Legion
           def adoption_command_absent?(policy:)
             policy.is_a?(Hash) && policy[:enabled] == true && policy[:mode] == 'explicit' &&
               policy[:worker_id].nil? && policy[:verification_id].nil? && policy[:scope_sha256].nil? &&
-              policy[:feature_set].nil? && policy[:source_scopes].nil? &&
+              policy[:feature_set].nil? && policy[:source_scopes].nil? && policy[:retained_parent].nil? &&
               policy[:rollback] == { enabled: false, expected_generation_id: nil } && !adoption_store_present?
           end
 
@@ -234,11 +234,24 @@ module Legion
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             raise Rejected, "Invalid local adoption workspace: #{workspace[:error]}" unless workspace[:success]
 
-            @root = workspace[:path]
+            @verification_root = workspace[:path]
+            @root = source_store_root(workspace_root: @verification_root)
             @directory = File.join(@root, 'local-adoption', @policy[:worker_id])
             @source_set_engine = nil
             @source_set_authority = nil
             validate_mode!
+          end
+
+          # Episodes keep their own execution and approval records. The native
+          # source lineage stays in its existing store so parent generation IDs,
+          # selection history and rollback remain real, not copied receipts.
+          def source_store_root(workspace_root:)
+            @retained_parent = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.inherited_parent(
+              root: workspace_root, policy: @policy
+            )
+            @retained_parent ? @retained_parent[:store_root] : workspace_root
+          rescue ArgumentError => e
+            raise Rejected, e.message
           end
 
           def validate_mode!

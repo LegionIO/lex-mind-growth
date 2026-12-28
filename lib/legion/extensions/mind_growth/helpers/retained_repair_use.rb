@@ -31,11 +31,18 @@ module Legion
                                  review: Legion::Settings.dig(:extensions, :eval, :review) || {} }))
           end
 
-          def self.with_context(root:, decision:)
+          def self.with_context(root:, decision:, &)
             context = decision[:retained_context]
             return unless context.is_a?(Hash) && context[:root] == root && context.dig(:growth, :base_path) == root
             return unless File.realpath(root) == root
             return unless context.dig(:growth, :local_verification, :enrollment)&.slice(:trial_id, :package_root, :package_sha256) == decision[:enrollment]
+
+            with_verification_context(context: context, &)
+          end
+
+          def self.with_verification_context(context:)
+            return unless context.is_a?(Hash) && context[:root].is_a?(String) &&
+                          context.dig(:growth, :base_path) == context[:root] && File.realpath(context[:root]) == context[:root]
 
             reset = GROWTH_FIELDS.to_h { |key| [key, nil] }
             Legion::Settings.with_overlay(extensions: { mind_growth: reset, eval: { review: nil } },
@@ -43,7 +50,7 @@ module Legion
               Legion::Settings.with_overlay(extensions: { mind_growth: context[:growth], eval: { review: context[:review] } },
                                             codegen:    { self_generate: { validation: context[:validation] } }) do
                 workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
-                next unless workspace[:success] && workspace[:path] == root
+                next unless workspace[:success] && workspace[:path] == context[:root]
 
                 yield
               end
@@ -74,7 +81,9 @@ module Legion
               source = snapshot[:sources][feature[:path]]
               next unless source.is_a?(String) && Digest::SHA256.hexdigest(source) == activation[:candidate_sha256]
 
-              { root: root, decision: decision, activation: activation, enrollment: enrollment, snapshot: snapshot, feature: feature }
+              store_root = decision.dig(:retained_context, :growth, :local_adoption, :retained_parent, :store_root) || root
+              { root: root, store_root: store_root, decision: decision, activation: activation, enrollment: enrollment,
+                snapshot: snapshot, feature: feature }
             end
           rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError => e
             handle_exception(e, level: :warn, operation: :authenticate_retained_parent)
@@ -107,10 +116,50 @@ module Legion
           end
           private_class_method :retained_evidence, :read_activation
 
+          def self.parent_descriptor(root:)
+            retained = authenticate(root: root)
+            descriptor(retained: retained) if retained
+          end
+
+          def self.authenticate_parent(descriptor:, feature_set:)
+            return unless descriptor.is_a?(Hash) && descriptor[:root].is_a?(String)
+
+            retained = authenticate(root: descriptor[:root])
+            return unless retained && retained[:snapshot][:feature_set] == feature_set &&
+                          descriptor == self.descriptor(retained: retained)
+
+            retained
+          end
+
+          def self.inherited_parent(root:, policy:)
+            descriptor = policy[:retained_parent]
+            return unless descriptor
+            raise ArgumentError, 'A retained parent must belong to a prior episode' unless descriptor.is_a?(Hash) && descriptor[:root] != root
+
+            retained = authenticate_parent(descriptor: descriptor, feature_set: policy[:feature_set])
+            unless retained && retained.dig(:snapshot, :reference, :worker_id) == policy[:worker_id]
+              raise ArgumentError, 'The retained source lineage is unavailable or belongs to another worker'
+            end
+
+            retained
+          end
+
+          def self.descriptor(retained:)
+            snapshot = retained[:snapshot]
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(
+              schema_version: 1, root: retained[:root], store_root: retained[:store_root], feature_set: snapshot[:feature_set],
+              reference: snapshot[:reference], source_set_sha256: snapshot[:source_set_sha256],
+              decision_sha256: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: retained[:decision]),
+              activation_sha256: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: retained[:activation])
+            )
+          end
+          private_class_method :descriptor
+
           def self.inherited_root
-            loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
-            root = loaded && loaded[:worker_store_path]
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            parent = Legion::Settings.dig(:extensions, :mind_growth, :local_adoption, :retained_parent)
+            loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
+            root = parent.is_a?(Hash) ? parent[:root] : loaded && loaded[:worker_store_path]
             root if root.is_a?(String) && workspace[:success] && root != workspace[:path]
           end
 
@@ -133,7 +182,7 @@ module Legion
           end
 
           def capture_input(&)
-            return yield unless @root && @loaded[:pid] == @pid
+            return yield unless @root && @loaded&.dig(:pid) == @pid
 
             feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: @loaded[:feature_set]).fetch('feedback')
             calls = []

@@ -3,6 +3,8 @@
 require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/settings'
+require 'legion/extensions/mind_growth/helpers/retained_repair_use'
 require 'legion/extensions/mind_growth/lineage'
 
 module Legion
@@ -22,6 +24,23 @@ module Legion
           class << self
             include Legion::JSON::Helper
             include Legion::Logging::Helper
+
+            # A later episode owns its measurements, not a new ancestry ledger.
+            # Resolve through the same authenticated parent as native adoption.
+            def ledger_path(root:)
+              root_path = ::File.realpath(root)
+              growth = Legion::Settings[:extensions]&.dig(:mind_growth)
+              policy = growth&.fetch(:local_adoption, nil)
+              if policy.is_a?(Hash) && policy[:retained_parent]
+                raise IOError, 'Lineage workspace does not match its active policy' unless growth[:base_path] == root_path
+
+                retained = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.inherited_parent(root: root_path, policy: policy)
+                root_path = ::File.realpath(retained.fetch(:store_root))
+              end
+              ::File.join(root_path, 'lineage.jsonl')
+            rescue ArgumentError, KeyError => e
+              raise IOError, "Retained lineage is unavailable: #{e.message}"
+            end
 
             def rollback_event(root:, rolled_back_from:, restored_generation_id:,
                                selection_ref:, approval_ref:, restart_proof_ref:, actor: ACTOR)
@@ -55,8 +74,7 @@ module Legion
 
             def append_event(root:, event:, target_generation_id:, identity_payload:,
                              selection_ref:, approval_ref:, restart_proof_ref:, actor:)
-              root_path = ::File.realpath(root)
-              ledger_path = ::File.join(root_path, 'lineage.jsonl')
+              ledger_path = self.ledger_path(root: root)
               ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: ledger_path)
               records = ledger.read
 

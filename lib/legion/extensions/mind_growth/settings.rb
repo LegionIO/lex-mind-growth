@@ -61,7 +61,7 @@ module Legion
 
       def self.local_adoption_defaults(**)
         { enabled: true, worker_id: nil, mode: 'explicit', verification_id: nil, scope_sha256: nil,
-          feature_set: nil, source_scopes: nil,
+          feature_set: nil, source_scopes: nil, retained_parent: nil,
           rollback: { enabled: false, expected_generation_id: nil } }
       end
     end

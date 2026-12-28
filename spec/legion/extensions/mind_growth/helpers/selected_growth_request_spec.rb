@@ -37,7 +37,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest do
     allow(@adoption).to receive(:snapshot).with(reference: reference, current: true).and_return(snapshot)
     @reader = instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification)
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(@reader)
-    allow(@reader).to receive(:verified).with(verification_id: 'd' * 64).and_return(binding: { request: { trial_id: 'producer', run_id: 'first' } })
+    @producer_requests = [{ trial_id: 'producer', run_id: 'first' }]
+    allow(@adoption).to receive(:producer_requests).with(reference: reference) { @producer_requests }
   end
 
   it 'derives the pin from actual current loaded state without changing the frozen input or writing a handoff' do
@@ -123,8 +124,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest do
       value: snapshot.slice(:feature_set, :source_digests, :authorities)
     )
     @loaded = @loaded.merge(Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: snapshot))
-    allow(@reader).to receive(:verified).with(verification_id: 'e' * 64)
-                                        .and_return(binding: { request: { trial_id: 'previous-feedback', run_id: 'previous-run' } })
+    @producer_requests << { trial_id: 'previous-feedback', run_id: 'previous-run' }
     continued = resolver.successor(policy: policy, loaded: @loaded)
     expect(continued[:success]).to be(true)
     expect(continued.dig(:job, :local_verification, :request)).to include(source_root: source_root, selected_baseline: reference)

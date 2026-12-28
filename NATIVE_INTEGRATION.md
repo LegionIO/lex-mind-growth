@@ -141,3 +141,20 @@ raw response hash, edits and candidate digests. Regrade writes
 `verification-record-<verification-id>.json`. These files are immutable history;
 replaying the same job reuses the saved proposal/grade rather than renewing a
 model or test budget. Preserve failures and refusals as outcomes.
+
+## Retained-parent episodes
+
+An authenticated `local_adoption.retained_parent` descriptor binds the retained
+decision, active source set and original lineage store. A new episode has its
+own verification workspace; it does not copy approval records or renumber the
+parent. Archived approvals are read in their producing contexts. Rollback and
+reselection append to the original lineage.
+
+The ordinary cold episode worker measures the new baseline and produces its
+repair through the primary's bounded router. The primary consumes the saved
+proposal for independent review without loading the retained proposer. Recovery
+authenticates the original admission and reply; it never regenerates an input
+to replace the original producer PID or grants disk-only retained-use credit.
+
+Contract preparation and next-job admission must supply the authenticated parent
+and new scope. A saved retention decision alone does not start another episode.

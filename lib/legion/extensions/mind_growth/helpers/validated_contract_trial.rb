@@ -556,6 +556,17 @@ module Legion
 
           BASELINE_RECORD = 'validated-baseline.json'
 
+          # Cold episode workers recover identity from the pinned native package,
+          # not from a second caller-authored contract or an inherited B result.
+          def self.run_enrolled_baseline(request:, **)
+            enrollment = settings.dig(:local_verification, :enrollment)
+            resolved = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resolve_package(
+              trial_id: enrollment.fetch(:trial_id), enrollment: enrollment
+            )
+            contract = resolved.fetch(:manifest).slice(:trial_id, :weakness).merge(trial_root: settings[:base_path])
+            run_baseline(contract: contract, request: request)
+          end
+
           # Gate controls prove the package is eligible, not what Eval measured.
           # The native verifier owns both the measurement and the immutable
           # archive. A marker only pins its ID; replay must never run the child.

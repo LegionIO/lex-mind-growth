@@ -174,14 +174,8 @@ module Legion
           end
 
           def fresh_job?(request:, metadata:)
-            ids = metadata[:authorities].values.filter_map { |entry| entry[:verification_id] }.uniq
-            return false if ids.empty?
-
-            ids.all? do |id|
-              record = CandidateVerification.new.verified(verification_id: id)
-              prior = record&.dig(:binding, :request)
-              prior.is_a?(Hash) && request.values_at(:trial_id, :run_id) != prior.values_at(:trial_id, :run_id)
-            end
+            requests = LocalAdoption.new.producer_requests(reference: metadata[:reference])
+            requests&.all? { |prior| request.values_at(:trial_id, :run_id) != prior.values_at(:trial_id, :run_id) }
           end
 
           def existing_job_matches?(request:)

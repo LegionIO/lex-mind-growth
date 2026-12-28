@@ -176,8 +176,8 @@ module Legion
               record_hash = record.dig(:activation, :record_hash)
               return false unless record_hash.is_a?(String) && !record_hash.empty?
 
-              require 'legion/extensions/mind_growth/lineage'
-              ledger_path = ::File.join(root, 'lineage.jsonl')
+              require 'legion/extensions/mind_growth/helpers/recovery_lineage'
+              ledger_path = Legion::Extensions::MindGrowth::Helpers::RecoveryLineage.ledger_path(root: root)
               return false unless ::File.file?(ledger_path)
 
               ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: ledger_path)

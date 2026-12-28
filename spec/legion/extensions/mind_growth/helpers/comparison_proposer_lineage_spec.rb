@@ -76,9 +76,10 @@ RSpec.describe 'comparison proposer ancestry' do
     [initial, first, retained, child]
   end
 
-  def cold_input(reference:, role:)
+  def cold_input(reference:, role:, activate: false)
     program = <<~'RUBY'
       require 'legion/extensions/mind_growth/helpers/local_adoption'
+      require 'legion/extensions/mind_growth/helpers/successor_outcome'
       payload = Legion::JSON.load(STDIN.read)
       approvals = payload.fetch(:approvals)
       authority = Object.new
@@ -100,12 +101,29 @@ RSpec.describe 'comparison proposer ancestry' do
           direct_grade: 'c' * 64, limits: { input_bytes: 4096 }
         }
         variables.each { |key, value| helper.instance_variable_set(:"@#{key}", value) }
-        input = helper.send(:request_input)
+        invocation = helper.send(:verified_request_invocation)
+        raise 'native request invocation was not observed' unless invocation
+
+        input = invocation.fetch(:input)
         loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
-        puts "NATIVE_PARENT=#{Legion::JSON.dump({ input: Legion::JSON.load(input), loaded: loaded })}"
+        activation = nil
+        if payload[:activate]
+          # The comparison admission is an upstream fixture. Invocation bytes,
+          # method traces, cold sources, selected role and ledger are native.
+          parent = { kind: 'evaluation', id: 'd' * 64, record_sha256: 'e' * 64 }
+          binding = { parent: parent, input_sha256: Digest::SHA256.hexdigest(input), input_mechanism: invocation[:calls],
+                      comparison_execution: { parent: parent, producer_pid: Process.pid,
+                                              loaded: loaded.slice(:reference, :source_set_sha256) } }
+          path = File.join(payload[:growth][:base_path], "invocation-#{loaded[:generation_id]}.json")
+          File.write(path, Legion::JSON.dump({ binding: binding }))
+          activation = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: payload[:growth][:base_path]).record_activation(
+            loaded: loaded.merge(transition_role: 'context'), invocation: path
+          )
+        end
+        puts "NATIVE_PARENT=#{Legion::JSON.dump({ input: Legion::JSON.load(input), loaded: loaded, activation: activation })}"
       end
     RUBY
-    payload = { approvals: @approvals, growth: growth, reference: reference, role: role }
+    payload = { approvals: @approvals, growth: growth, reference: reference, role: role, activate: activate }
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', program, stdin_data: Legion::JSON.dump(payload))
     expect(status.success?).to be(true), "#{stdout}\n#{stderr}"
     line = stdout.lines.find { |entry| entry.start_with?('NATIVE_PARENT=') }
@@ -148,6 +166,32 @@ RSpec.describe 'comparison proposer ancestry' do
     expect(before[:input]).not_to have_key(:available_facts)
     expect(before[:input][:retained_checks]).to eq(%w[guard guard])
     expect(@adopter.parent_snapshot(reference: first[:reference], current: true)).to eq(initial)
+  end
+
+  it 'activates a later context improvement without treating ancestry as a comparison win' do
+    _, _, retained, child = select_three_generations
+    retained_id = retained[:reference][:generation_id]
+    ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: File.join(@root, 'lineage.jsonl'))
+    ledger.append_record(
+      generation_id: retained_id, parent_generation_id: nil, base_snapshot_digest: retained[:source_set_sha256],
+      selection_ref: File.join(@root, 'local-adoption', 'lineage-control', "generation-#{retained_id}.json"),
+      approval_ref: retained[:authorities][feedback_path][:verification_id], restart_proof_ref: 'upstream-control',
+      rollback_target: 'original-source', actor: 'upstream-fixture'
+    )
+    activated = cold_input(reference: child[:reference], role: 'g1', activate: true)
+    expect(activated[:activation]).to include(success: true, status: 'activated', generation_id: child[:reference][:generation_id])
+    rows = ledger.read
+    expect(rows.last).to include(generation_id: child[:reference][:generation_id], parent_generation_id: retained_id)
+    expect(ledger.validate!).to eq(:ok)
+    original = File.binread(File.join(@root, 'lineage.jsonl'))
+
+    rolled_back = @adopter.rollback(expected_generation_id: child[:reference][:generation_id])
+    expect(rolled_back).to include(success: true, generation_id: retained_id)
+    # A caller claiming "context" cannot waive the selected feedback role's win.
+    rejected = cold_input(reference: rolled_back[:reference], role: 'g1', activate: true)
+    expect(rejected[:loaded][:transition_role]).to eq('feedback')
+    expect(rejected[:activation]).to include(success: false, reason: 'comparison_not_promotable')
+    expect(File.binread(File.join(@root, 'lineage.jsonl'))).to eq(original)
   end
 
   it 'passes an inherited verified feedback implementation into the real isolated transfer worker' do

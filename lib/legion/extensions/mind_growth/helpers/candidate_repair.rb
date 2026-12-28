@@ -9,6 +9,9 @@ require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+require 'legion/extensions/mind_growth/helpers/repair_proposal_custody'
+require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
+require 'legion/extensions/mind_growth/helpers/task_method_context'
 module Legion
   module Extensions
     module MindGrowth
@@ -22,7 +25,7 @@ module Legion
           include Legion::LLM::Helper
 
           def initialize(router: nil, **)
-            @router = router
+            @router = router || Thread.current[:mind_growth_successor_channel]
           end
 
           def llm_connected?(**)
@@ -84,12 +87,18 @@ module Legion
           def advance(parent:, inspect_only: false, **)
             return held(reason: :invalid_repair_action) unless [true, false].include?(inspect_only)
 
-            prepared = prepare(parent: parent)
+            prepared = prepare(parent: parent, input: false)
+            return prepared unless prepared[:success]
+
+            unless inspect_only
+              return restore if File.exist?(@artifact)
+              return restore_from_receipt if File.exist?(@receipt)
+              return held(reason: :repair_already_attempted) if File.exist?(@marker)
+            end
+
+            prepared = prepare_binding
             return prepared unless prepared[:success]
             return prepared_input if inspect_only
-            return restore if File.exist?(@artifact)
-            return restore_from_receipt if File.exist?(@receipt)
-            return held(reason: :repair_already_attempted) if File.exist?(@marker)
 
             dispatch_repair
           rescue Legion::JSON::ParseError, IOError, SystemCallError, Legion::LLM::LLMError => e
@@ -100,7 +109,7 @@ module Legion
           def proposal(parent:, generation_id:, **)
             return held(reason: :invalid_repair_artifact) unless checksum?(value: generation_id)
 
-            prepared = prepare(parent: parent)
+            prepared = prepare(parent: parent, input: false)
             return prepared unless prepared[:success]
 
             result = restore
@@ -153,24 +162,34 @@ module Legion
             return held(reason: :invalid_repair_receipt) unless receipt_bytes
 
             receipt = json_load(receipt_bytes)
-            return held(reason: :invalid_repair_receipt) unless receipt.is_a?(Hash) && receipt[:status] == 'receipt'
-            return held(reason: :invalid_repair_receipt) unless digest(value: receipt[:binding]) == digest(value: @binding)
+            return held(reason: :invalid_repair_receipt) unless receipt.is_a?(Hash) && receipt[:status] == 'receipt' && receipt[:binding].is_a?(Hash)
 
             admission_bytes = read(path: @marker)
             return held(reason: :invalid_repair_receipt) unless admission_bytes
 
             admission = json_load(admission_bytes)
             return held(reason: :invalid_repair_receipt) unless admission.is_a?(Hash) && receipt[:admission_sha256] == digest(value: admission)
+
+            @binding = receipt[:binding]
             return held(reason: :invalid_repair_receipt) unless terminal_receipt?(reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] })
-            return held(reason: :stale_repair_scope) unless current?
+            return held(reason: :stale_repair_scope) unless current_parent?
+
+            record = { binding: @binding, classification: 'model_generated_repair', status: 'proposed',
+                       qualified: false, approved: false, admission_sha256: receipt[:admission_sha256],
+                       edits: receipt[:edits], native_metadata: receipt[:native_metadata], raw: receipt[:raw], raw_sha256: receipt[:raw_sha256] }
+            claimed = record.merge(generation_id: digest(value: record))
+            return held(reason: :invalid_repair_receipt) unless restored_custody?(record: claimed, admission: admission, materialized: false)
+
+            @admission_sha256 = receipt[:admission_sha256]
 
             candidate = materialize(edits: receipt[:edits])
             return persist_failure(reason: :outside_repair_scope, reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] }) unless candidate
 
-            record = { binding: @binding, classification: 'model_generated_repair', status: 'proposed',
-                       qualified: false, approved: false, admission_sha256: receipt[:admission_sha256],
-                       edits: receipt[:edits], candidate_sources: candidate, candidate_digests: source_digests(sources: candidate),
-                       native_metadata: receipt[:native_metadata], raw: receipt[:raw], raw_sha256: receipt[:raw_sha256] }
+            record[:candidate_sources] = candidate
+            record[:candidate_digests] = source_digests(sources: candidate)
+            claimed = record.merge(generation_id: digest(value: record))
+            return held(reason: :invalid_repair_receipt) unless restored_custody?(record: claimed, admission: admission)
+
             publish(record: record)
             { success: true, status: :revision_generated, qualified: false, approved: false,
               generation_id: record[:generation_id], parent: @identity, artifact: File.basename(@artifact) }
@@ -293,7 +312,7 @@ module Legion
             result
           end
 
-          def prepare(parent:)
+          def prepare(parent:, input: true)
             return held(reason: :invalid_parent_verification) unless parent.is_a?(Hash) && parent.keys.sort == %i[id kind] &&
                                                                      %w[verification evaluation].include?(parent[:kind]) && checksum?(value: parent[:id])
 
@@ -313,10 +332,13 @@ module Legion
             @parent = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**@identity)
             return held(reason: :invalid_parent_verification) unless eligible_parent?
 
-            prepare_binding
+            prepared = prepare_source_scope
+            return prepared unless prepared[:success]
+
+            input ? prepare_binding : prepared
           end
 
-          def prepare_binding
+          def prepare_source_scope
             @parent_id = @parent[:id]
             @request = @parent[:request]
             @sources = @parent[:sources].transform_keys(&:to_s)
@@ -326,6 +348,14 @@ module Legion
             return held(reason: :unsupported_repair_scope) unless @policy[:scope][:path] == @request[:path] &&
                                                                   @policy[:scope][:task] == @parent[:scope][:objective]
 
+            prefix = File.join(@root, 'repair-')
+            @artifact = "#{prefix}#{@parent_id}.json"
+            @receipt = "#{prefix}receipt-#{@parent_id}.json"
+            @marker = "#{prefix}attempt-#{@parent_id}.json"
+            { success: true }
+          end
+
+          def prepare_binding
             input = capture_verification_input
             return held(reason: input[:reason]) unless input[:success]
             return held(reason: :invalid_rejected_history) unless history_input_bound?(input: input)
@@ -343,10 +373,6 @@ module Legion
             @binding[:input_sha256] = Digest::SHA256.hexdigest(@input)
             @instructions = instructions.freeze
             @binding[:instructions_sha256] = Digest::SHA256.hexdigest(@instructions)
-            prefix = File.join(@root, 'repair-')
-            @artifact = "#{prefix}#{@parent_id}.json"
-            @receipt = "#{prefix}receipt-#{@parent_id}.json"
-            @marker = "#{prefix}attempt-#{@parent_id}.json"
             { success: true }
           end
 
@@ -558,6 +584,10 @@ module Legion
           end
 
           def current?
+            current_parent? && current_input?
+          end
+
+          def current_parent?
             return false unless enabled? && @limits == settings[:canary_limits]
             return false unless Digest::SHA256.hexdigest(instructions) == @binding[:instructions_sha256]
             return false unless current_parent_review_policy?
@@ -570,7 +600,7 @@ module Legion
             parent = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**@identity)
             return false unless parent && parent[:id] == @parent_id && digest(value: parent) == digest(value: @parent)
 
-            current_input?
+            true
           end
 
           def current_input?
@@ -587,18 +617,38 @@ module Legion
 
             record = json_load(bytes)
             return held(reason: :invalid_repair_artifact) unless record.is_a?(Hash) && record[:generation_id] == digest(value: record.except(:generation_id))
-            return held(reason: :invalid_repair_artifact) unless digest(value: record[:binding]) == digest(value: @binding)
-            return held(reason: record[:reason]) if record[:status] == 'rejected'
 
             admission = read(path: @marker)
             return held(reason: :invalid_repair_admission) unless admission && Digest::SHA256.hexdigest(admission) == record[:admission_sha256]
-            return held(reason: :invalid_repair_artifact) unless terminal_receipt?(reply: { metadata: record[:native_metadata], raw: record[:raw] })
+            return held(reason: :invalid_repair_artifact) unless restored_custody?(record: record, admission: json_load(admission))
 
-            candidate = materialize(edits: record[:edits])
-            return held(reason: :invalid_repair_artifact) unless candidate && digest(value: candidate) == digest(value: record[:candidate_sources]) && current?
+            @binding = record[:binding]
+            return held(reason: :stale_repair_scope) unless current_parent?
+            return held(reason: record[:reason]) if record[:status] == 'rejected'
 
             { success: true, status: :revision_ready, qualified: false, approved: false, generation_id: record[:generation_id], generation: record,
               artifact: File.basename(@artifact), artifact_sha256: Digest::SHA256.hexdigest(bytes) }
+          end
+
+          # A published invocation belongs to its original process. Authenticate
+          # its saved admission, parent, input provenance and exact edit instead
+          # of recreating the invocation with a different PID or loaded proposer.
+          def restored_custody?(record:, admission:, materialized: true)
+            history = if @request[:rejected_history]
+                        Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory.new.read(
+                          reference: @request[:rejected_history], parent: @identity
+                        )
+                      end
+            context = if @request[:task_context]
+                        Legion::Extensions::MindGrowth::Helpers::TaskMethodContext.new.build(
+                          sources: @sources, scope: @policy[:scope], grant: @request[:task_context]
+                        )
+                      end
+            arguments = { proposal: record, admission: admission, parent: @parent, rejected_history: history, task_context: context }
+            custody = Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new
+            return custody.record_bound?(**arguments) if !materialized || record[:status] == 'rejected'
+
+            custody.valid?(**arguments, sources: record[:candidate_sources])
           end
 
           def persist_failure(reason:, reply:)

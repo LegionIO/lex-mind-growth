@@ -604,8 +604,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     expect(result).to include(use: 'confirmed', provider_calls: 1, delivered_revision: 's1',
                               baseline_counts: { examples: 3, failures: 1, pending: 0 })
     expect(result[:measurement_pid]).not_to eq(result[:producer_pid])
+    expect(result[:host_pid]).to eq(pid)
+    expect(result[:baseline_worker_pid]).not_to eq(result[:host_pid])
+    expect(result[:producer_pid]).not_to eq(result[:host_pid])
+    expect(result[:baseline_worker_pid]).not_to eq(result[:producer_pid])
     expect(result[:confirmed_generation]).to eq(result[:next_generation])
     expect(result[:invoked_sha256]).to eq(result[:retained_sha256])
+    expect(result[:host_parent]).to eq(result[:loaded_parent])
+    expect(result[:source_store]).not_to eq(result[:verification_root])
+    review = result.fetch(:independent_review)
+    expect(review).to include(qualified: true, approved: true, review_calls: 1, dispatch_recorded: true, proposer_loaded: false,
+                              generation_id: result[:next_generation])
+    expect([result[:host_pid], result[:baseline_worker_pid], result[:producer_pid], result[:measurement_pid],
+            review[:primary_pid], review[:before_pid], review[:candidate_pid]].uniq.size).to eq(7)
   end
 
   # ── Lost-observation crash disposition ──────────────────────────

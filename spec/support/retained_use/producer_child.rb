@@ -9,6 +9,7 @@ require 'tmpdir'
 require 'etc'
 require 'digest/sha2'
 require 'fileutils'
+require 'open3'
 require 'rbconfig'
 require 'socket'
 require 'legion/json'
@@ -23,6 +24,7 @@ require 'legion/extensions/mind_growth/helpers/retention_decision'
 require 'legion/extensions/mind_growth/helpers/successor_worker'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
 require_relative '../cold_handoff/fixture'
+require_relative 'confirmation_fixture'
 
 def sha(value:) = Digest::SHA256.hexdigest(value)
 
@@ -55,42 +57,20 @@ def confirmation_boundary(root:, enrollment:, winner:)
     decisions: { decline_reasons: %w[margin_missed regression bounds_exceeded],
                  defer_reasons:   %w[panel_unavailable_at_freeze incomplete_evidence execution_uncertain] }
   }
-  rule_path = File.join(root, 'confirmation-rule.json')
-  File.write(rule_path, Legion::JSON.dump(rule))
-  rule_pin = { path: rule_path, sha256: Digest::SHA256.file(rule_path).hexdigest }
-  materials = { rule: rule, rule_pin: rule_pin, cases: nil, package_root: root, manifest: {}, feature_set: 'mind_growth_context_v1' }
-  Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.define_singleton_method(:retention_materials) do |enrollment:|
-    raise 'unexpected confirmation contract' unless enrollment[:trial_id] == 'retained-use-prior'
-
-    materials
-  end
-  panel = {
-    success: true, status: :scored, parent: winner.fetch(:parent), trial_id: enrollment[:trial_id],
-    reference: { kind: 'successor_confirmation', id: sha(value: 'panel'), record_sha256: sha(value: 'panel-record') },
-    rule: rule, rule_pin: rule_pin,
-    case_results: cases.each_with_index.map do |case_id, index|
-      { case_id: case_id, subject_passed: true, g0_passed: index < 18, unchanged_passed: index < 18, protected_losses: 0 }
-    end,
-    implementations: {
-      subject:   { reference: winner[:reference], sha256: winner[:candidate_sha256] },
-      g0:        { reference: { kind: 'repair_generation', arm_id: 'upstream-g0' }, sha256: sha(value: 'upstream-g0') },
-      unchanged: { reference: { kind: 'unchanged', arm_id: 'upstream-unchanged' }, sha256: sha(value: 'upstream-unchanged') }
-    },
-    native: { plan_id: sha(value: 'panel-plan'), scorecard_id: sha(value: 'panel-scorecard'),
-              decision_id: sha(value: 'panel-decision'), status: 'win' },
-    costs: { output_tokens: 1000, max_output_tokens: 500, max_revisions: 1, provider_calls: 20 }
-  }
-  confirmation = Object.new
-  confirmation.define_singleton_method(:advance) { |**| { success: true, status: :complete } }
-  confirmation.define_singleton_method(:read) { |**| panel }
+  Legion::Extensions::MindGrowth::SpecSupport::RetainedConfirmationFixture.build(
+    root: root, enrollment: enrollment, winner: winner, rule: rule
+  )
+  original_new = Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.method(:new)
   Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.define_singleton_method(:new) do |root:|
-    raise 'unexpected confirmation workspace' unless root == materials[:package_root]
-
-    confirmation
+    instance = original_new.call(root: root)
+    # Only upstream execution is synthetic. Native confirmation replay, verdict
+    # authentication and all later exec'd workers read the persisted boundary.
+    instance.define_singleton_method(:advance) { |**arguments| read(**arguments) }
+    instance
   end
 end
 
-def next_request(root:, loaded:, source:, path:, objective:)
+def next_request(root:, selection:, source:, path:, objective:)
   scope = { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: 'c' * 40,
             objective: objective, files: [{ path: path, sha256: sha(value: source) }] }
   checks = <<~RUBY
@@ -112,9 +92,9 @@ def next_request(root:, loaded:, source:, path:, objective:)
       it('preserves the counterexample') { expect(input[:counterexample]).to eq(failed: ['next-check']) }
     end
   RUBY
-  source_root = File.join(File.dirname(loaded.fetch(:selected_manifest_path)), "generation-#{loaded.fetch(:generation_id)}")
+  source_root = File.join(File.dirname(selection.fetch(:selected_manifest_path)), "generation-#{selection.fetch(:generation_id)}")
   request = { mode: 'baseline', source_layout: 'canonical', trial_id: 'retained-use-next', run_id: 'first',
-              source_root: source_root, path: path, selected_baseline: loaded.fetch(:reference) }
+              source_root: source_root, path: path, selected_baseline: selection.fetch(:reference) }
   { scope: Legion::JSON.dump(scope), spec: checks, prelude: "require 'legion/json/helper'\n" }.each do |name, bytes|
     filename = File.join(root, "#{name}.rb")
     File.write(filename, bytes)
@@ -133,6 +113,18 @@ def next_request(root:, loaded:, source:, path:, objective:)
   request[:suite_sha256] = sha(value: bytes)
   File.write(request[:suite_path], bytes)
   [request, scope]
+end
+
+def primary_review(root:, job:, contract:)
+  profile = { extensions: { mind_growth: job.except(:canary, :local_verification) },
+              codegen:    { self_generate: { validation: Legion::Settings.dig(:codegen, :self_generate, :validation) } } }
+  path = File.join(root, 'primary-review-input.json')
+  File.write(path, Legion::JSON.dump({ job: job, contract: contract, profile: profile }))
+  script = File.expand_path('primary_review_child.rb', __dir__)
+  output, error, status = Open3.capture3(RbConfig.ruby, script, path)
+  raise "primary review child failed: #{output}\n#{error}" unless status.success?
+
+  Legion::JSON.load(output.lines.last)
 end
 
 helpers = Legion::Extensions::MindGrowth::Helpers
@@ -185,12 +177,15 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
       retained = helpers::RetentionDecision.advance(root: prior_root, enrollment: enrollment, recovery: recovery)
       raise "retention failed: #{retained.inspect}" unless retained[:success] && retained[:decision] == 'retained'
 
-      require 'legion/extensions/mind_growth/helpers/canary'
-      loaded = helpers::LocalAdoption.loaded
-      raise 'ordinary discovery did not load the retained worker' unless loaded&.dig(:loaded) && loaded[:worker_store_path] == prior_root
+      descriptor = helpers::RetainedRepairUse.parent_descriptor(root: prior_root)
+      raise 'retained parent did not produce an authenticated descriptor' unless descriptor
+      raise 'retained implementation was already loaded in the host' if helpers::LocalAdoption.loaded&.dig(:loaded)
 
+      parent_selection = adoption.pending_selection
       authenticated = helpers::RetainedRepairUse.authenticate(root: prior_root)
-      raise 'retained decision could not authenticate its selected source' unless authenticated && authenticated[:snapshot][:reference] == loaded[:reference]
+      unless authenticated && authenticated[:snapshot][:reference] == parent_selection[:reference]
+        raise 'retained decision could not authenticate its selected source'
+      end
 
       path = fixture.class::FEEDBACK
       source = authenticated[:snapshot][:sources].fetch(path)
@@ -200,33 +195,44 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
       Dir.mktmpdir('retained-next-', Etc.systmpdir) do |next_dir|
         next_root = File.realpath(next_dir)
         objective = 'Carry the next repair marker while preserving the retained marker and counterexample.'
-        request, scope = next_request(root: next_root, loaded: loaded, source: source, path: path, objective: objective)
+        request, scope = next_request(root: next_root, selection: parent_selection, source: source, path: path, objective: objective)
+        package = File.join(next_root, 'package')
+        FileUtils.mkdir_p(package)
+        # Contract preparation is upstream of this consumer regression.
+        contract = { trial_id: request[:trial_id], feature_set: descriptor[:feature_set],
+                     weakness: { path: path }, limits: fixture.limits }
+        manifest = File.join(package, 'manifest.json')
+        File.write(manifest, Legion::JSON.dump(contract))
+        next_enrollment = { trial_id: request[:trial_id], package_root: package,
+                            package_sha256: Digest::SHA256.file(manifest).hexdigest, route: route }
         repair_scope = { path: path, source_sha256: sha(value: source), task: objective,
                          statements: [{ method: 'feedback_input', line: source.lines.index { |line| line.strip == statement } + 1,
                                         sha256: sha(value: statement) }] }
-        policy = fixture.repair.merge(scope: repair_scope)
+        policy = fixture.repair.merge(route).merge(scope: repair_scope)
         next_settings = {
           enabled: true, autonomous_build: true, base_path: next_root, canary: scope, canary_limits: fixture.limits,
-          local_verification: { enabled: true, input_action: 'dispatch', request: request, repair: policy, enrollment: nil, successor: nil }
+          local_adoption: fixture.manager_settings.fetch(:local_adoption).merge(retained_parent: descriptor),
+          local_verification: { enabled: true, input_action: 'dispatch', request: request, repair: policy, enrollment: next_enrollment, successor: nil }
         }
         host_settings = next_settings.except(:canary, :local_verification).merge(local_verification: { enrollment: nil, successor: nil })
         Legion::Settings.with_overlay(extensions: { mind_growth: host_settings }) do
           helpers::SuccessorSettings.with_job(job: next_settings) do
-            measured = helpers::CandidateVerification.new.verify(request: request, canary: nil)
-            raise "next native baseline failed to measure: #{measured.inspect}" unless measured[:success] && measured[:assessment_status] == :failed
+            host_snapshot = helpers::LocalAdoption.new.snapshot(reference: descriptor[:reference], current: true)
+            raise 'new-root host could not resolve its unloaded parent' unless host_snapshot == authenticated[:snapshot]
+            raise 'host authentication loaded retained Ruby' if helpers::LocalAdoption.loaded&.dig(:loaded)
 
-            parent = { kind: 'evaluation', id: measured.fetch(:evaluation_id) }
-            proof = helpers::CandidateVerification.new.execution_evidence(**parent)
-            raise 'next parent did not preserve the selected retained source' unless proof&.dig(:selected_baseline, :reference) == loaded[:reference]
-            raise "unexpected native counts: #{proof[:counts].inspect}" unless proof[:counts] == { examples: 3, failures: 1, pending: 0 }
-
-            measurement_pid = proof.dig(:execution, :stages, :specs, :evidence, :pid)
-            raise 'baseline did not execute in a real Eval child' unless measurement_pid.is_a?(Integer) && measurement_pid != Process.pid
+            invalid_policy = next_settings[:local_adoption].merge(retained_parent: descriptor.merge(source_set_sha256: 'f' * 64))
+            Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: nil } }) do
+              Legion::Settings.with_overlay(extensions: { mind_growth: { local_adoption: invalid_policy } }) do
+                invalid = helpers::LocalAdoption.new.snapshot(reference: descriptor[:reference], current: true)
+                raise 'substituted retained parent was accepted' if invalid
+              end
+            end
 
             edit = { path: path, before: statement,
                      after: "data = context.merge(counterexample: @feedback, revision_mark: 's1', followup_mark: 's2')" }
             reply = { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
-                      metadata: { request_id: 'retained-use-request', routing: { provider: 'unit', instance: nil, model: 'unit-model' },
+                      metadata: { request_id: 'retained-use-request', routing: route,
                                   output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 },
                                   stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
             calls = []
@@ -238,9 +244,50 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
 
               reply
             end
-            repair = helpers::CandidateRepair.new(router: router)
-            result = repair.advance(parent: parent)
-            raise "native repair publication failed: #{result.inspect}" unless result[:success] && result[:status] == :revision_generated
+            episode_worker = helpers::SuccessorWorker.new(root: next_root)
+            episode_worker.define_singleton_method(:llm_connected?) { router.llm_connected? }
+            episode_worker.define_singleton_method(:llm_structured) { |**arguments| router.llm_structured(**arguments) }
+            first_tick = episode_worker.start_episode(selection: parent_selection)
+            measured = first_tick[:verification]
+            unless first_tick[:success] && measured && measured[:assessment_status].to_s == 'failed' && calls.empty?
+              raise "native fresh episode did not start with its own A baseline: #{first_tick.inspect}"
+            end
+
+            second_tick = episode_worker.start_episode(selection: parent_selection)
+            result = second_tick[:verification]
+            unless second_tick[:success] && result && result[:status].to_s == 'revision_generated' && calls.one?
+              raise "native fresh episode did not dispatch its A repair: #{second_tick.inspect}"
+            end
+
+            pids = [first_tick, second_tick].map { |tick| tick.dig(:episode_worker, :pid) }
+            raise 'episode ticks reused the host or a worker' unless pids.uniq.size == 2 && pids.all? { |pid| pid.is_a?(Integer) && pid != Process.pid }
+            raise 'fresh episode loaded retained code into its controller' if helpers::LocalAdoption.loaded&.dig(:loaded)
+            raise 'cold child did not confirm its retained use' unless File.file?(File.join(prior_root, 'retention-use-confirmed.json'))
+
+            parent = { kind: 'evaluation', id: measured.fetch(:evaluation_id) }
+            replay = helpers::CandidateRepair.new(router: router).advance(parent: parent)
+            raise "saved proposal did not resume: #{replay.inspect}" unless replay[:success] && replay[:status] == :revision_ready && calls.one?
+
+            published = replay.fetch(:generation)
+            raise 'replay rewrote the original invocation PID' unless published.dig(:binding, :input_mechanism, :prepare_verification_input, :pid) == pids.last
+            raise 'artifact replay loaded the proposer into its controller' if helpers::LocalAdoption.loaded&.dig(:loaded)
+
+            independent = primary_review(root: next_root, job: next_settings, contract: contract)
+            raise 'primary review replaced the saved repair' unless independent[:generation_id] == published[:generation_id]
+            raise 'primary review ran in a producer worker' if pids.include?(independent[:primary_pid])
+
+            require 'legion/extensions/mind_growth/helpers/canary'
+            loaded = helpers::LocalAdoption.loaded
+            unless loaded&.dig(:loaded) && loaded[:worker_store_path] == prior_root && loaded[:reference] == descriptor[:reference]
+              raise 'ordinary next-root discovery did not load the exact retained parent'
+            end
+
+            proof = helpers::CandidateVerification.new.execution_evidence(**parent)
+            raise 'next parent did not preserve the selected retained source' unless proof&.dig(:selected_baseline, :reference) == loaded[:reference]
+            raise "unexpected native counts: #{proof[:counts].inspect}" unless proof[:counts] == { examples: 3, failures: 1, pending: 0 }
+
+            measurement_pid = proof.dig(:execution, :stages, :specs, :evidence, :pid)
+            raise 'baseline did not execute in a real Eval child' unless measurement_pid.is_a?(Integer) && measurement_pid != Process.pid
 
             delivered = Legion::JSON.load(calls.fetch(0).fetch(:messages).fetch(0).fetch(:content))
             raise 'retained effect did not reach the provider boundary' unless delivered[:revision_mark] == 's1'
@@ -257,17 +304,17 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
               packet.merge(input: "#{packet[:input]}\n")
             end
             discarded.observe_reply(reply: reply)
-            published = Legion::JSON.load(File.binread(File.join(next_root, result[:artifact])))
             raise 'discarded retained output earned use evidence' if discarded.evidence(proposal: published, next_root: next_root)
 
-            replay = helpers::CandidateRepair.new(router: router).advance(parent: parent)
-            raise "saved proposal did not resume: #{replay.inspect}" unless replay[:success] && replay[:status] == :revision_ready && calls.one?
             raise 'baseline archive changed during retained use' unless File.binread(fixture.baseline_manifest_path) == baseline_manifest
 
             summary = { use: use[:status], provider_calls: calls.size, delivered_revision: delivered[:revision_mark],
-                        baseline_counts: proof[:counts], measurement_pid: measurement_pid, producer_pid: Process.pid,
+                        baseline_counts: proof[:counts], measurement_pid: measurement_pid, producer_pid: pids.last,
+                        baseline_worker_pid: pids.first, host_pid: Process.pid,
                         next_generation: result[:generation_id], confirmed_generation: use[:next_repair_generation_id],
-                        invoked_sha256: use[:invocation_sha256], retained_sha256: sha(value: source) }
+                        invoked_sha256: use[:invocation_sha256], retained_sha256: sha(value: source),
+                        host_parent: host_snapshot[:reference], loaded_parent: loaded[:reference],
+                        source_store: loaded[:worker_store_path], verification_root: next_root, independent_review: independent }
           end
         end
       end

@@ -17,12 +17,20 @@ module Legion
           include Legion::JSON::Helper
 
           def valid?(proposal:, admission:, parent:, sources:, rejected_history: nil, task_context: nil, **)
+            return false unless proposal.is_a?(Hash) && proposal[:status] == 'proposed'
+            return false unless record_bound?(proposal: proposal, admission: admission, parent: parent,
+                                              rejected_history: rejected_history, task_context: task_context)
+
+            terminal?(proposal: proposal) && materialized?(proposal: proposal, parent: parent, sources: sources)
+          end
+
+          def record_bound?(proposal:, admission:, parent:, rejected_history: nil, task_context: nil, **)
             return false unless proposal.is_a?(Hash) && admission.is_a?(Hash) && parent.is_a?(Hash)
-            return false unless proposal in { classification: 'model_generated_repair', status: 'proposed', qualified: false, approved: false }
+            return false unless proposal in { classification: 'model_generated_repair', qualified: false, approved: false }
+            return false unless %w[proposed rejected].include?(proposal[:status])
             return false unless proposal[:generation_id] == digest(proposal.except(:generation_id))
             return false unless admission_bound?(proposal: proposal, admission: admission)
-            return false unless bound_parent?(binding: proposal[:binding], parent: parent) && comparison_bound?(binding: proposal[:binding], parent: parent) &&
-                                terminal?(proposal: proposal)
+            return false unless bound_parent?(binding: proposal[:binding], parent: parent) && comparison_bound?(binding: proposal[:binding], parent: parent)
             return false unless Legion::Extensions::MindGrowth::Helpers::RejectedHistoryCustody.new.valid?(
               binding: proposal[:binding], parent: parent, projection: rejected_history
             )
@@ -30,7 +38,7 @@ module Legion
               binding: proposal[:binding], parent: parent, projection: task_context
             )
 
-            materialized?(proposal: proposal, parent: parent, sources: sources)
+            proposal[:status] != 'rejected' || (proposal[:reason].is_a?(String) && !proposal[:reason].empty?)
           end
 
           private

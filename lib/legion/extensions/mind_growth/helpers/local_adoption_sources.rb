@@ -2,6 +2,7 @@
 
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+require 'legion/extensions/mind_growth/helpers/source_set_authority'
 
 module Legion
   module Extensions
@@ -34,7 +35,8 @@ module Legion
             return unless [true, false].include?(current)
 
             loaded = self.class.loaded
-            if loaded && loaded[:reference] == reference && Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.inherited_root
+            if loaded && loaded[:reference] == reference && !settings.dig(:local_adoption, :retained_parent) &&
+               Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.inherited_root
               return Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.snapshot(reference: reference, current: current)
             end
 
@@ -45,6 +47,20 @@ module Legion
           rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :snapshot_local_generation)
             nil
+          end
+
+          # Resolve producer identities in their original verification contexts.
+          # A new workspace must not reinterpret an absent local approval as
+          # permission to replay the selected generation's spent producer job.
+          def producer_requests(reference:, **)
+            state = snapshot(reference: reference, current: true)
+            return unless state
+
+            ids = state[:authorities].values.filter_map { |entry| entry[:verification_id] }.uniq
+            return if ids.empty?
+
+            requests = ids.map { |id| source_set_authority.verified(verification_id: id)&.dig(:binding, :request) }
+            requests if requests.all?(Hash)
           end
 
           # Authenticate the child by reference, then return its immediate
@@ -127,7 +143,9 @@ module Legion
           end
 
           def source_set_authority
-            @source_set_authority ||= Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
+            @source_set_authority ||= Legion::Extensions::MindGrowth::Helpers::SourceSetAuthority.new(
+              parent_context: @retained_parent&.dig(:decision, :retained_context)
+            )
           end
 
           # An archived transition keeps the scope that independently approved
@@ -161,6 +179,12 @@ module Legion
               parent = base[:reference]&.fetch(:generation_id)
               manifest = { schema_version: 2, worker_id: @policy[:worker_id], parent_generation_id: parent, rollback_target: parent,
                            verification_id: verification_id, candidate_id: candidate_id, source_set: draft[:manifest] }
+              if @retained_parent
+                context = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.context(root: @verification_root)
+                source_set_reject!('The new episode verification context is unavailable') unless context
+
+                manifest[:verification_context] = context
+              end
               manifest[:generation_id] = ApprovedSourceSet.canonical_digest(value: manifest)
               id = manifest[:generation_id]
               stage_source_tree(id: id, sources: draft[:sources])
@@ -221,6 +245,7 @@ module Legion
           end
 
           def current_source_set(pointer:)
+            source_set_reject!('The retained source selection is missing') if @retained_parent && !pointer
             state = pointer && pointer[:generation_id] ? source_set_state(pointer: pointer, seen: []) : source_set_baseline
             return state unless pointer
 
@@ -231,6 +256,7 @@ module Legion
               end
               source_set_reject!('Missing rollback ancestry') if (!pointer[:generation_id] || pointer[:rolled_back_from]) && !pointer[:rolled_back_reference]
             end
+            assert_episode_selection!(pointer: pointer, state: state)
             if pointer[:rolled_back_reference]
               child = verify_source_rollback!(pointer: pointer, state: state, seen: [])
               yield child if block_given?
@@ -246,7 +272,24 @@ module Legion
 
             state = source_set_state(pointer: pointer, seen: seen)
             verify_source_rollback!(pointer: pointer, state: state, seen: seen) if pointer[:rolled_back_reference]
+            assert_episode_selection!(pointer: pointer, state: state) if current
             { reference: reference, selection: pointer, manifest: source_set_manifest(pointer: pointer), state: state }
+          end
+
+          def assert_episode_selection!(pointer:, state:)
+            return unless @retained_parent
+
+            parent = @retained_parent[:snapshot]
+            if state.dig(:reference, :generation_id) == parent.dig(:reference, :generation_id) &&
+               state[:source_set_sha256] == parent[:source_set_sha256]
+              return
+            end
+
+            context = pointer[:generation_id] && source_set_manifest(pointer: pointer)[:verification_context]
+            unless context.is_a?(Hash) && context[:root] == @verification_root &&
+                   context.dig(:growth, :local_adoption, :retained_parent) == @policy[:retained_parent]
+              source_set_reject!('The active source belongs to another episode')
+            end
           end
 
           def source_set_state(pointer:, seen:)
@@ -312,7 +355,7 @@ module Legion
             child
           end
 
-          def source_set_manifest(pointer:)
+          def read_source_manifest(pointer:)
             validate_source_selection!(pointer: pointer)
             id = pointer[:generation_id]
             source_set_reject!('A selected generation is required') unless checksum?(value: id)
@@ -321,12 +364,18 @@ module Legion
             source_set_reject!('Invalid generation manifest shape') unless row.is_a?(Hash) && (!row.key?(:schema_version) || row[:schema_version] == 2)
             unsigned = row.except(:generation_id)
             identity = row[:schema_version] == 2 ? ApprovedSourceSet.canonical_digest(value: unsigned) : digest(value: unsigned)
-            earned = source_set_authority.verified(verification_id: pointer[:verification_id])
             unless row[:generation_id] == id && identity == id && Digest::SHA256.hexdigest(bytes) == pointer[:manifest_sha256] &&
-                   row[:worker_id] == @policy[:worker_id] && row[:verification_id] == pointer[:verification_id] &&
-                   earned.is_a?(Hash) && row[:candidate_id] == earned.dig(:binding, :candidate_id)
+                   row[:worker_id] == @policy[:worker_id] && row[:verification_id] == pointer[:verification_id]
               source_set_reject!('Invalid immutable generation manifest')
             end
+            row
+          end
+
+          def source_set_manifest(pointer:)
+            row = read_source_manifest(pointer: pointer)
+            source_set_authority.register(verification_id: row[:verification_id], context: row[:verification_context]) if row.key?(:verification_context)
+            earned = source_set_authority.verified(verification_id: pointer[:verification_id])
+            source_set_reject!('Invalid immutable generation manifest') unless earned.is_a?(Hash) && row[:candidate_id] == earned.dig(:binding, :candidate_id)
             if row[:schema_version] != 2 && row[:scope_sha256] != earned.dig(:binding, :request, :scope_sha256)
               source_set_reject!('Invalid legacy producer scope')
             end
@@ -525,6 +574,7 @@ module Legion
             { success: true, status: status, worker_id: @policy[:worker_id], generation_id: selected[:generation_id],
               worker_store_path: @root, selection_path: selection_path, selection_id: selected[:selection_id],
               parent_generation_id: manifest[:parent_generation_id], rollback_target: selected[:rollback_target], rolled_back_from: selected[:rolled_back_from],
+              transition_role: manifest.dig(:source_set, :transition, :feature),
               verification_id: selected[:verification_id], candidate_id: manifest[:candidate_id],
               selected_manifest_path: selected[:generation_id] && manifest_path(id: selected[:generation_id]),
               selected_manifest_sha256: selected[:manifest_sha256],

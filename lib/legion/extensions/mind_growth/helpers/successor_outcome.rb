@@ -7,6 +7,7 @@ require 'legion/extensions/eval/helpers/comparison_codec'
 require 'legion/extensions/eval/helpers/comparison_store'
 require 'legion/extensions/mind_growth/lineage'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/recovery_lineage'
 
 module Legion
   module Extensions
@@ -26,9 +27,8 @@ module Legion
           ACTOR = 'growth-outcome-handler'
           class InvalidEvidence < StandardError; end
 
-          def initialize(root:, lineage_path: nil, **)
+          def initialize(root:, **)
             @root = File.realpath(root)
-            @lineage_path = lineage_path || File.join(@root, 'lineage.jsonl')
           end
 
           def record(comparison:, proposals:, parent:, **)
@@ -88,7 +88,16 @@ module Legion
             return :activation_without_parent unless reference
 
             outcome = comparison_outcome(parent: reference)
-            return :comparison_not_promotable if loaded[:parent_generation_id] && outcome&.fetch(:status) != 'win'
+            if loaded[:parent_generation_id]
+              selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
+              unless selection[:success] && selection[:reference] == loaded[:reference] &&
+                     selection[:source_set_sha256] == loaded[:source_set_sha256]
+                return :activation_mismatch
+              end
+              # A later episode's A has ancestry but no B comparison yet. Its
+              # role comes from the authenticated transition, never a caller flag.
+              return :comparison_not_promotable if selection[:transition_role] != 'context' && outcome&.fetch(:status) != 'win'
+            end
 
             activation_binding?(proposal: proposal, loaded: loaded, stored: outcome) || :activation_mismatch
           end
@@ -125,10 +134,11 @@ module Legion
           end
 
           def append_activation(loaded:, invocation:, rollback_target:)
-            ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: @lineage_path)
+            lineage_path = Legion::Extensions::MindGrowth::Helpers::RecoveryLineage.ledger_path(root: @root)
+            ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: lineage_path)
             generation = loaded[:generation_id]
             existing = ledger.read.find { |row| row[:generation_id] == generation }
-            return activation_response(record: existing, artifact: @lineage_path) if existing
+            return activation_response(record: existing, artifact: lineage_path) if existing
 
             record_hash = ledger.append_record(
               generation_id:        generation,
@@ -140,7 +150,7 @@ module Legion
               rollback_target:      rollback_target,
               actor:                ACTOR
             )
-            activation_response(record: ledger.read.find { |row| row[:record_hash] == record_hash }, artifact: @lineage_path)
+            activation_response(record: ledger.read.find { |row| row[:record_hash] == record_hash }, artifact: lineage_path)
           end
 
           def probe_binding?(probe:, loaded:)

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.99] - 2026-12-28
+
+### Fixed
+- Keep retained source generations, rollback and recovery events in their original authenticated lineage store while new episodes own their verification records.
+- Cold-dispatch retained-parent repair episodes through the ordinary worker and router; consume their saved proposals for independent review in the primary without loading the proposer there.
+- Recover saved proposals and terminal replies through native custody without recreating process-bound input or spending a second generation call. Preserve the original invocation identity and require a live observation for retained-use credit.
+- Resolve activation roles from authenticated source transitions rather than treating every generation with a parent as a comparison winner.
+
 ## [0.3.98] - 2026-12-28
 
 ### Fixed

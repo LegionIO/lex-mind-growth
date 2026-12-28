@@ -80,6 +80,16 @@ module Legion
             launch(task: { role: 'g1', selection: pins })
           end
 
+          def start_episode(selection:, **)
+            return held(reason: :successor_restart_mismatch) if @channel
+            unless selection.is_a?(Hash) && %w[active restart_required].include?(selection[:status].to_s) && selection[:reference].is_a?(Hash)
+              return held(reason: :invalid_successor_selection)
+            end
+
+            pins = selection.slice(:reference, :generation_id, :selection_id, :verification_id, :worker_id)
+            launch(task: { role: 'parent', selection: pins, episode: true })
+          end
+
           def advance(role:, job:, parent:, enrollment:, store:, **)
             return held(reason: :invalid_successor_role) unless %i[g0 g1].include?(role)
             return held(reason: :invalid_successor_job) unless job.is_a?(Hash) && parent.is_a?(Hash) && enrollment.is_a?(Hash)
@@ -134,21 +144,34 @@ module Legion
             feature_set = settings.dig(:local_adoption, :feature_set)
             source = GrowthSourceStatus.new.capture(**(feature_set ? { feature_set: feature_set } : {}))
             result = if task.key?(:selection)
-                       resume_active(selection: task.fetch(:selection))
+                       resume_active(selection: task.fetch(:selection), episode: task[:episode] == true)
                      else
                        propose(task: task, source: source)
                      end
-            evidence = task.key?(:selection) ? :resumed_worker : :worker
+            evidence = if task[:episode]
+                         :episode_worker
+                       else
+                         task.key?(:selection) ? :resumed_worker : :worker
+                       end
             result.merge(evidence => source.merge(role: task[:role]))
           end
 
           private
 
-          def resume_active(selection:)
+          def resume_active(selection:, episode:)
             require 'legion/extensions/mind_growth/helpers/growth_reactor'
             active = LocalAdoption.new.pending_selection
             unless active[:status] == :active && active.slice(*selection.keys) == selection && LocalAdoption.loaded&.dig(:pid) == ::Process.pid
               return held(reason: :successor_restart_mismatch)
+            end
+
+            if episode
+              reference = settings.dig(:local_adoption, :retained_parent, :reference)
+              unless reference == selection[:reference] && settings.dig(:local_verification, :request, :selected_baseline) == reference
+                return held(reason: :inherited_episode_mismatch)
+              end
+
+              return Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle
             end
 
             GrowthReactor.new(root: @root).advance(selection: active)
@@ -256,7 +279,11 @@ module Legion
             return message unless message.key?(:dispatch)
 
             request = message.fetch(:dispatch)
-            policy = task.dig(:job, :local_verification, :repair) || settings.dig(:local_verification, :successor, :repair)
+            policy = if task[:episode]
+                       settings.dig(:local_verification, :repair)
+                     else
+                       task.dig(:job, :local_verification, :repair) || settings.dig(:local_verification, :successor, :repair)
+                     end
             raise IOError, 'Unenrolled Growth dispatch' unless dispatch_allowed?(request: request, policy: policy)
 
             # JSON preserves symbol keys, but enum values cross the pipe as strings.

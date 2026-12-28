@@ -64,8 +64,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest, '
     allow(adoption).to receive(:snapshot).with(reference: reference, current: true).and_return(snapshot)
     reader = instance_double(helpers::CandidateVerification)
     allow(helpers::CandidateVerification).to receive(:new).and_return(reader)
-    allow(reader).to receive(:verified).with(verification_id: 'd' * 64)
-                                       .and_return(binding: { request: { trial_id: 'producer', run_id: 'first' } })
+    allow(adoption).to receive(:producer_requests).with(reference: reference)
+                                                  .and_return([{ trial_id: 'producer', run_id: 'first' }])
     allow(reader).to receive(:valid_request?).and_return(true)
   end
 

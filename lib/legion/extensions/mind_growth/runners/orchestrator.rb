@@ -15,6 +15,7 @@ require 'legion/extensions/mind_growth/helpers/operator_build_command'
 require 'legion/extensions/mind_growth/helpers/selected_growth_request'
 require 'legion/extensions/mind_growth/helpers/growth_source_status'
 require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
 module Legion
   module Extensions
@@ -439,8 +440,13 @@ module Legion
                                                                        canary_limits: { max_revisions: contract.dig(:limits, :max_revisions) || 1,
                                                                                         output_tokens: contract.dig(:limits, :output_tokens) || 65_536 } } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
+                request = settings[:local_verification][:request]
                 if active_job.dig(:local_verification, :enrollment)
                   selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
+                  if retained_parent_selected?(job: active_job, selection: selection)
+                    return run_inherited_episode(trace: trace, root: root, request: request, selection: selection)
+                  end
+
                   case selection[:status]&.to_sym
                   when :restart_required
                     return run_reactor_resume(trace: trace, growth: settings, selection: selection, root: root)
@@ -455,7 +461,6 @@ module Legion
                   end
                 end
 
-                request = settings[:local_verification][:request]
                 return resume_dispatched_repair(trace: trace, root: root, request: request) if File.exist?(File.join(root, 'repair-dispatched.json'))
 
                 baseline = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.run_baseline(
@@ -472,6 +477,25 @@ module Legion
             end
           end
 
+          def retained_parent_selected?(job:, selection:)
+            reference = job.dig(:local_adoption, :retained_parent, :reference)
+            return false unless reference
+
+            reference == selection[:reference] && %w[active restart_required].include?(selection[:status].to_s)
+          end
+
+          def run_inherited_episode(trace:, root:, request:, selection:)
+            evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root)
+            if File.exist?(File.join(root, 'repair-dispatched.json')) ||
+               (evaluation_id && File.exist?(File.join(root, "repair-#{evaluation_id}.json")))
+              return resume_dispatched_repair(trace: trace, root: root, request: request)
+            end
+
+            episode = Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.new(root: root).start_episode(selection: selection)
+            trace[:steps] << episode.except(:trace).merge(step: :inherited_episode)
+            episode.merge(episode_trace: episode[:trace], trace: trace)
+          end
+
           def resume_dispatched_repair(trace:, root:, request:)
             evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root)
             pending = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.dispatched_repair(
@@ -482,6 +506,7 @@ module Legion
               return { success: false, status: :held, reason: :missing_dispatched_repair, trace: trace }
             end
 
+            write_repair_dispatch_marker unless File.exist?(File.join(root, 'repair-dispatched.json'))
             verify_native_correction(trace: trace, parent: pending[:parent], correction: pending.merge(replayed: true))
           end
 
@@ -624,7 +649,13 @@ module Legion
           end
 
           def execute_baseline_verification(trace:)
-            verification = verify_local_candidate(canary: nil, read_only: repair_input_action == 'preview')
+            verification = if settings.dig(:local_verification, :enrollment, :package_root)
+                             Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.run_enrolled_baseline(
+                               request: settings[:local_verification][:request]
+                             )
+                           else
+                             verify_local_candidate(canary: nil, read_only: repair_input_action == 'preview')
+                           end
             return failure(trace, :verification_disabled) unless verification
             return run_native_correction(trace: trace, baseline: verification) if repairable_baseline_replay?(baseline: verification)
 
