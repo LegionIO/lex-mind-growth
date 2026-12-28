@@ -16,6 +16,12 @@ module Legion
           include Legion::JSON::Helper
           include Legion::Logging::Helper
 
+          CONTROLS = File.expand_path('../../../../../spec/support/growth_controls', __dir__).freeze
+          FEATURE_SET_FALLBACK = 'mind_growth_context_v1'
+          # Feature sets whose B comparison has a wired native transfer probe.
+          # v2 stays held: its proposal-store feedback has no probe.
+          TRANSFER_FEATURE_SETS = %w[mind_growth_context_v1 mind_growth_context_v3 factory_context_v1].freeze
+
           def initialize(root:)
             @root = root
             @attempt = CheckComparisonAttempt.new
@@ -73,7 +79,16 @@ module Legion
 
           def transfer_parent(parent:)
             target = @attempt.authenticated_parent(reference: parent)
-            target if target && target.dig(:request, :path) == LocalAdoption::FEEDBACK_TARGET
+            return unless target
+
+            feature_set = contract_feature_set(target.dig(:request, :trial_id))
+            return unless TRANSFER_FEATURE_SETS.include?(feature_set)
+
+            expected = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
+            target if target.dig(:request, :path) == expected
+          rescue ApprovedSourceSet::Rejected, IOError, SystemCallError, Legion::JSON::ParseError, KeyError => e
+            handle_exception(e, level: :debug, operation: :transfer_feature_set)
+            nil
           end
 
           def transfer_grade(baseline:, control:, case_id:, parent:, target:)
@@ -143,6 +158,21 @@ module Legion
           end
 
           def held = { success: false, status: :held, reason: :transfer_input_unavailable }
+
+          # Same derivation as the reader scheduler: a registered package
+          # directory carries its own manifest feature set; the v1 constant
+          # is the fallback when no package directory matches.
+          def contract_feature_set(trial_id)
+            return FEATURE_SET_FALLBACK unless trial_id.is_a?(String) && !trial_id.empty?
+
+            manifest_path = File.join(CONTROLS, trial_id, 'manifest.json')
+            return FEATURE_SET_FALLBACK unless File.file?(manifest_path)
+
+            json_load(File.binread(manifest_path)).fetch(:feature_set) { FEATURE_SET_FALLBACK }
+          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :debug, operation: :contract_feature_set)
+            FEATURE_SET_FALLBACK
+          end
         end
       end
     end

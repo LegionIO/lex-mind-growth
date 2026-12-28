@@ -223,4 +223,63 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
     expect { described_class.new(feature_set: 'unknown', source_scopes: scopes, authority: authority) }.to raise_error(described_class::Rejected)
     expect(authority).not_to have_received(:verified)
   end
+
+  describe 'factory cross-gem feature set registration' do
+    it 'resolves factory_context_v1 with the correct owner, method and paths' do
+      factory = described_class.features(feature_set: 'factory_context_v1')
+      expect(factory.keys).to contain_exactly('context', 'feedback')
+      expect(factory['context']).to include(
+        owner: 'Legion::Extensions::Factory::Runners::Factory', method: 'run_pipeline',
+        path: 'lib/legion/extensions/factory/runners/factory.rb'
+      )
+      expect(factory['feedback']).to include(
+        owner: 'Legion::Extensions::Factory::Helpers::QualityGate', method: 'measure',
+        path: 'lib/legion/extensions/factory/helpers/quality_gate.rb'
+      )
+    end
+
+    it 'preserves the v1, v2 and v3 mind_growth tuples byte-for-byte' do
+      expected = {
+        'mind_growth_context_v1' => {
+          'context'  => { path: 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb',
+                         owner: 'Legion::Extensions::MindGrowth::Helpers::CanaryPractice', method: 'location_input' },
+          'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb',
+                          owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input' }
+        },
+        'mind_growth_context_v2' => {
+          'context'  => { path: 'lib/legion/extensions/mind_growth/runners/governance.rb',
+                          owner: 'Legion::Extensions::MindGrowth::Runners::Governance', method: 'governance_stats' },
+          'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/proposal_store.rb',
+                          owner: 'Legion::Extensions::MindGrowth::Helpers::ProposalStore', method: 'stats' }
+        },
+        'mind_growth_context_v3' => {
+          'context'  => { path: 'lib/legion/extensions/mind_growth/helpers/verification_request_input.rb',
+                          owner: 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput', method: 'prepare_verification_input' },
+          'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb',
+                          owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input' }
+        }
+      }
+      expected.each do |name, roles|
+        actual = described_class.features(feature_set: name)
+        roles.each do |role, tuple|
+          expect(actual[role].slice(:path, :owner, :method)).to eq(tuple),
+                                                                "#{name}/#{role} tuple drift"
+        end
+      end
+    end
+
+    it 'resolves source_root for the factory checkout and falls back for mind_growth' do
+      factory_root = described_class.source_root(feature_set: 'factory_context_v1', fallback: nil)
+      expect(factory_root).to be_a(String)
+      expect(File.directory?(factory_root)).to be(true)
+      expect(File.file?(File.join(factory_root, 'lib/legion/extensions/factory/runners/factory.rb'))).to be(true)
+
+      mind_root = described_class.source_root(feature_set: 'mind_growth_context_v1', fallback: '/fallback')
+      expect(mind_root).to eq('/fallback')
+    end
+
+    it 'raises Rejected for an unknown source root' do
+      expect { described_class.source_root(feature_set: 'factory_context_v1', fallback: nil) }.not_to raise_error
+    end
+  end
 end

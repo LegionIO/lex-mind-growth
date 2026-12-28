@@ -1,0 +1,1 @@
+{"case_id":"c29","source":"operator","objective":"Classify a failed review with unmeasured quality dimensions correctly.","source_path":"c29/source.rb","source_sha256":"bc9cd205707a4f5c18f340fdb33fc9fe2a70ed4514b0bea2bfe1792a874a5ffc","files":[{"path":"c29/source.rb","sha256":"bc9cd205707a4f5c18f340fdb33fc9fe2a70ed4514b0bea2bfe1792a874a5ffc"}],"module":"C29","method":"call"}

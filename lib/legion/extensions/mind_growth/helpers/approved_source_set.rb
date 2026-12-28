@@ -29,11 +29,33 @@ module Legion
                             owner: 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput', method: 'prepare_verification_input' },
             'feedback' => { path: 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb', feature: 'feedback',
                             owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback', method: 'feedback_input' }
+          }, 'factory_context_v1' => {
+            'context'  => { path: 'lib/legion/extensions/factory/runners/factory.rb', feature: 'context',
+                           owner: 'Legion::Extensions::Factory::Runners::Factory', method: 'run_pipeline' },
+            'feedback' => { path: 'lib/legion/extensions/factory/helpers/quality_gate.rb', feature: 'feedback',
+                            owner: 'Legion::Extensions::Factory::Helpers::QualityGate', method: 'measure' }
           } }.freeze
+
+          # Cross-gem feature sets stage their sources from the checkout of the
+          # gem that owns the files, not the mind_growth root carrying the
+          # controls. The relative root is resolved lazily so requiring this
+          # file never depends on a sibling checkout existing.
+          FEATURE_SET_SOURCE_ROOTS = {
+            'factory_context_v1' => File.join(*Array.new(7, '..'), 'extensions-code', 'lex-factory')
+          }.freeze
           STATE_FIELDS = %i[authorities feature_set reference source_digests source_set_sha256 sources].freeze
 
           def self.features(feature_set:) = deep_freeze(FEATURES.fetch(feature_set) { raise Rejected, 'unknown feature set' })
           def self.canonical_digest(value:) = Digest::SHA256.hexdigest(json_dump(canonical(value)))
+
+          def self.source_root(feature_set:, fallback:)
+            relative = FEATURE_SET_SOURCE_ROOTS[feature_set]
+            return fallback if relative.nil?
+
+            File.realpath(File.expand_path(relative, __dir__))
+          rescue Errno::ENOENT, Errno::ENOTDIR => e
+            raise Rejected, "unresolvable source root for #{feature_set}: #{e.message}"
+          end
 
           def self.canonical(value)
             case value

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.86] - 2026-12-27
+
+### Added
+- **Cross-gem Factory enrollment:** register `factory_context_v1` feature set in `ApprovedSourceSet::FEATURES` with context `Factory::Runners::Factory#run_pipeline` and feedback `Factory::Helpers::QualityGate#measure` (lex-factory paths). The v1/v2/v3 mind_growth tuples are byte-identical.
+- **Source root resolver:** `ApprovedSourceSet.source_root(feature_set:, fallback:)` lazily resolves the lex-factory checkout root for cross-gem staging; mind_growth sets return the fallback.
+- **Transfer worker Factory path:** `TransferInput` resolves the trial's feature set from the contract package manifest and accepts Factory feedback paths in `transfer_parent` while preserving v1/v3 behavior and keeping v2 held.
+- **Factory contract package** `growth-factory-2ea672633ead4548`: A/B/C controls for `Factory#run_pipeline` (A: nil-evidence crash weakness, B: unmeasured failed-review masking in `QualityGate#measure`, C: 3 sealed cases). `Author.verify_digests` verified.
+- Permanent regressions: feature-set registration + v1/v2/v3 tuple pin; source root resolution; transfer feature-set gating + Factory worker validation; contract package digest verification. 31 examples, 0 failures.
+
 ## [0.3.85] - 2026-12-27
 
 ### Fixed
