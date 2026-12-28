@@ -27,12 +27,12 @@ RSpec.describe 'v3 enrollment effective job regression' do
     enrollment = { trial_id: trial_id, route: route }
     enrollment[:transfer_data_root] = transfer_data_root if transfer_data_root
     configured = {
-      enabled: true,
-      autonomous_build: true,
-      base_path: @root,
-      local_adoption: { enabled: true, worker_id: 'test-worker', mode: 'verified_scope' },
+      enabled:            true,
+      autonomous_build:   true,
+      base_path:          @root,
+      local_adoption:     { enabled: true, worker_id: 'test-worker', mode: 'verified_scope' },
       local_verification: { enabled: true, enrollment: enrollment, repair: {} },
-      canary_limits: { output_tokens: 65_536 }
+      canary_limits:      { output_tokens: 65_536 }
     }
     defaults = Legion::Extensions::MindGrowth.default_settings
     enrollment_class.new.build(configured: configured, defaults: defaults)

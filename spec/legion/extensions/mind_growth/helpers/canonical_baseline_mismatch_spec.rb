@@ -15,7 +15,6 @@ require 'legion/extensions/mind_growth/helpers/canonical_eval_handoff'
 require 'legion/extensions/mind_growth/helpers/spec_execution_custody'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
-require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 require 'legion/extensions/mind_growth/contract'
 
 RSpec.describe 'canonical baseline mismatch and verification recovery' do
@@ -304,56 +303,6 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
       result = second_repair.advance(parent: identity)
       expect(result).to include(success: false, reason: :repair_already_attempted)
       expect(second_repair).not_to have_received(:llm_structured)
-    end
-  end
-
-  describe 'stale evaluation record detection' do
-    it 'detects a mismatched verifier identity as stale' do
-      Dir.mktmpdir('stale-verifier') do |root|
-        root = File.realpath(root)
-        record = { binding:    { verifier: { name: 'old_verifier', source_sha256: 'x' * 64 } },
-                   evaluation: { stages: { specs: { evidence: { evidence_sha256: 'e' * 64, examples: [],
-                                                                 code_sha256: 'f' * 64,
-                                                                 counts: { errors: 0, examples: 0, failures: 0, passed: 0, pending: 0 } } } } } }
-        record_id = Digest::SHA256.hexdigest(Legion::JSON.dump(record))
-        record[:evaluation_id] = record_id
-        eval_path = File.join(root, "evaluation-record-#{record_id}.json")
-        File.write(eval_path, Legion::JSON.dump(record))
-
-        marker = { record_id: record_id, assessed: true, written_at: Time.now.to_i }
-        marker[:marker_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(marker))
-        marker_path = File.join(root, 'validated-baseline.json')
-        File.write(marker_path, Legion::JSON.dump(marker))
-
-        existing = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.send(
-          :restore_validated_baseline, path: marker_path
-        )
-        expect(existing).to include(evaluation_id: record_id)
-
-        stale = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.send(
-          :stale_evaluation_record?, root: root, existing: existing
-        )
-        expect(stale).to be(true)
-      end
-    end
-
-    it 'renames both baseline marker and dispatch marker on invalidation' do
-      Dir.mktmpdir('stale-invalidation') do |root|
-        root = File.realpath(root)
-        marker_path = File.join(root, 'validated-baseline.json')
-        dispatch_path = File.join(root, 'repair-dispatched.json')
-        File.write(marker_path, '{}')
-        File.write(dispatch_path, '{}')
-
-        Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.send(
-          :invalidate_stale_markers, root: root, marker_path: marker_path
-        )
-
-        expect(File.exist?(marker_path)).to be(false)
-        expect(File.exist?(dispatch_path)).to be(false)
-        stale_markers = Dir.glob(File.join(root, '*.stale.*'))
-        expect(stale_markers.size).to eq(2)
-      end
     end
   end
 

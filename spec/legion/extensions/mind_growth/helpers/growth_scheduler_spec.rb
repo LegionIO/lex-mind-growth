@@ -80,8 +80,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     { review_outcomes: outcomes, review_workflow: workflow, review_changes: changes }
   end
 
-  def reconcile(readers: empty_readers, root: @root, job_override: job, held_override: held)
-    scheduler.reconcile(job: job_override, root: root, held: held_override, readers: readers)
+  def reconcile(readers: empty_readers, root: @root, job_override: job, held_override: held,
+                dispositions: {}, registered_ids: nil)
+    scheduler.reconcile(job: job_override, root: root, held: held_override, readers: readers,
+                        dispositions: dispositions, registered_ids: registered_ids)
   end
 
   def weakness_id_for(owner, function, repository = '')
@@ -362,10 +364,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
   describe 'admissibility of a genuinely new failure' do
     let(:enrolled_repository) { 'LegionIO/lex-mind-growth' }
     let(:job) do
-      { canary: { source: 'operator', repository: enrolled_repository, objective: 'test' },
+      { canary:             { source: 'operator', repository: enrolled_repository, objective: 'test' },
         local_verification: { request: { mode: 'baseline', path: context_feature[:path],
                                           trial_id: 't1', run_id: 'context' },
-                              repair: { enabled: true } } }
+                              repair:  { enabled: true } } }
     end
 
     it 'keeps the closed episode blocked while admitting a failure from a different repository' do
@@ -384,7 +386,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
 
       result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_local]),
                                     review_workflow: workflow(checks: [closed_enrolled_repo, fresh_repo]),
-                                    review_changes: changes })
+                                    review_changes:  changes })
       expect(result[:success]).to be(true)
       reserved = result[:state][:reserved][:weakness]
       expect(reserved[:label]).to include('org/other')
@@ -424,10 +426,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     end
 
     let(:v3_job) do
-      { canary: { source: 'operator', repository: 'LegionIO/lex-mind-growth', objective: 'test' },
+      { canary:             { source: 'operator', repository: 'LegionIO/lex-mind-growth', objective: 'test' },
         local_verification: { request: { mode: 'baseline', path: v3_feature[:path],
                                           trial_id: 'growth-v3-e9e0f4fc71247d6d', run_id: 'context' },
-                              repair: { enabled: true } } }
+                              repair:  { enabled: true } } }
     end
 
     it 'resolves the v3 feature set from the trial_id without raising' do
@@ -437,7 +439,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       )
       distinct = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[d1 d2])
 
-      result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
+      result = reconcile(readers:      { review_outcomes: outcomes(checks: [closed_check, distinct]),
                                     review_workflow: workflow, review_changes: changes },
                          job_override: v3_job)
       expect(result[:success]).to be(true)
@@ -463,10 +465,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     it 'holds with :scheduler_state_unavailable for an unknown feature set instead of raising' do
       bad_job = { canary: {}, local_verification: { request: { mode: 'baseline', path: 'nope.rb',
                                                                 trial_id: 'growth-nonexistent', run_id: 'x' },
-                                                    repair: { enabled: true } } }
+                                                    repair:  { enabled: true } } }
       # The fallback FEATURE_SET (v1) is valid, so an unknown trial_id still works
       op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
-      result = reconcile(readers: { review_outcomes: outcomes(checks: [op]),
+      result = reconcile(readers:      { review_outcomes: outcomes(checks: [op]),
                                     review_workflow: workflow, review_changes: changes },
                          job_override: bad_job)
       expect(result[:success]).to be(true)
@@ -635,6 +637,32 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       replay = reconcile(readers: readers)
       expect(replay[:status]).to eq(:recorded)
     end
+
+    it 'wakes from awaiting_preparation when a new enrollable weakness appears' do
+      unsupported = technical_check(runner_class: foreign_owner, function: foreign_method,
+                                    failures: 5, ids: %w[f1 f2 f3 f4 f5])
+      readers_no_ready = { review_outcomes: outcomes(checks: [unsupported]),
+                           review_workflow: workflow, review_changes: changes }
+
+      # First tick: pinned unsupported, no ready work → progressed with awaiting_preparation
+      first = reconcile(readers: readers_no_ready)
+      expect(first[:status]).to eq(:progressed)
+      expect(first[:state][:reserved][:id]).to eq(foreign_weakness[:id])
+      expect(first[:state][:reserved][:awaiting_preparation]).not_to be_nil
+
+      # Second tick: replay → still recorded (no new work)
+      replay = reconcile(readers: readers_no_ready)
+      expect(replay[:status]).to eq(:recorded)
+
+      # Third tick: new enrollable weakness appears → wake and reschedule
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[r1 r2])
+      readers_with_ready = { review_outcomes: outcomes(checks: [unsupported, ready]),
+                             review_workflow: workflow, review_changes: changes }
+      woken = reconcile(readers: readers_with_ready)
+      expect(woken[:success]).to be(true)
+      expect(woken[:status]).to eq(:progressed)
+      expect(woken[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
+    end
   end
 
   # --- reader coverage ---
@@ -695,6 +723,213 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       expect(result[:success]).to be(false)
       expect(result[:status]).to eq(:no_eligible_weakness)
       expect(result[:reason]).to eq(:empty_backlog)
+    end
+  end
+
+  # --- disposition-driven scheduling ---
+
+  describe 'disposition-driven scheduling' do
+    it 'advances to the next ranked case when the higher-ranked is closed' do
+      op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 5,
+                             ids: %w[a1 a2 a3 a4 a5])
+      op_b = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[b1 b2])
+      readers = { review_outcomes: outcomes(checks: [op_a, op_b]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      expect(first[:status]).to eq(:reserved)
+      a_id = first[:state][:reserved][:id]
+      expect(first[:state][:reserved][:weakness][:label]).to include(gov_method)
+
+      dispositions = { a_id => { status: :closed, reason: :qualification_failed, reference: { id: 'x' } } }
+      second = reconcile(readers: readers, dispositions: dispositions)
+      expect(second[:success]).to be(true)
+      expect(second[:status]).to eq(:progressed)
+      expect(second[:state][:reserved][:weakness][:label]).to include(ps_method)
+
+      history = second[:state][:history]
+      expect(history.size).to eq(1)
+      expect(history.first[:weakness_id]).to eq(a_id)
+      expect(history.first[:disposition][:status]).to eq(:closed)
+      expect(history.first[:reserved]).to include(id: a_id)
+    end
+
+    it 'preserves closed disposition across restart without re-providing it' do
+      op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 5,
+                             ids: %w[a1 a2 a3 a4 a5])
+      op_b = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[b1 b2])
+      readers = { review_outcomes: outcomes(checks: [op_a, op_b]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      a_id = first[:state][:reserved][:id]
+
+      dispositions = { a_id => { status: :closed, reason: :qualification_failed, reference: { id: 'x' } } }
+      reconcile(readers: readers, dispositions: dispositions)
+
+      # Restart: no dispositions provided — B stays, A still excluded
+      replay = reconcile(readers: readers)
+      expect(replay[:status]).to eq(:recorded)
+      expect(replay[:state][:reserved][:weakness][:label]).to include(ps_method)
+
+      # Close B too — no eligible, but both are in history
+      b_id = replay[:state][:reserved][:id]
+      disp_b = { b_id => { status: :closed, reason: :tie, reference: nil } }
+      third = reconcile(readers: readers, dispositions: disp_b)
+      expect(third[:success]).to be(false)
+      expect(third[:status]).to eq(:no_eligible_weakness)
+    end
+
+    it 'held disposition defers without erasing hold file or evidence' do
+      op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 5,
+                             ids: %w[a1 a2 a3 a4 a5])
+      op_b = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[b1 b2])
+      readers = { review_outcomes: outcomes(checks: [op_a, op_b]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      a_id = first[:state][:reserved][:id]
+      held_bytes = File.binread(File.join(@root, 'successor-a-held.json'))
+
+      dispositions = { a_id => { status: :held, reason: :dispatch_pending, reference: nil } }
+      second = reconcile(readers: readers, dispositions: dispositions)
+      expect(second[:success]).to be(true)
+      expect(second[:status]).to eq(:progressed)
+      expect(second[:state][:reserved][:weakness][:label]).to include(ps_method)
+
+      # Hold file untouched
+      expect(File.binread(File.join(@root, 'successor-a-held.json'))).to eq(held_bytes)
+
+      # Deferred carries A's observation for reintroduction when hold clears
+      expect(second[:state][:deferred]).to be_an(Array)
+      expect(second[:state][:deferred].first[:id]).to eq(a_id)
+    end
+
+    it 'wakes from no-ready when transient disposition clears' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      a_id = first[:state][:reserved][:id]
+
+      # Hold via disposition → reschedule finds no other eligible → no-eligible
+      dispositions = { a_id => { status: :held, reason: :dispatch_pending, reference: nil } }
+      blocked = reconcile(readers: readers, dispositions: dispositions)
+      expect(blocked[:success]).to be(false)
+      expect(blocked[:status]).to eq(:no_eligible_weakness)
+
+      # Clear the hold (omit disposition) → A becomes eligible again
+      woken = reconcile(readers: readers)
+      expect(woken[:success]).to be(true)
+      expect(%i[reserved progressed]).to include(woken[:status])
+      expect(woken[:state][:reserved][:id]).to eq(a_id)
+    end
+
+    it 'ignores unknown disposition status' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      a_id = first[:state][:reserved][:id]
+
+      # Unknown status is filtered out — reservation stays
+      replay = reconcile(readers: readers, dispositions: { a_id => { status: :banana } })
+      expect(replay[:status]).to eq(:recorded)
+      expect(replay[:state][:reserved][:id]).to eq(a_id)
+    end
+
+    it 'records history entry with audit of prior reservation on first close' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      a_id = first[:state][:reserved][:id]
+
+      disp = { a_id => { status: :closed, reason: :test_close, reference: { id: 'ref-1' } } }
+      result = reconcile(readers: readers, dispositions: disp)
+
+      expect(result[:status]).to eq(:no_eligible_weakness)
+      state = result[:report]
+      expect(state[:history].size).to eq(1)
+      entry = state[:history].first
+      expect(entry[:weakness_id]).to eq(a_id)
+      expect(entry[:disposition][:reason]).to eq(:test_close)
+      expect(entry[:hold]).to include(reference: reference)
+      expect(entry[:reserved]).to include(id: a_id, reservation_id: a_string_matching(/\Aprep-/))
+      expect(entry[:reserved_at]).to be_a(Integer)
+    end
+  end
+
+  # --- registry-gated enrollment ---
+
+  describe 'registry-gated enrollment' do
+    it 'selects only registered weakness IDs when registered_ids is provided' do
+      op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 5,
+                             ids: %w[a1 a2 a3 a4 a5])
+      op_b = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[b1 b2])
+      readers = { review_outcomes: outcomes(checks: [op_a, op_b]),
+                  review_workflow: workflow, review_changes: changes }
+
+      b_id = weakness_id_for(ps_owner, ps_method)
+      result = reconcile(readers: readers, registered_ids: [b_id])
+      expect(result[:success]).to be(true)
+      expect(result[:state][:reserved][:id]).to eq(b_id)
+      expect(result[:state][:reserved][:weakness][:label]).to include(ps_method)
+
+      # The higher-ranked A is awaiting contract registration
+      awaiting = result[:state][:reserved][:awaiting_preparation]
+      expect(awaiting).not_to be_nil
+      a_id = weakness_id_for(gov_owner, gov_method)
+      a_entry = awaiting.find { |entry| entry[:id] == a_id }
+      expect(a_entry[:awaiting_preparation][:reason]).to eq(:awaiting_contract_registration)
+    end
+
+    it 'does not strand an in-flight reservation when registry becomes empty' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]),
+                  review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers)
+      expect(first[:status]).to eq(:reserved)
+      a_id = first[:state][:reserved][:id]
+
+      # Next tick: empty registry — active reservation unaffected
+      replay = reconcile(readers: readers, registered_ids: [])
+      expect(replay[:status]).to eq(:recorded)
+      expect(replay[:state][:reserved][:id]).to eq(a_id)
+    end
+
+    it 'wakes when a contract is registered for a previously unregistered weakness' do
+      op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 5,
+                             ids: %w[a1 a2 a3 a4 a5])
+      readers = { review_outcomes: outcomes(checks: [op_a]),
+                  review_workflow: workflow, review_changes: changes }
+
+      a_id = weakness_id_for(gov_owner, gov_method)
+
+      # First tick: no registered contracts → no eligible
+      blocked = reconcile(readers: readers, registered_ids: [])
+      expect(blocked[:success]).to be(false)
+      expect(blocked[:status]).to eq(:no_eligible_weakness)
+
+      # Contract registered → now eligible
+      woken = reconcile(readers: readers, registered_ids: [a_id])
+      expect(woken[:success]).to be(true)
+      expect(%i[reserved progressed]).to include(woken[:status])
+      expect(woken[:state][:reserved][:id]).to eq(a_id)
+    end
+
+    it 'falls back to all-enrollable behavior when registered_ids is nil' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]),
+                  review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers, registered_ids: nil)
+      expect(result[:success]).to be(true)
+      expect(result[:status]).to eq(:reserved)
     end
   end
 end

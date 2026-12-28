@@ -90,7 +90,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     ).and_return(status: :rejected, checks: {})
 
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
-    allow(verifier).to receive(:verify).and_return(baseline)
+    allow(verifier).to receive(:verify) { |read_only:, **| baseline.merge(replayed: read_only) }
 
     Legion::Extensions::MindGrowth::Helpers::LocalAdoption.record_loaded(
       result: { loaded: false, status: :baseline, pid: Process.pid, generation_id: nil,
@@ -161,12 +161,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     expect(File).to exist(File.join(trial_root, 'repair-dispatched.json'))
     marker_bytes = File.binread(File.join(trial_root, 'dispatch-marker.json'))
 
-    # Tick 3: repair marker exists — no second dispatch
+    # A marker is not a verdict. With no saved proposal, fail closed.
     expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
     result = described_class.run_growth_cycle
-    expect(result).to include(success: true)
+    expect(result).to include(success: false, status: :held, reason: :missing_dispatched_repair)
     # Dispatch marker is unchanged across ticks
     expect(File.binread(File.join(trial_root, 'dispatch-marker.json'))).to eq(marker_bytes)
+  end
+
+  it 'recovers a dispatched proposal for verification only and yields after a durable refusal' do
+    first = described_class.run_growth_cycle
+    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    parent = { kind: 'evaluation', id: first.fetch(:verification).fetch(:evaluation_id) }
+    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial
+    registered = contract.registered_contracts.find { |row| row[:weakness_id] == '709fbb0e391b39d4' }
+    request = contract.derive_job(contract: registered).dig(:local_verification, :request)
+    saved = { binding: { parent: parent, request: request }, status: 'proposed', classification: 'model_generated_repair' }
+    saved[:generation_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(saved))
+    File.binwrite(File.join(trial_root, "repair-#{parent[:id]}.json"), Legion::JSON.dump(saved))
+    File.binwrite(File.join(trial_root, 'repair-dispatched.json'), Legion::JSON.dump({ dispatched_at: 1 }))
+
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+    expect(verifier).not_to receive(:verify)
+    allow(verifier).to receive(:dispatched_refusal).and_return(nil)
+    expect(verifier).to receive(:verify_repair).once.with(parent: parent, generation_id: saved[:generation_id])
+                                               .and_return(success: false, status: :held, reason: :canonical_baseline_mismatch,
+                                                           candidate_evaluated: false, refusal_id: 'c' * 64)
+
+    expect(described_class.run_growth_cycle.dig(:verification, :candidate_evaluated)).to be(false)
+    2.times do
+      outcome = described_class.run_growth_cycle
+      expect(outcome.dig(:scheduler, :status)).to eq(:no_eligible_weakness)
+      report = outcome.dig(:scheduler, :report)
+      expect(report[:reserved]).to be_nil
+      expect(report[:history].map { |entry| entry[:disposition] }).to contain_exactly(
+        a_hash_including(reason: 'canonical_baseline_mismatch', reference: { kind: 'refusal', id: 'c' * 64 })
+      )
+    end
   end
 
   [{ success: true, status: :revision_generated }, { success: false, status: :unavailable }].each do |correction|

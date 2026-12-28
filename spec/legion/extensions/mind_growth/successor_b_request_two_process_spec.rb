@@ -61,22 +61,22 @@ RSpec.describe 'Successor B request two-process byte comparison', :growth_integr
               statements: [{ method: 'feedback_input', line: 201,
                              sha256: Digest::SHA256.hexdigest('placeholder') }] }
     {
-      canary: { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: 'a' * 40,
+      canary:  { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: 'a' * 40,
                 objective: scope[:task], comparison: 'static_public_interface',
                 files: [{ path: target, sha256: source_sha256 }] },
       request: { scope_path: '/tmp/scope.json', scope_sha256: '1' * 64, spec_path: '/tmp/spec.rb',
                  spec_sha256: '2' * 64, prelude_path: '/tmp/prelude.rb', prelude_sha256: '3' * 64,
                  suite_path: '/tmp/mapping.json', suite_sha256: '4' * 64 },
-      repair: { enabled: true, scope: scope, provider: 'vllm', instance: 'local', model: 'unit',
+      repair:  { enabled: true, scope: scope, provider: 'vllm', instance: 'local', model: 'unit',
                 seed: 1, temperature: 0.0, top_p: 1.0 },
-      cases: []
+      cases:   []
     }
   end
 
   # Run the successor builder in a forked child process and write the JSON
   # result to `output_path`. Returns the child PID for waitpid.
   def fork_successor_build(output_path:, snapshot:, source_root:, policy:, settings_overlay:)
-    pid = fork do
+    fork do
       # Isolate: the child must rebuild everything from scratch
       loaded = build_loaded(snapshot: snapshot, source_root: source_root)
       Legion::Settings.with_overlay(extensions: { mind_growth: settings_overlay }) do
@@ -89,19 +89,19 @@ RSpec.describe 'Successor B request two-process byte comparison', :growth_integr
     ensure
       exit!(0)
     end
-    pid
   end
 
   # RSpec mocks don't cross fork. Use singleton stubs instead.
   def allow_mocks_in_child(snapshot:, loaded:)
-    reference = snapshot[:reference]
     helpers::LocalAdoption.define_singleton_method(:loaded) { loaded }
     adoption = helpers::LocalAdoption.new
-    adoption.define_singleton_method(:snapshot) { |reference:, current:| snapshot if reference == snapshot[:reference] }
+    adoption.define_singleton_method(:snapshot) { |reference:, current:| snapshot if current && reference == snapshot[:reference] }
     helpers::LocalAdoption.define_singleton_method(:new) { adoption }
 
     reader = helpers::CandidateVerification.new
     reader.define_singleton_method(:verified) do |verification_id:|
+      next unless verification_id == loaded[:verification_id]
+
       { binding: { request: { trial_id: 'producer', run_id: 'first' } } }
     end
     reader.define_singleton_method(:valid_request?) { |**| true }
@@ -140,7 +140,7 @@ RSpec.describe 'Successor B request two-process byte comparison', :growth_integr
     # Control uses the same policy template so the assignment is constant
     control_policy = build_policy(target: feedback_target, source_sha256: control_snapshot[:source_digests][feedback_target])
 
-    settings_overlay = { base_path: @root,
+    settings_overlay = { base_path:      @root,
                          local_adoption: { enabled: true, worker_id: reference[:worker_id],
                                            mode: 'verified_scope', feature_set: 'mind_growth_context_v1' } }
 
@@ -157,8 +157,8 @@ RSpec.describe 'Successor B request two-process byte comparison', :growth_integr
                                    local_adoption: settings_overlay[:local_adoption].merge(worker_id: control_reference[:worker_id])
                                  ))
     # Wait for both children
-    ::Process.waitpid(pid_w)
-    ::Process.waitpid(pid_c)
+    Process.waitpid(pid_w)
+    Process.waitpid(pid_c)
 
     worker_result = Legion::JSON.load(File.binread(worker_path))
     control_result = Legion::JSON.load(File.binread(control_path))
@@ -191,7 +191,7 @@ RSpec.describe 'Successor B request two-process byte comparison', :growth_integr
     expect(worker_only_fields).not_to be_empty
     worker_only_fields.each do |key, value|
       expect(control_bytes).not_to include(Legion::JSON.dump(value)),
-        "worker-only field #{key} is already present in the control request bytes"
+                                   "worker-only field #{key} is already present in the control request bytes"
     end
 
     # (d) Restoring the control removes the worker's extra information

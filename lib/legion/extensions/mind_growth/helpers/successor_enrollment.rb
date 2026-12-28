@@ -116,6 +116,45 @@ module Legion
             continuation(job: job, root: root)
           end
 
+          # A dispatch records consumption of the generator slot, not a verdict.
+          # Recover only the identity. CandidateVerification authenticates the
+          # saved proposal, admission, parent and review lock before proceeding.
+          def self.dispatched_repair(root:, request:, evaluation_id:, **)
+            id = evaluation_id
+            return unless id.is_a?(String) && id.match?(/\A[0-9a-f]{64}\z/)
+
+            repair = read_episode_file(root: root, name: "repair-#{id}.json")
+            parent = { kind: 'evaluation', id: id }
+            return unless repair in { status: 'proposed', classification: 'model_generated_repair', generation_id: String => generation_id }
+            return unless repair.dig(:binding, :parent) == parent && repair.dig(:binding, :request) == request
+            return unless generation_id == Digest::SHA256.hexdigest(new.json_dump(repair.except(:generation_id)))
+
+            { parent: parent, generation_id: generation_id, parent_record_sha256: repair.dig(:binding, :parent_record_sha256) }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, TypeError => e
+            new.handle_exception(e, level: :warn, operation: :read_dispatched_repair)
+            nil
+          end
+
+          def self.hold_refused_review(root:, verification:, **)
+            return unless verification in { success: false, status: :held, reason: :canonical_baseline_mismatch,
+                                            candidate_evaluated: false, refusal_id: String => id }
+            return unless id.match?(/\A[0-9a-f]{64}\z/)
+
+            persist_episode_hold(root: root, reason: verification[:reason], reference: { kind: 'refusal', id: id })
+          end
+
+          def self.recorded_disposition(root:, **)
+            episode = read_episode_file(root: root, name: EPISODE_HELD)
+            return unless episode in { success: false, status: 'held', reason: String => reason }
+
+            closed = %w[continuation_rejected recovery_attempts_exhausted].include?(reason) &&
+                     (episode[:reference] in { kind: 'repair' | 'verification', id: String, record_sha256: String })
+            { status: closed ? :closed : :held, reason: reason, reference: episode[:reference] }
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            new.handle_exception(e, level: :warn, operation: :read_trial_disposition)
+            { status: :held, reason: :successor_episode_unavailable }
+          end
+
           def self.rejected_record(root:, request:)
             codec = new
             paths = Dir.glob(File.join(root, 'verification-record-*.json'))

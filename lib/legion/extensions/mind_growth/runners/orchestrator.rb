@@ -287,31 +287,51 @@ module Legion
             end
           end
 
-          # A held trial stays closed and immutable. The scheduler reconciles
-          # fresh reader evidence, frees the slot exactly once by reserving
-          # the next eligible weakness, and returns the recorded state on
-          # replay, restart or duplicate delivery. The dispatch then runs
-          # only the reserved weakness while its contract is independently
-          # validated, carrying the reservation identity into the trial.
+          # Decisions stay scoped to the dispatch that earned them. A refused
+          # child frees the slot without becoming a rejection or a fresh attempt.
           def reconcile_held_baseline(trace:, job:, root:, held:)
             readers = {
               review_outcomes: Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes,
               review_workflow: Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow,
               review_changes:  Legion::Extensions::MindGrowth::Runners::Monitor.review_changes
             }
+            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
+            dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
             scheduler = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reconcile(
-              job: job, root: root, held: held, readers: readers
+              job: job, root: root, held: held, readers: readers, dispositions: dispositions,
+              registered_ids: contracts.map { |contract| contract.fetch(:weakness_id) }
             )
             trace[:steps] << scheduler.merge(step: :growth_scheduler)
+            if scheduler[:status] == :no_eligible_weakness
+              trace[:completed_at] = Time.now.utc
+              log.debug "operation=run_growth_reactor status=waiting reason=#{scheduler[:reason]} deferred=#{dispositions.size}"
+              return { success: true, status: :recorded, scheduler: scheduler, trace: trace }
+            end
             return terminal_reactor_rejection(trace: trace, reason: scheduler[:reason]).merge(scheduler: scheduler) unless scheduler[:success] == true
 
-            handoff = run_validated_contract(trace: trace, root: root, state: scheduler[:state])
+            handoff = run_validated_contract(trace: trace, root: root, state: scheduler[:state], contracts: contracts)
             return handoff if handoff
 
             log.info "operation=run_growth_reactor status=#{scheduler[:status]} " \
                      "weakness=#{scheduler.dig(:state, :reserved, :id)} " \
                      "reservation_id=#{dispatch_reservation_id(state: scheduler[:state])} hold=#{held[:reason]}"
             { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
+          end
+
+          def trial_dispositions(contracts:, root:, reference:)
+            contracts.each_with_object({}) do |contract, result|
+              id = contract.fetch(:weakness_id)
+              path = File.join(File.dirname(root), "validated-#{id}")
+              marker = read_dispatch_marker(root: path)
+              next unless marker && marker[:workspace] == path && marker[:parent] == reference &&
+                          marker[:contract] == contract.slice(:trial_id, :weakness_id, :feature_set) &&
+                          marker[:reservation_id] == Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reservation_id(
+                            reference: reference, weakness_id: id
+                          )
+
+              disposition = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.recorded_disposition(root: path)
+              result[id] = disposition if disposition
+            end
           end
 
           # Registry-driven execution, bound to the scheduler's reservation.
@@ -323,8 +343,8 @@ module Legion
           # work. A reserved weakness without an executable contract is
           # awaiting preparation: the reason is recorded and no substitute
           # weakness is dispatched in its place.
-          def run_validated_contract(trace:, root:, state:)
-            lookup = reserved_contract(state: state)
+          def run_validated_contract(trace:, root:, state:, contracts:)
+            lookup = reserved_contract(state: state, contracts: contracts)
             return awaiting_preparation(trace: trace, state: state, reason: lookup[:reason]) unless lookup[:contract]
 
             selection = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.eligible_contract(
@@ -365,10 +385,9 @@ module Legion
           # Look up the registered contract matching the scheduler's
           # reservation. Returns { contract: <match> } on success, or
           # { contract: nil, reason: <symbol> } when no match exists.
-          def reserved_contract(state:)
+          def reserved_contract(state:, contracts:)
             reserved = state.is_a?(Hash) ? state[:reserved] : nil
             reserved = nil unless reserved.is_a?(Hash) && reserved[:id].is_a?(String)
-            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
             return { contract: nil, reason: :no_registered_contracts } if contracts.empty?
 
             contract = reserved && contracts.find { |c| c[:weakness_id] == reserved[:id] }
@@ -377,13 +396,8 @@ module Legion
             { contract: contract }
           end
 
-          # The validated trial runs against the unmodified parent using the
-          # same Contract::Validation#baseline path that produced the
-          # validation receipt (stages GROWTH_CANDIDATE_A, runs rspec as a
-          # subprocess). The result is persisted create-once; a restart
-          # replays the saved baseline. When the replayed baseline shows
-          # the fault, the repair fires via the existing native-correction
-          # path under the enrolled settings overlay.
+          # The preflight controls are not the measured parent. Use Eval's
+          # canonical child for both the measured baseline and its replay.
           def run_validated_trial(trace:, job:, contract:, root:)
             continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resumed_or_held(
               job: job, root: root,
@@ -400,35 +414,34 @@ module Legion
                                                                        canary_limits: { max_revisions: contract.dig(:limits, :max_revisions) || 1,
                                                                                         output_tokens: contract.dig(:limits, :output_tokens) || 65_536 } } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
-                snapshot = { request:      settings[:local_verification][:request],
-                             scope:        json_load(json_dump(settings[:canary])),
-                             runner_scope: json_dump(settings[:canary]),
-                             policy:       { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                                             review:     Legion::Settings.dig(:extensions, :eval, :review) || {} },
-                             limits:       settings[:canary_limits].dup,
-                             repair:       settings[:local_verification][:repair] }
+                request = settings[:local_verification][:request]
+                return resume_dispatched_repair(trace: trace, root: root, request: request) if File.exist?(File.join(root, 'repair-dispatched.json'))
+
                 baseline = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.run_baseline(
-                  contract: enriched, binding_snapshot: snapshot
+                  contract: enriched, request: request
                 )
                 trace[:steps] << baseline.merge(step: :validated_baseline)
                 log.info "operation=run_validated_contract step=baseline status=#{baseline[:status]} " \
                          "assessment=#{baseline[:assessment_status]} replayed=#{baseline[:replayed]} root=#{root}"
 
-                # The contract gates the repair; check the baseline result
-                # directly. The repair-dispatched marker enforces
-                # max_revisions: 1 — written AFTER a successful advance so
-                # a failed advance does not permanently block the dispatch.
-                repairable = baseline[:success] == true && baseline[:replayed] == true &&
-                             baseline[:status].to_s == 'baseline_recorded' && baseline[:assessment_status].to_s == 'failed'
-                repair_marker = File.join(root, 'repair-dispatched.json')
-                if repairable && !File.exist?(repair_marker)
-                  result = run_native_correction(trace: trace, baseline: baseline)
-                  return result
-                end
+                return run_native_correction(trace: trace, baseline: baseline) if repairable_baseline_replay?(baseline: baseline)
 
                 verification_response(trace: trace, verification: baseline)
               end
             end
+          end
+
+          def resume_dispatched_repair(trace:, root:, request:)
+            evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root)
+            pending = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.dispatched_repair(
+              root: root, request: request, evaluation_id: evaluation_id
+            )
+            unless pending
+              log.warn "operation=resume_dispatched_repair status=held reason=missing_dispatched_repair root=#{root}"
+              return { success: false, status: :held, reason: :missing_dispatched_repair, trace: trace }
+            end
+
+            verify_native_correction(trace: trace, parent: pending[:parent], correction: pending.merge(replayed: true))
           end
 
           def run_reactor_resume(trace:, growth:, selection:, root:)
@@ -599,6 +612,7 @@ module Legion
             end
 
             correction = correction.except(:generation)
+            log.info "operation=run_native_correction evaluation=#{evaluation_id} status=#{correction[:status]} reason=#{correction[:reason]}"
             unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
               return verification_response(trace: trace, verification: correction, step: :local_correction)
             end
@@ -625,11 +639,16 @@ module Legion
             end
 
             trace[:steps] << correction.merge(step: :local_correction)
-            verification = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify_repair(
-              parent: parent, generation_id: generation_id
-            )
+            verifier = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
+            verification = verifier.dispatched_refusal(root: settings[:base_path], **correction) if correction[:replayed]
+            verification ||= verifier.verify_repair(parent: parent, generation_id: generation_id)
             unless verification.is_a?(Hash) && [true, false].include?(verification[:success])
               raise ArgumentError, 'native correction verification must return an explicit success result'
+            end
+
+            log.info "operation=verify_native_correction generation=#{generation_id} status=#{verification[:status]} reason=#{verification[:reason]}"
+            if verification[:reason] == :canonical_baseline_mismatch
+              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.hold_refused_review(root: settings[:base_path], verification: verification)
             end
 
             verification_response(trace: trace, verification: verification)

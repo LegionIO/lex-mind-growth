@@ -4,6 +4,7 @@ require 'spec_helper'
 require 'tmpdir'
 require 'fileutils'
 require 'legion/extensions/eval'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, 'canonical baseline enrollment' do
   around do |example|
@@ -56,6 +57,60 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
       growth = { enabled: true, autonomous_build: true, base_path: @root, local_verification: { enabled: true, request: @request } }
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }, codegen: { self_generate: { validation: { run_specs: true, llm_review: true } } }) do
         example.run
+      end
+    end
+  end
+
+  context 'when the scheduler binds a validated contract' do
+    let(:trial) { Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial }
+    let(:contract) { { trial_root: @root, trial_id: @request[:trial_id], weakness: { path: @target } } }
+
+    it 'records the real child output and loader that independent parent replay measures' do
+      expect(Legion::LLM).not_to receive(:structured)
+      result = trial.run_baseline(contract: contract, request: @request)
+      expect(result).to include(success: true, assessment_status: :failed, replayed: false, approved: false)
+      proof = described_class.new.execution_evidence(kind: 'evaluation', id: result.fetch(:evaluation_id))
+      stage = proof.dig(:execution, :stages, :specs)
+      expect(stage[:output]).to eq('1 example, 1 failure')
+      expect(stage.dig(:evidence, :pid)).not_to eq(Process.pid)
+      snapshot = { target_path: @target, readonly_sources: { @context => { source: @readonly, sha256: Digest::SHA256.hexdigest(@readonly) } },
+                   setup: { source: File.read(@request[:prelude_path]), sha256: @request[:prelude_sha256] },
+                   child_settings: { extensions: { mind_growth: { local_adoption: { enabled: false } } } } }
+      runner = Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: snapshot)
+      evaluator = Legion::Extensions::Eval::Client.new(spec_runner: runner, measured_review_context: true)
+      actual = evaluator.evaluate_behavior(code: @source, spec_code: File.read(@request[:spec_path]))
+      handoff = Legion::Extensions::MindGrowth::Helpers::CanonicalEvalHandoff.new
+      expect(handoff.matches_before?(actual: actual, expected: proof[:execution])).to be(true)
+
+      expect(Legion::Extensions::Eval::Client).not_to receive(:new)
+      expect(trial.run_baseline(contract: contract, request: @request)).to eq(result.merge(replayed: true))
+    end
+
+    it 'refuses a stale evaluation identity without moving the spent dispatch' do
+      expect(trial.run_baseline(contract: contract, request: @request)[:success]).to be(true)
+      marker = { record_id: 'a' * 64, assessed: true, written_at: 1 }
+      marker[:marker_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(marker))
+      path = File.join(@root, trial::BASELINE_RECORD)
+      File.unlink(path)
+      File.write(path, Legion::JSON.dump(marker))
+      dispatch = File.join(@root, 'repair-dispatched.json')
+      File.write(dispatch, '{}')
+      expect(trial.run_baseline(contract: contract, request: @request)).to include(success: false, reason: :stale_validated_baseline)
+      expect(File.read(dispatch)).to eq('{}')
+      expect(trial.baseline_record_id(root: @root)).to eq(marker[:record_id])
+    end
+
+    %w[repair-dispatched.json successor-a-held.json].each do |name|
+      it "never starts a new measurement over #{name} when the marker is missing" do
+        File.write(File.join(@root, name), '{}')
+        expect(Legion::Extensions::Eval::Client).not_to receive(:new)
+        expect(trial.run_baseline(contract: contract, request: @request)).to include(success: false, reason: :missing_validated_baseline)
+      end
+    end
+
+    it 'refuses to cross a trial identity or workspace boundary' do
+      [contract.merge(trial_id: 'other'), contract.merge(trial_root: @source_root)].each do |other|
+        expect(trial.run_baseline(contract: other, request: @request)).to include(success: false, reason: :invalid_validated_baseline)
       end
     end
   end

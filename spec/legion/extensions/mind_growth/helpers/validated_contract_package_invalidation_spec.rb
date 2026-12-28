@@ -65,6 +65,40 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial, 
     expect(Dir[File.join(@dir, 'validated-*.stale.*')].size).to eq(1)
   end
 
+  it 'refuses to supersede a spent trial root that contains repair or verification artifacts' do
+    run_root = File.join(@dir, 'run')
+    FileUtils.mkdir_p(run_root)
+
+    first_contract = contract_with_manifest("package v1\n")
+    first = helper.bind_trial(contract: first_contract, run_root: run_root)
+    expect(first).to include(success: true, existing: false)
+
+    # Simulate a spent trial: add a repair attempt artifact
+    File.write(File.join(first[:path], 'repair-attempt-deadbeef.json'), '{}')
+
+    second_contract = contract_with_manifest("package v2\n")
+    result = helper.bind_trial(contract: second_contract, run_root: run_root)
+    expect(result).to include(success: false, reason: :trial_binding_mismatch)
+    expect(Dir[File.join(@dir, 'validated-*.stale.*')]).to be_empty
+  end
+
+  it 'refuses to supersede a spent trial root that contains a verification record' do
+    run_root = File.join(@dir, 'run')
+    FileUtils.mkdir_p(run_root)
+
+    first_contract = contract_with_manifest("package v1\n")
+    first = helper.bind_trial(contract: first_contract, run_root: run_root)
+    expect(first).to include(success: true, existing: false)
+
+    # Simulate a spent trial: add a verification record
+    File.write(File.join(first[:path], "verification-record-#{'a' * 64}.json"), '{}')
+
+    second_contract = contract_with_manifest("package v2\n")
+    result = helper.bind_trial(contract: second_contract, run_root: run_root)
+    expect(result).to include(success: false, reason: :trial_binding_mismatch)
+    expect(Dir[File.join(@dir, 'validated-*.stale.*')]).to be_empty
+  end
+
   it 'still fails without invalidating when the binding is corrupted rather than superseded' do
     run_root = File.join(@dir, 'run')
     FileUtils.mkdir_p(run_root)

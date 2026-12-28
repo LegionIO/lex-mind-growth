@@ -91,16 +91,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
     let(:v3_context_path) { v3_features.fetch('context')[:path] }
     let(:v3_selected_baseline) do
       { feature_set: 'mind_growth_context_v3',
-        authorities: { v3_context_path => { kind: 'verified', verification_id: 'd' * 64 },
+        authorities: { v3_context_path                      => { kind: 'verified', verification_id: 'd' * 64 },
                        v3_features.fetch('feedback')[:path] => { kind: 'baseline' } } }
     end
 
     def v3_proof
       parent_hash.merge(
-        request: request,
-        repair:  { provider: 'local', model: 'unit' }.merge(scope: scope),
-        sources: { 'target.rb' => source },
-        limits:  { input_bytes: 4096 },
+        request:           request,
+        repair:            { provider: 'local', model: 'unit' }.merge(scope: scope),
+        sources:           { 'target.rb' => source },
+        limits:            { input_bytes: 4096 },
         selected_baseline: v3_selected_baseline
       )
     end
@@ -135,7 +135,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
     end
 
     it 'rejects an input-state pair that also changed the location file (ambiguous)' do
-      g0 = v3_admission(role: :g0)
+      v3_admission(role: :g0)
       g1_mechanism = v3_admission(role: :g1)[:input_mechanism]
       g1_mechanism[:location_input][:sha256] = sha('different-file')
       g1 = v3_admission(role: :g1).merge(input_mechanism: g1_mechanism)
@@ -155,13 +155,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
 
       def v3_obligation_proof
         parent_hash.merge(
-          request: request,
-          repair:  { provider: 'local', model: 'unit' }.merge(scope: v3_scope_with_obligations),
-          sources: { 'target.rb' => source },
-          limits:  { input_bytes: 4096 },
+          request:           request,
+          repair:            { provider: 'local', model: 'unit' }.merge(scope: v3_scope_with_obligations),
+          sources:           { 'target.rb' => source },
+          limits:            { input_bytes: 4096 },
           selected_baseline: v3_selected_baseline,
-          scope:   v3_scope_with_obligations,
-          execution: v3_evidence
+          scope:             v3_scope_with_obligations,
+          execution:         v3_evidence
         )
       end
 
@@ -174,9 +174,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
         g1_input = { statement: 'item.size', retained_checks: %w[one two],
                      counterexample: { source: 'independent', obligations: obligations } }
         g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
-                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g0_input)))
         g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
-                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g1_input)))
         # Re-bind output_sha256 to the new input
         g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
         g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
@@ -191,9 +191,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
         g1_input = { statement: 'item.size', retained_checks: %w[one two],
                      counterexample: { source: 'independent', obligations: wrong } }
         g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
-                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g0_input)))
         g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
-                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g1_input)))
         g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
         g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
         g1[:input_mechanism][:request_input][:output_sha256] = g1[:input_sha256]
@@ -206,9 +206,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
         g1_input = { statement: 'item.size', retained_checks: %w[one two],
                      counterexample: { source: 'tampered', obligations: obligations } }
         g0 = v3_admission(role: :g0).merge(comparison_input: Legion::JSON.dump(g0_input),
-                                            input_sha256: sha(Legion::JSON.dump(g0_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g0_input)))
         g1 = v3_admission(role: :g1).merge(comparison_input: Legion::JSON.dump(g1_input),
-                                            input_sha256: sha(Legion::JSON.dump(g1_input)))
+                                           input_sha256:     sha(Legion::JSON.dump(g1_input)))
         g0[:input_mechanism][:request_input][:output_sha256] = g0[:input_sha256]
         g0[:input_mechanism][:location_input][:output_sha256] = g0[:input_sha256]
         g1[:input_mechanism][:request_input][:output_sha256] = g1[:input_sha256]

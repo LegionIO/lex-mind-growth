@@ -1531,6 +1531,16 @@ must retain the same context identity. Without the option, input is unchanged.
 The closed shape is `{ path:, source_sha256:, selector: { method:, line:, sha256: },
 span: { first_line:, last_line: }, excerpt_sha256: }`. The path and selector must
 already belong to the repair scope; the span must identify the full method.
+Only literal `nil` keyword defaults on the target method are permitted. Positional
+defaults, block defaults, other expressions and nested definitions are excluded.
+
+For registered trials, the control probes establish eligibility. The canonical
+Eval child measures the repair parent separately. A dispatch marker consumes
+the generation slot, not the verdict: the next cycle can restore the saved
+proposal for verification without dispatching the generator again. A refused
+baseline replay remains unassessed. The scheduler retains its reference and
+original reservation in `growth-scheduler.json` and considers other registered
+work on subsequent ticks.
 
 The next cycle restores that exact proposal and independently grades it using
 the same frozen inputs. Replays reuse the records without another model call

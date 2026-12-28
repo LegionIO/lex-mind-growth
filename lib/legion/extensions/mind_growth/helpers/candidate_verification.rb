@@ -604,7 +604,7 @@ module Legion
 
           def review_policy
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                      review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
+                      review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }
             json_load(json_dump(value))
           end
 

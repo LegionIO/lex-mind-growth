@@ -42,8 +42,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TaskMethodContext do
     invalid.each { |value| expect(described_class.new.build(**arguments, grant: value)).to be_nil }
   end
 
-  it 'refuses parameter defaults anywhere in the approved region' do
+  it 'preserves the complete pinned method when its optional keywords default to literal nil' do
+    text = source.sub('build(input)', 'build(input: nil, work_item: nil, **, &review)')
+    arguments = inputs(text: text)
+    expect(described_class.new.build(**arguments)).to eq(arguments[:grant].merge(excerpt: text.lines[1..4].join.chomp))
+  end
+
+  it 'refuses values, expressions and defaults outside the method keyword list' do
     variants = [source.sub('build(input)', 'build(input = :private_default)'),
+                source.sub('build(input)', 'build(input = nil)'),
+                source.sub('build(input)', 'build(input, option: private_reader)'),
+                source.sub('build(input)', 'build(input, option: :nil)'),
+                source.sub("    data\n", "    input.each do |entry: nil|\n      entry\n    end\n    data\n"),
                 source.sub('build(input)', 'build(input, option: :private_default)'),
                 source.sub("    data\n", "    input.each do |entry = :private_default|\n      entry\n    end\n    data\n")]
     variants.each { |text| expect(described_class.new.build(**inputs(text: text))).to be_nil }

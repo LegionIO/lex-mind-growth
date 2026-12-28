@@ -189,6 +189,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
     expect(refusal.dig(:actual_before, :stages, :specs)).to include(passed: true)
     expect(refusal).not_to have_key(:verification_id)
     expect(verify_child(parent, child)).to include(refusal_id: result[:refusal_id], replayed: true)
+
+    # The enrolled verifier persists the binding digest in its exclusive
+    # review lock. A fresh worker must consume a refusal even after source drift.
+    lock = File.join(@root, "repair-verification-#{child[:generation_id]}.json.lock")
+    File.write(lock, refusal[:binding_sha256])
+    File.write(File.join(@request[:source_root], path), changed)
+    identity = { root: @root, parent: parent, generation_id: child[:generation_id], parent_record_sha256: sha(original) }
+    expect(described_class.new.dispatched_refusal(**identity)).to include(
+      success: false, approved: false, candidate_evaluated: false, refusal_id: result[:refusal_id], replayed: true
+    )
+    File.write(lock, 'a' * 64)
+    expect(described_class.new.dispatched_refusal(**identity)).to include(success: false, reason: :stale_canonical_before_refusal)
     expect(File.binread(parent_path)).to eq(original)
     expect(@calls.size).to eq(1)
   end

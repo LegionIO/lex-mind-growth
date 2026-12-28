@@ -4,10 +4,12 @@ require 'digest/sha2'
 require 'fileutils'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/settings/helper'
 
 require 'legion/extensions/mind_growth/contract'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
+require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/successor_enrollment'
 
 module Legion
@@ -26,6 +28,7 @@ module Legion
           include Legion::JSON::Helper
           extend Legion::JSON::Helper
           include Legion::Logging::Helper
+          extend Legion::Settings::Helper
 
           CONTROLS = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::CONTROLS
           GEM_ROOT = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::ROOT
@@ -269,10 +272,12 @@ module Legion
                 return { success: true, path: trial_root, binding: binding, existing: true }
               end
 
-              # The contract package changed under a bound trial: the bound
-              # trial measured a superseded package, so its artifacts cannot
-              # be valid for the new package. Invalidate the whole trial root
-              # create-once style and fall through to a fresh binding.
+              # Only an unused binding can be superseded. Moving an active
+              # workspace would also move its reservation and attempt history.
+              if Dir.each_child(trial_root).any? { |name| name != 'trial-binding.json' }
+                return { success: false, reason: :trial_binding_mismatch, path: trial_root }
+              end
+
               File.rename(trial_root, "#{trial_root}.stale.#{Time.now.to_i}")
               FileUtils.mkdir_p(trial_root, mode: 0o700)
             end
@@ -506,240 +511,64 @@ module Legion
 
           BASELINE_RECORD = 'validated-baseline.json'
 
-          # Run the v2 A spec against the parent bytes via the proven
-          # Contract::Validation#baseline mechanism (stages
-          # GROWTH_CANDIDATE_A, runs rspec as a subprocess). The result is
-          # persisted create-once as both a local marker AND a standard
-          # evaluation-record so the native-correction path (CandidateRepair)
-          # can read the parent via execution_evidence. A restart replays
-          # the saved marker.
-          def self.run_baseline(contract:, binding_snapshot: nil)
-            root = contract[:trial_root]
-            marker_path = File.join(root, BASELINE_RECORD)
-            existing = restore_validated_baseline(path: marker_path)
-            if existing
-              return existing unless stale_evaluation_record?(root: root, existing: existing)
+          # Gate controls prove the package is eligible, not what Eval measured.
+          # The native verifier owns both the measurement and the immutable
+          # archive. A marker only pins its ID; replay must never run the child.
+          def self.run_baseline(contract:, request:, **)
+            root = contract.fetch(:trial_root)
+            return baseline_refused(reason: :invalid_validated_baseline) unless baseline_request_matches?(contract: contract, request: request)
 
-              invalidate_stale_markers(root: root, marker_path: marker_path)
+            path = File.join(root, BASELINE_RECORD)
+            if File.exist?(path) || File.symlink?(path)
+              recorded_id = baseline_record_id(root: root)
+              return baseline_refused(reason: :invalid_validated_baseline) unless recorded_id
+            elsif Dir.each_child(root).any? { |name| name.start_with?('repair-', 'verification-', 'successor-', "#{BASELINE_RECORD}.") }
+              return baseline_refused(reason: :missing_validated_baseline)
             end
 
-            produce_fresh_baseline(contract: contract, marker_path: marker_path, binding_snapshot: binding_snapshot)
-          end
-
-          def self.stale_evaluation_record?(root:, existing:)
-            eval_path = File.join(root, "evaluation-record-#{existing[:evaluation_id]}.json")
-            return true unless File.file?(eval_path)
-
-            record = json_load(File.binread(eval_path))
-            reason = stale_verifier_reason(record: record) || stale_evidence_reason(record: record)
-            new.log.warn "DIAG stale_evaluation_record: eval_id=#{existing[:evaluation_id]&.slice(0, 16)} reason=#{reason}" if reason
-            !reason.nil?
-          end
-
-          def self.stale_verifier_reason(record:)
-            verifier = record.dig(:binding, :verifier) || {}
-            expected = verifier_binding
-            return nil if verifier[:name] == expected[:name] &&
-                          verifier.dig(:runner, :path) == expected.dig(:runner, :path) &&
-                          verifier.dig(:source_snapshot, :path) == expected.dig(:source_snapshot, :path)
-
-            'wrong_verifier_identity'
-          end
-
-          def self.stale_evidence_reason(record:)
-            evidence = record.dig(:evaluation, :stages, :specs, :evidence)
-            return 'wrong_evidence_format' unless evidence.is_a?(Hash) && evidence.key?(:evidence_sha256) &&
-                                                  evidence.key?(:examples) && evidence[:examples].is_a?(Array) &&
-                                                  evidence.key?(:code_sha256) && evidence[:counts].is_a?(Hash) &&
-                                                  evidence[:counts].keys.sort == %i[errors examples failures passed pending]
-
-            nil
-          end
-
-          def self.invalidate_stale_markers(root:, marker_path:)
-            ts = Time.now.to_i
-            File.rename(marker_path, "#{marker_path}.stale.#{ts}") if File.file?(marker_path)
-            repair_marker = File.join(root, 'repair-dispatched.json')
-            File.rename(repair_marker, "#{repair_marker}.stale.#{ts}") if File.file?(repair_marker)
-          end
-
-          def self.produce_fresh_baseline(contract:, marker_path:, binding_snapshot:)
-            root = contract[:trial_root]
-            weakness = contract[:weakness]
-            package = contract[:package_path]
-            control = contract[:manifest].fetch(contract[:role].to_sym)
-            parent_bytes = File.binread(File.join(contract[:gem_root], weakness[:path]))
-            a_spec = File.binread(File.join(package, control[:spec_file][:path]))
-
-            validator = Legion::Extensions::MindGrowth::Contract::Validation.new
-            result = validator.baseline(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root])
-            assessed = result[:status] == :reproduced
-
-            record = build_evaluation_record(contract: contract, parent_bytes: parent_bytes,
-                                             result: result, binding_snapshot: binding_snapshot || {})
-            write_evaluation_record(root: root, record: record)
-            write_baseline_marker(path: marker_path, record_id: record[:evaluation_id], assessed: assessed)
-
-            { success: assessed, status: :baseline_recorded,
-              assessment_status: assessed ? :failed : :unassessed,
-              evaluation_id: record[:evaluation_id], replayed: false,
-              qualified: false, approved: false }
-          end
-
-          def self.build_evaluation_record(contract:, parent_bytes:, result:, binding_snapshot:)
-            request = binding_snapshot[:request] || {}
-            if request[:source_layout] == 'canonical' && request.key?(:verification_dependencies_path)
-              source_snapshot_digests = build_canonical_source_snapshot_digests(request:      request,
-                                                                                parent_bytes: parent_bytes)
-            end
-            sources = { contract[:weakness][:path] => parent_bytes }
-            digests = sources.transform_values { |v| Digest::SHA256.hexdigest(v) }
-            checks = result[:checks] || {}
-            fail_count = checks.values.count { |s| s.to_s == 'failed' }
-            evidence = evaluation_evidence(request: request, parent_bytes: parent_bytes, result: result,
-                                           checks: checks, source_snapshot_digests: source_snapshot_digests)
-
-            specs = { passed: fail_count.zero?, exit_code: result[:exit_code],
-                      output: "#{checks.size} examples, #{fail_count} failures",
-                      evidence: evidence }
-
-            binding_hash = { request:             request,
-                             scope:               binding_snapshot[:scope] || {},
-                             runner_scope_sha256: Digest::SHA256.hexdigest(binding_snapshot[:runner_scope] || ''),
-                             source_digests:      digests,
-                             policy:              binding_snapshot[:policy] || {},
-                             limits:              binding_snapshot[:limits] || contract[:limits],
-                             repair:              binding_snapshot[:repair] || {},
-                             verifier:            verifier_binding }
-            if request[:source_layout] == 'canonical'
-              snapshot_source_digests = source_snapshot_digests&.dig(:source_snapshot, :source_digests)
-              binding_hash[:source_snapshot] = { target_path: request[:path], raw_target_sha256: digests[request[:path]],
-                                                 raw_target_bytes: parent_bytes.bytesize, source_digests: snapshot_source_digests || digests,
-                                                 setup_sha256: request[:prelude_sha256] }
-            end
-
-            record = { binding: binding_hash, classification: 'independent_baseline', input_sources: sources,
-                       evaluation: { stages: { specs: specs }, passed: specs[:passed] },
-                       counts: { examples: checks.size, failures: fail_count, pending: 0 },
-                       execution_custody: { passed: true, pid: ::Process.pid } }
-            record[:evaluation_id] = Digest::SHA256.hexdigest(json_dump(record))
-            record
-          end
-
-          def self.evaluation_evidence(request:, parent_bytes:, result:, checks:, source_snapshot_digests:, **)
-            failed = checks.values.count { |status| status.to_s == 'failed' }
-            spec_sha256 = request[:spec_sha256] || ''
-            evidence = { pid: ::Process.pid, exit_code: result[:exit_code],
-                         code_sha256: Digest::SHA256.hexdigest(parent_bytes), spec_sha256: spec_sha256,
-                         report_sha256: Digest::SHA256.hexdigest(json_dump(checks)),
-                         counts: { examples: checks.size, failures: failed, passed: checks.size - failed, pending: 0, errors: 0 },
-                         examples: evaluation_examples(checks: checks, suite_path: request[:suite_path], spec_sha256: spec_sha256) }
-            evidence[:source_snapshot] = source_snapshot_digests[:source_snapshot] if source_snapshot_digests
-            evidence[:evidence_sha256] = Digest::SHA256.hexdigest(json_dump(evidence))
-            evidence
-          end
-
-          def self.evaluation_examples(checks:, suite_path:, spec_sha256:, **)
-            suite_rows = load_required_checks(suite_path: suite_path)
-            checks.map do |rspec_id, status|
-              index = extract_example_index(value: rspec_id)
-              row = suite_rows&.find { |item| extract_example_index(value: item[:native_rspec_id]) == index }
-              opaque_id = row && row[:opaque_example_id] ? row[:opaque_example_id] : Digest::SHA256.hexdigest(json_dump([spec_sha256, rspec_id.to_s]))
-              { id: opaque_id, status: status.to_s }
-            end
-          end
-
-          def self.build_canonical_source_snapshot_digests(request:, parent_bytes:)
-            require 'tmpdir'
-            require 'legion/extensions/eval/helpers/source_snapshot'
-            require 'legion/extensions/mind_growth/helpers/native_baseline_snapshot'
-            dep = json_load(File.binread(request[:verification_dependencies_path]))
-            readonly = dep[:readonly_sources].to_h { |row| [row[:path], { source: row[:source], sha256: row[:sha256] }] }
-            snap = Legion::Extensions::MindGrowth::Helpers::NativeBaselineSnapshot.new.build(
-              request: request, target: request[:path], target_bytes: parent_bytes,
-              target_sha256: Digest::SHA256.hexdigest(parent_bytes),
-              readonly_sources: readonly, setup: { source: File.binread(request[:prelude_path]), sha256: request[:prelude_sha256] }
+            result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(
+              request: request, canary: nil, read_only: !recorded_id.nil?
             )
-            return nil unless snap
+            return result unless result[:success]
+            return baseline_refused(reason: :fault_not_reproduced) unless result[:status] == :baseline_recorded && result[:assessment_status] == :failed
 
-            source_snapshot = Legion::Extensions::Eval::Helpers::SourceSnapshot.new(snapshot: snap.slice(:target_path, :readonly_sources, :setup))
-            Dir.mktmpdir('growth-baseline-digests') do |dir|
-              source_snapshot.stage(dir: dir, code: parent_bytes)
-              source_snapshot.digests(dir: dir)
+            if recorded_id
+              return baseline_refused(reason: :stale_validated_baseline) unless result[:replayed] && result[:evaluation_id] == recorded_id
+
+              return result
             end
-          rescue StandardError => e
-            new.handle_exception(e, level: :warn, operation: :build_canonical_source_snapshot_digests)
-            nil
-          end
 
-          def self.load_required_checks(suite_path:)
-            return nil unless suite_path.is_a?(String) && File.file?(suite_path)
-
-            suite = json_load(File.binread(suite_path))
-            rows = suite.is_a?(Hash) ? suite[:required_checks] : nil
-            rows.is_a?(Array) ? rows : nil
-          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
-            new.handle_exception(e, level: :warn, operation: :load_required_checks)
-            nil
-          end
-
-          def self.extract_example_index(value:)
-            value.to_s[/\[(?:\d+:)*(\d+)\]\z/, 1]&.to_i
-          end
-
-          # The verifier binding must match what ExecutionRecordCustody
-          # expects: Eval::Client#evaluate_behavior name, SpecRunner#run
-          # as the runner, and SourceSnapshot#stage as source_snapshot.
-          def self.verifier_binding
-            require 'legion/extensions/eval/helpers/spec_runner'
-            require 'legion/extensions/eval/helpers/source_snapshot'
-            runner_path = Legion::Extensions::Eval::Helpers::SpecRunner.instance_method(:run).source_location.first
-            runner_sha = Digest::SHA256.file(runner_path).hexdigest
-            snapshot_path = Legion::Extensions::Eval::Helpers::SourceSnapshot.instance_method(:stage).source_location.first
-            snapshot_sha = Digest::SHA256.file(snapshot_path).hexdigest
-            { name:            'Legion::Extensions::Eval::Client#evaluate_behavior',
-              source_sha256:   Digest::SHA256.file(
-                Legion::Extensions::MindGrowth::Helpers::CandidateVerification
-                  .instance_method(:verify).source_location.first
-              ).hexdigest,
-              source_snapshot: { path: snapshot_path, sha256: snapshot_sha },
-              runner:          { path: runner_path, sha256: runner_sha } }
-          end
-
-          def self.write_evaluation_record(root:, record:)
-            path = File.join(root, "evaluation-record-#{record[:evaluation_id]}.json")
-            return if File.exist?(path)
-
-            File.open(path, 'wx', 0o400) { |file| file.write(json_dump(record)) }
-          rescue Errno::EEXIST => _e
-            nil
-          end
-
-          def self.write_baseline_marker(path:, record_id:, assessed:)
-            marker = { record_id: record_id, assessed: assessed, written_at: Time.now.to_i }
+            marker = { record_id: result.fetch(:evaluation_id), assessed: true, written_at: Time.now.to_i }
             marker[:marker_id] = Digest::SHA256.hexdigest(json_dump(marker))
-            File.open(path, 'wx', 0o600) { |file| file.write(json_dump(marker)) }
-          rescue Errno::EEXIST => _e
-            nil
+            File.open(path, 'wx', 0o400) { |file| file.write(json_dump(marker)) }
+            result.merge(replayed: false)
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            new.handle_exception(e, level: :warn, operation: :run_validated_baseline)
+            baseline_refused(reason: :invalid_validated_baseline)
           end
 
-          def self.restore_validated_baseline(path:)
+          def self.baseline_request_matches?(contract:, request:)
+            request.is_a?(Hash) && request[:mode] == 'baseline' && request[:source_layout] == 'canonical' &&
+              request[:trial_id] == contract[:trial_id] && request[:path] == contract.dig(:weakness, :path) &&
+              settings[:base_path] == contract[:trial_root]
+          end
+
+          def self.baseline_record_id(root:, **)
+            path = File.join(root, BASELINE_RECORD)
             return unless File.file?(path) && File.realpath(path) == path
 
             marker = json_load(File.binread(path))
-            return unless marker.is_a?(Hash) && marker[:record_id].is_a?(String) && marker[:marker_id].is_a?(String) &&
+            return unless marker.is_a?(Hash) && marker[:assessed] == true && marker[:record_id].is_a?(String) &&
+                          marker[:record_id].match?(/\A[a-f0-9]{64}\z/) &&
                           Digest::SHA256.hexdigest(json_dump(marker.except(:marker_id))) == marker[:marker_id]
 
-            { success: marker[:assessed] == true, status: :baseline_recorded,
-              assessment_status: marker[:assessed] ? :failed : :unassessed,
-              evaluation_id: marker[:record_id], replayed: true,
-              qualified: false, approved: false }
+            marker[:record_id]
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
-            new.handle_exception(e, level: :warn, operation: :restore_validated_baseline)
+            new.handle_exception(e, level: :warn, operation: :read_validated_baseline)
             nil
           end
 
-          def self.baseline_refused(reason)
+          def self.baseline_refused(reason:)
             { success: false, status: :held, reason: reason, qualified: false, approved: false }
           end
 
@@ -750,11 +579,7 @@ module Legion
                     :gate_contract, :produce_validation_receipt, :package_controls, :validation_inputs_available?,
                     :valid_control_entry?, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
-                    :verify_dependencies!, :parent_source_shas,
-                    :stale_evaluation_record?, :stale_verifier_reason, :stale_evidence_reason,
-                    :invalidate_stale_markers, :produce_fresh_baseline,
-                    :build_evaluation_record, :verifier_binding, :write_evaluation_record,
-                    :write_baseline_marker, :restore_validated_baseline, :baseline_refused
+                    :verify_dependencies!, :parent_source_shas, :baseline_request_matches?, :baseline_refused
           end
         end
       end

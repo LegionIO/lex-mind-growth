@@ -38,9 +38,9 @@ RSpec.describe 'transfer handoff contract A binding' do
   end
 
   def build_target(state:, b_path:)
-    { request: { path: b_path, selected_baseline: selected_reference },
+    { request:           { path: b_path, selected_baseline: selected_reference },
       selected_baseline: state.except(:sources),
-      limits: { input_bytes: 4096 } }
+      limits:            { input_bytes: 4096 } }
   end
 
   def stub_adoption(state:)

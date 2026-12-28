@@ -168,7 +168,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
   # ── Evidence-driven retained ──────────────────────────────────────
 
   let(:panel) do
-    { status: 'scored',
+    { status:       'scored',
       case_results: (1..20).map do |i|
         { case_id: "p#{i.to_s.rjust(2, '0')}", subject_passed: true,
           g0_passed: i <= 18, unchanged_passed: i <= 18, protected_losses: 0 }
@@ -271,9 +271,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     invocation_sha = Digest::SHA256.file(File.join(@root, invocation_name)).hexdigest
 
     result = described_class.confirm_use(root: @root, next_repair: {
-      generation_id: '1' * 64, parent_generation_id: gen_id,
+                                           generation_id: '1' * 64, parent_generation_id: gen_id,
       invocation: invocation_name, invocation_sha256: invocation_sha
-    })
+                                         })
     expect(result).to include(success: true, status: 'confirmed', retained_generation_id: gen_id)
   end
 
@@ -289,13 +289,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     gen_id = 'f' * 64
     File.open(File.join(@root, 'retention-activation.json'), 'wx', 0o600) do |f|
       f.write(Legion::JSON.dump(success: true, status: :activated, decision: 'retained',
-                                 generation_id: gen_id, selection_id: 'e' * 64,
-                                 manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
+                                generation_id: gen_id, selection_id: 'e' * 64,
+                                manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
     end
 
     result = described_class.confirm_use(root: @root, next_repair: {
-      generation_id: '1' * 64, parent_generation_id: gen_id
-    })
+                                           generation_id: '1' * 64, parent_generation_id: gen_id
+                                         })
     expect(result).to include(success: false, reason: :use_invocation_missing)
   end
 
@@ -311,8 +311,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     gen_id = 'f' * 64
     File.open(File.join(@root, 'retention-activation.json'), 'wx', 0o600) do |f|
       f.write(Legion::JSON.dump(success: true, status: :activated, decision: 'retained',
-                                 generation_id: gen_id, selection_id: 'e' * 64,
-                                 manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
+                                generation_id: gen_id, selection_id: 'e' * 64,
+                                manifest_sha256: 'a' * 64, activated_at: Time.now.utc.iso8601))
     end
 
     invocation_name = 'successor-invocation-wrong.json'
@@ -321,9 +321,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     invocation_sha = Digest::SHA256.file(File.join(@root, invocation_name)).hexdigest
 
     result = described_class.confirm_use(root: @root, next_repair: {
-      generation_id: '1' * 64, parent_generation_id: gen_id,
+                                           generation_id: '1' * 64, parent_generation_id: gen_id,
       invocation: invocation_name, invocation_sha256: invocation_sha
-    })
+                                         })
     expect(result).to include(success: false, reason: :use_invocation_unverified)
   end
 end

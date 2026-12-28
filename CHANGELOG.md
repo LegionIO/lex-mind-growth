@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.92] - 2026-12-27
+
+### Fixed
+- Measure validated trial baselines with the same canonical Eval child as independent replay. Preserve the actual report, child identity and loader digest instead of manufacturing them from the preparation checks.
+- Restore a dispatched repair for verification only. Keep a canonical baseline refusal unassessed and yield the reservation without repeating generation, changing the refusal or relaxing comparison.
+- Record held and closed reservations in scheduler history, consider other registered weaknesses, and wake on eligible evidence after an empty or unsupported backlog.
+- Preserve byte-pinned method context for literal `nil` keyword defaults on the target signature. Continue to reject value-bearing or computed defaults, block defaults and nested definitions. Log the correction and verification decisions without proposal text.
+
 ## [0.3.91] - 2026-12-27
 
 ### Fixed

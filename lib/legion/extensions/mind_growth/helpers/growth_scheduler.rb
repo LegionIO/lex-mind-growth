@@ -11,23 +11,11 @@ module Legion
   module Extensions
     module MindGrowth
       module Helpers
-        # Reconciles a terminally held successor trial against fresh evidence
-        # from the three readers. Frees the held trial's slot exactly once by
-        # reserving the next eligible distinct weakness in a create-once
-        # record. The hold itself is never deleted or modified, registered or
-        # closed weaknesses are never re-selected, and a replay, restart or
-        # duplicate delivery returns the recorded state instead of starting a
-        # new attempt.
-        #
-        # A weakness no registered feature set covers is unsupported: the
-        # framework cannot enroll it, so it is recorded as awaiting
-        # preparation with the reason, and the slot yields to the next
-        # enrollable weakness. A state file written before the yield may
-        # pin the slot on such a weakness; the scheduler progresses it
-        # exactly once, marked by the recorded awaiting_preparation. The
-        # three readers are recorded separately: an unavailable reader
-        # (not connected, no data source) is a different fact from a
-        # connected reader that measured an empty backlog.
+        # The original trial's hold stays immutable. Its scheduler owns one
+        # reservation at a time and records why each yielded. Closed work
+        # never reopens; holds and preparation gaps last only while their
+        # producer reports them. A different ranking alone cannot preempt
+        # an occupied slot.
         class GrowthScheduler
           include Legion::JSON::Helper
           extend Legion::JSON::Helper
@@ -37,6 +25,7 @@ module Legion
           SCHEMA_VERSION = 1
           RANK_CRITERIA = %i[reproduction jobs harm repair_cost weakness_id].freeze
           FEATURE_SET = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::FEATURE_SET
+          DISPOSITIONS = %i[closed held awaiting_preparation].freeze
 
           # A reader result carrying one of these reasons could not be
           # connected, or its data source is inactive: it is UNAVAILABLE.
@@ -46,8 +35,9 @@ module Legion
                                    eval_unavailable tenant_mismatch inactive_relationship
                                    invalid_report].freeze
 
-          def self.reconcile(job:, root:, held:, readers:)
-            new(job: job, root: root, held: held, readers: readers).reconcile
+          def self.reconcile(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil)
+            new(job: job, root: root, held: held, readers: readers, dispositions: dispositions,
+                registered_ids: registered_ids).reconcile
           end
 
           # The reservation identity is a pure function of the recorded hold
@@ -57,28 +47,24 @@ module Legion
             "prep-#{Digest::SHA256.hexdigest(json_dump([reference, weakness_id]))[0, 16]}"
           end
 
-          def initialize(job:, root:, held:, readers:)
+          def initialize(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil)
             @job = job
             @root = root
             @held = held
             @readers = readers
+            @dispositions = dispositions.select do |id, event|
+              id.is_a?(String) && event.is_a?(Hash) && DISPOSITIONS.include?(event[:status])
+            end
+            @registered_ids = registered_ids.is_a?(Array) ? registered_ids : nil
           end
 
           def reconcile
-            existing = read_state
-            return resolve_existing(existing) if existing
+            @path = File.join(@root, STATE_FILE)
+            File.open("#{@path}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+              raise IOError, 'invalid scheduler lock' unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX)
 
-            observed = observed_fragments
-            ranked = rank_candidates(observed)
-            state = build_state(ranked: ranked, candidates: observed)
-            return no_eligible(state: state, ranked: ranked) if ranked.empty? || state[:reserved].nil?
-
-            written = write_state(state)
-            return resolve_existing(read_state) unless written
-
-            log.info "operation=growth_scheduler status=reserved weakness=#{state.dig(:reserved, :id)} " \
-                     "rank=#{state.dig(:reserved, :rank)} tie_break=#{state.dig(:reserved, :tie_break)}"
-            { success: true, status: :reserved, state: state }
+              resolve_existing(read_state)
+            end
           rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, ArgumentError,
                  Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :warn, operation: :run_growth_scheduler)
@@ -87,19 +73,95 @@ module Legion
 
           private
 
-          # A reservation that already exists is the recorded answer. Return
-          # it on replay, restart or duplicate delivery — unless the reserved
-          # weakness is unsupported and the state predates the yield logic,
-          # in which case the scheduler progresses it exactly once.
           def resolve_existing(state)
-            unless state_matches_hold?(state)
+            if state && !state_matches_hold?(state)
               log.warn 'operation=growth_scheduler decision=hold reason=scheduler_state_mismatch'
               return { success: false, status: :held, reason: :scheduler_state_mismatch, state: state }
             end
 
-            return progress_unsupported_reservation(state) if unsupported_reservation?(state)
+            history = disposition_history(state)
+            reserved = state&.dig(:reserved)
+            if reserved && !@dispositions.key?(reserved[:id])
+              return progress_unsupported_reservation(state, history) if unsupported_reservation?(state)
+              return schedule(state, history) if awaiting_enrollable_work?(state)
 
-            recorded(state)
+              return recorded(with_history(state, history))
+            end
+
+            schedule(state, history)
+          end
+
+          # Keep the original reservation and root hold together. A closure
+          # is authoritative even if a later delivery predates its receipt.
+          def disposition_history(state)
+            history = state ? state.fetch(:history, []).dup : []
+            latest = history.to_h { |entry| [entry.fetch(:weakness_id), entry.fetch(:disposition)] }
+            latest.each do |id, event|
+              @dispositions[id] = event.merge(status: :closed) if event.fetch(:status).to_s == 'closed'
+            end
+            @dispositions.keys.sort.each do |id|
+              event = @dispositions.fetch(id)
+              previous = state&.dig(:reserved, :id) == id
+              next if !previous && latest.key?(id) && json_dump(latest[id]) == json_dump(event)
+
+              history << history_entry(state, id, event)
+            end
+            history
+          end
+
+          def history_entry(state, id, event)
+            reserved = state&.dig(:reserved) if state&.dig(:reserved, :id) == id
+            { weakness_id: id, disposition: event, hold: state ? state[:hold] : @held.slice(:reason, :reference),
+              reserved: reserved, reserved_at: reserved && state[:reserved_at] }
+          end
+
+          def with_history(state, history)
+            return state if history.size == state.fetch(:history, []).size
+
+            updated = state.merge(history: history)
+            write_state(updated)
+            updated
+          end
+
+          def schedule(previous, history)
+            observed = scheduling_fragments(previous)
+            ranked = rank_candidates(observed)
+            state = build_state(ranked: ranked, candidates: observed)
+            state[:history] = history unless history.empty?
+            deferred = ranked.select { |candidate| transient?(candidate[:id]) }
+            state[:deferred] = deferred unless deferred.empty?
+            unless state[:reserved]
+              write_state(state) if previous&.dig(:reserved) || history.size > (previous ? previous.fetch(:history, []).size : 0)
+              return no_eligible(state: state, ranked: ranked)
+            end
+
+            write_state(state)
+
+            status = previous ? :progressed : :reserved
+            log.info "operation=growth_scheduler status=#{status} weakness=#{state.dig(:reserved, :id)} " \
+                     "rank=#{state.dig(:reserved, :rank)} tie_break=#{state.dig(:reserved, :tie_break)}"
+            { success: true, status: status, state: state }
+          end
+
+          # A hold can clear while its reader is unavailable. Keep its last
+          # confirmed observation, but always prefer new evidence (including
+          # recovery) for that exact identity.
+          def scheduling_fragments(previous)
+            observed = observed_fragments
+            return observed unless previous
+
+            deferred = previous.fetch(:deferred, [])
+            reserved = previous[:reserved]
+            deferred += [reserved[:weakness]] if reserved && transient?(reserved[:id]) && reserved.dig(:weakness, :id)
+            return observed if deferred.empty?
+
+            ids = observed.to_h { |candidate| [candidate[:id], true] }
+            excluded = excluded_identities
+            observed + deferred.reject { |candidate| ids.key?(candidate[:id]) || excluded.include?(candidate[:identity]) }
+          end
+
+          def transient?(id)
+            %i[held awaiting_preparation].include?(@dispositions.dig(id, :status))
           end
 
           def recorded(state)
@@ -126,10 +188,23 @@ module Legion
             weakness.is_a?(Hash) && !contract_covered?(weakness)
           end
 
-          def progress_unsupported_reservation(state)
+          # An already-progressed unsupported reservation (awaiting_preparation
+          # marked) stays recorded on replay. But when a newly enrollable
+          # candidate arrives, the scheduler must wake and re-evaluate.
+          def awaiting_enrollable_work?(state)
+            reserved = state[:reserved]
+            return false unless reserved.is_a?(Hash) && reserved.key?(:awaiting_preparation)
+
+            weakness = reserved[:weakness]
+            return false if weakness.is_a?(Hash) && enrollable?(weakness)
+
+            rank_candidates(observed_fragments).any? { |c| enrollable?(c) }
+          end
+
+          def progress_unsupported_reservation(state, history)
             observed = observed_fragments
             ranked = rank_candidates(observed)
-            yielded = ranked.any? { |candidate| contract_covered?(candidate) }
+            yielded = ranked.any? { |candidate| enrollable?(candidate) }
 
             progressed = if yielded
                            build_state(ranked: ranked, candidates: observed)
@@ -140,8 +215,9 @@ module Legion
                            state.merge(reserved: state[:reserved].merge(awaiting_preparation: [record]),
                                        inputs:   reader_inputs)
                          end
+            progressed[:history] = history unless history.empty?
 
-            return { success: false, status: :held, reason: :scheduler_state_unavailable, state: state } unless write_progressed_state(progressed)
+            write_state(progressed)
 
             log.info "operation=growth_scheduler status=progressed weakness=#{progressed.dig(:reserved, :id)} " \
                      "yielded=#{yielded ? 'ready_work' : 'none'}"
@@ -173,7 +249,9 @@ module Legion
           # repair cost (unknown cost stays unknown and sorts after known
           # costs), then stable weakness ID.
           def rank_candidates(candidates)
-            eligible = candidates.select { |candidate| candidate[:confirmed] == true && candidate[:recovered] == false }
+            eligible = candidates.select do |candidate|
+              candidate[:confirmed] == true && candidate[:recovered] == false && @dispositions.dig(candidate[:id], :status) != :closed
+            end
             eligible.sort_by { |candidate| rank_key(candidate) }
           end
 
@@ -399,13 +477,32 @@ module Legion
                                    .values.flat_map { |features| features.values.map { |f| [f[:owner], f[:method]] } }
           end
 
+          # A weakness is enrollable when its feature set covers it AND
+          # either no registry constraint exists or the weakness ID is in
+          # the registry. An active in-flight reservation is never re-
+          # evaluated against the registry — only dispositions displace it.
+          def enrollable?(candidate)
+            contract_covered?(candidate) && registered?(candidate[:id]) && !transient?(candidate[:id])
+          end
+
+          def registered?(weakness_id)
+            @registered_ids.nil? || @registered_ids.include?(weakness_id)
+          end
+
           def unsupported_reason(candidate)
-            identity = candidate[:identity]
-            repo = identity.is_a?(Array) ? identity[3] : nil
-            if repo.is_a?(String) && !repo.empty? && repo != enrolled_repository
-              :cross_gem_target_not_enrollable
+            disp = @dispositions[candidate[:id]]
+            if disp && %i[held awaiting_preparation].include?(disp[:status])
+              disp[:reason] || disp[:status]
+            elsif contract_covered?(candidate) && !registered?(candidate[:id])
+              :awaiting_contract_registration
             else
-              :no_contract_for_reserved_weakness
+              identity = candidate[:identity]
+              repo = identity.is_a?(Array) ? identity[3] : nil
+              if repo.is_a?(String) && !repo.empty? && repo != enrolled_repository
+                :cross_gem_target_not_enrollable
+              else
+                :no_contract_for_reserved_weakness
+              end
             end
           end
 
@@ -446,7 +543,7 @@ module Legion
           def reserved_block(ranked)
             return nil if ranked.empty?
 
-            selected_index = ranked.index { |candidate| contract_covered?(candidate) }
+            selected_index = ranked.index { |candidate| enrollable?(candidate) }
             return nil if selected_index.nil?
 
             selected = ranked[selected_index]
@@ -465,7 +562,7 @@ module Legion
             alternatives = []
             ranked.each_with_index do |candidate, index|
               next if index == selected_index
-              next unless contract_covered?(candidate)
+              next unless enrollable?(candidate)
               break if alternatives.size == 2
 
               alternatives << { id: candidate[:id], label: candidate[:label], readers: candidate[:readers],
@@ -477,7 +574,7 @@ module Legion
           def awaiting_records(ranked, selected_index)
             ranked.each_with_index.filter_map do |candidate, index|
               next if index == selected_index
-              next if contract_covered?(candidate)
+              next if enrollable?(candidate)
 
               awaiting_record(candidate, rank: index + 1)
             end
@@ -545,33 +642,25 @@ module Legion
           end
 
           def read_state
-            path = File.join(@root, STATE_FILE)
-            return unless File.file?(path) && File.realpath(path) == path
+            return unless File.file?(@path) && File.realpath(@path) == @path
 
-            value = json_load(File.binread(path))
+            value = json_load(File.binread(@path))
             raise ArgumentError, 'growth scheduler state must be a hash' unless value.is_a?(Hash)
 
             value
           end
 
           def write_state(state)
-            path = File.join(@root, STATE_FILE)
-            return false if File.exist?(path)
-
-            File.open(path, 'wx', 0o600) { |file| file.write(json_dump(state)) }
+            temp = "#{@path}.#{::Process.pid}.tmp"
+            File.open(temp, 'w', 0o600) do |file|
+              file.write(json_dump(state))
+              file.flush
+              file.fsync
+            end
+            File.rename(temp, @path)
             true
-          rescue Errno::EEXIST => e
-            handle_exception(e, level: :warn, operation: :write_growth_scheduler)
-            false
-          end
-
-          def write_progressed_state(state)
-            path = File.join(@root, STATE_FILE)
-            File.open(path, 'w', 0o600) { |file| file.write(json_dump(state)) }
-            true
-          rescue IOError, SystemCallError => e
-            handle_exception(e, level: :warn, operation: :write_growth_scheduler_progression)
-            false
+          ensure
+            File.unlink(temp) if temp && File.exist?(temp)
           end
         end
       end

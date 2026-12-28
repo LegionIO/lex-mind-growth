@@ -86,9 +86,12 @@ module Legion
           end
 
           def public_body?(definition:)
+            # A literal nil on the pinned method's own keyword carries no
+            # private value or expression. Block defaults remain out of scope.
+            keywords = definition.parameters&.keywords
             forbidden = false
             definition.breadth_first_search do |node|
-              forbidden = true if DEFAULT_NODES.include?(node.type)
+              forbidden = true if DEFAULT_NODES.include?(node.type) && !(keywords&.include?(node) && node.value.is_a?(Prism::NilNode))
               forbidden = true if !node.equal?(definition) && DEFINITION_NODES.include?(node.type)
               false
             end

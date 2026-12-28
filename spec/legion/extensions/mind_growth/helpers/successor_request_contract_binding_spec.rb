@@ -41,15 +41,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest, '
     scope = { path: target, source_sha256: source_sha256, task: 'assemble B',
               statements: [{ method: 'feedback_input', line: 201, sha256: Digest::SHA256.hexdigest('placeholder') }] }
     {
-      canary: { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: 'a' * 40,
+      canary:  { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: 'a' * 40,
                 objective: scope[:task], comparison: 'static_public_interface',
                 files: [{ path: target, sha256: source_sha256 }] },
       request: { scope_path: '/tmp/scope.json', scope_sha256: '1' * 64, spec_path: '/tmp/spec.rb', spec_sha256: '2' * 64,
                  prelude_path: '/tmp/prelude.rb', prelude_sha256: '3' * 64, suite_path: '/tmp/mapping.json',
                  suite_sha256: '4' * 64 },
-      repair: { enabled: true, scope: scope, provider: 'vllm', instance: 'local', model: 'unit', seed: 1,
+      repair:  { enabled: true, scope: scope, provider: 'vllm', instance: 'local', model: 'unit', seed: 1,
                 temperature: 0.0, top_p: 1.0 },
-      cases: []
+      cases:   []
     }
   end
 
@@ -130,7 +130,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest, '
       loaded = build_loaded(snapshot: snapshot, source_root: source_root)
       # Tamper the feature_set to an unregistered value so contract_feedback_target returns nil
       bad_snapshot = snapshot.merge(feature_set: 'nonexistent_feature_set_xyz')
-      bad_metadata = helpers::SelectedBaselineCustody.new.metadata(snapshot: bad_snapshot)
+      helpers::SelectedBaselineCustody.new.metadata(snapshot: bad_snapshot)
       # bad_metadata is nil because the feature set is unknown → metadata check fails earlier
       # Instead, we need to reach successor_request with a bad feature_set in metadata.
       # The metadata is derived from the snapshot's feature_set, but SelectedBaselineCustody
