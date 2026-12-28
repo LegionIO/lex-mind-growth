@@ -215,7 +215,7 @@ module Legion
           private
 
           def current_growth_source
-            source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture
+            source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(feature_set: settings.dig(:local_adoption, :feature_set))
             adoption = source[:adoption] || {}
             log.info "operation=growth_source_binding pid=#{source[:pid]} status=#{source[:status]} " \
                      "generation_id=#{adoption[:generation_id]} source_set_sha256=#{adoption[:source_set_sha256]}"
@@ -265,6 +265,7 @@ module Legion
             require 'legion/extensions/mind_growth/helpers/successor_outcome'
             require 'legion/extensions/mind_growth/runners/monitor'
             require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+            require 'legion/extensions/mind_growth/helpers/contract_preparation'
           end
 
           def run_reactor_baseline(trace:, job:)
@@ -295,12 +296,7 @@ module Legion
               review_workflow: Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow,
               review_changes:  Legion::Extensions::MindGrowth::Runners::Monitor.review_changes
             }
-            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
-            dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
-            scheduler = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reconcile(
-              job: job, root: root, held: held, readers: readers, dispositions: dispositions,
-              registered_ids: contracts.map { |contract| contract.fetch(:weakness_id) }
-            )
+            contracts, dispositions, scheduler = schedule_prepared_growth(trace: trace, job: job, root: root, held: held, readers: readers)
             trace[:steps] << scheduler.merge(step: :growth_scheduler)
             if scheduler[:status] == :no_eligible_weakness
               trace[:completed_at] = Time.now.utc
@@ -318,6 +314,30 @@ module Legion
             { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
           end
 
+          def schedule_prepared_growth(trace:, job:, root:, held:, readers:)
+            preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root)
+            contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts + preparation.registered_contracts
+            dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
+            operation_targets = preparation.operation_targets(contracts: contracts)
+            candidates = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.observations(
+              job: job, held: held, readers: readers, operation_targets: operation_targets
+            )
+            prepared = preparation.reconcile(candidates: candidates, contracts: contracts,
+                                             route: settings.dig(:local_verification, :enrollment, :route),
+                                             limits: settings[:canary_limits], blocked_ids: dispositions.keys)
+            trace[:steps] << prepared.except(:contracts).merge(step: :contract_preparation)
+            contracts = (contracts + prepared.fetch(:contracts, [])).uniq { |contract| contract[:weakness_id] }
+            readiness = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: settings,
+                                                      blocked_ids: dispositions.keys)
+            dispositions.merge!(readiness)
+            trace[:steps] << { step: :registered_contract_readiness, deferred: readiness } unless readiness.empty?
+            scheduler = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reconcile(
+              job: job, root: root, held: held, readers: readers, dispositions: dispositions,
+              registered_ids: contracts.map { |contract| contract.fetch(:weakness_id) }, operation_targets: operation_targets
+            )
+            [contracts, dispositions, scheduler]
+          end
+
           def trial_dispositions(contracts:, root:, reference:)
             contracts.each_with_object({}) do |contract, result|
               id = contract.fetch(:weakness_id)
@@ -330,6 +350,7 @@ module Legion
                           )
 
               disposition = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.recorded_disposition(root: path)
+              disposition ||= Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: path).recorded_disposition
               result[id] = disposition if disposition
             end
           end
@@ -368,18 +389,22 @@ module Legion
                                path: trial[:path], existing: trial[:existing] }
             return failure(trace, :validated_trial_binding_failed) unless trial[:success]
 
+            policy = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(
+              contract: contract, configured: settings, root: trial.fetch(:path)
+            )
+            validated_job = policy.fetch(:local_verification).fetch(:enrollment).fetch(:job)
+
             marker = write_dispatch_marker(root: trial.fetch(:path), state: state, contract: contract)
             trace[:steps] << marker.merge(step: :dispatch_marker)
             return failure(trace, :dispatch_marker_conflict).merge(marker: marker[:marker]) if marker[:status] == :held
 
-            validated_job = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.derive_job(
-              contract: contract, sampling: settings.dig(:local_verification, :repair),
-              input_action: settings.dig(:local_verification, :input_action) || 'dispatch'
-            )
             log.info "operation=run_validated_contract status=bound trial=#{contract[:trial_id]} " \
                      "weakness=#{contract[:weakness_id]} reservation_id=#{marker[:marker][:reservation_id]} " \
                      "root=#{trial[:path]}"
             run_validated_trial(trace: trace, job: validated_job, contract: contract, root: trial.fetch(:path))
+          rescue ArgumentError, KeyError => e
+            handle_exception(e, level: :warn, operation: :enroll_validated_contract)
+            awaiting_preparation(trace: trace, state: state, reason: :invalid_successor_contract, diagnostics: e.message)
           end
 
           # Look up the registered contract matching the scheduler's
@@ -414,6 +439,22 @@ module Legion
                                                                        canary_limits: { max_revisions: contract.dig(:limits, :max_revisions) || 1,
                                                                                         output_tokens: contract.dig(:limits, :output_tokens) || 65_536 } } }) do
               Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
+                if active_job.dig(:local_verification, :enrollment)
+                  selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
+                  case selection[:status]&.to_sym
+                  when :restart_required
+                    return run_reactor_resume(trace: trace, growth: settings, selection: selection, root: root)
+                  when :active
+                    return run_reactor_active(trace: trace, growth: settings, selection: selection, root: root)
+                  when :held
+                    return terminal_reactor_rejection(trace: trace, reason: selection[:reason])
+                  when :baseline
+                    return terminal_reactor_rejection(trace: trace) if selection[:rolled_back_from]
+                  else
+                    return terminal_reactor_rejection(trace: trace, reason: :invalid_successor_selection)
+                  end
+                end
+
                 request = settings[:local_verification][:request]
                 return resume_dispatched_repair(trace: trace, root: root, request: request) if File.exist?(File.join(root, 'repair-dispatched.json'))
 
@@ -448,18 +489,21 @@ module Legion
             resumed = Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.new(root: root).resume(
               selection: selection
             )
-            return resumed unless successor_result_ready?(resumed)
-
-            compare_successor_result(trace: trace, growth: growth, result: resumed, root: root)
+            consume_successor_result(trace: trace, growth: growth, result: resumed, root: root, selection: selection)
           end
 
           def run_reactor_active(trace:, growth:, selection:, root:)
             result = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root).advance(
               selection: selection
             )
-            return result unless successor_result_ready?(result)
+            consume_successor_result(trace: trace, growth: growth, result: result, root: root, selection: selection)
+          end
 
-            compare_successor_result(trace: trace, growth: growth, result: result, root: root)
+          def consume_successor_result(trace:, growth:, result:, root:, selection:)
+            result = compare_successor_result(trace: trace, growth: growth, result: result, root: root, selection: selection) if successor_result_ready?(result)
+            action = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root).consume(result: result, selection: selection)
+            trace[:steps] << action.merge(step: :successor_next_action)
+            result.merge(next_action: action, trace: trace)
           end
 
           def successor_result_ready?(result)
@@ -468,10 +512,10 @@ module Legion
               result[:proposals].key?(:g0) && result[:proposals].key?(:g1)
           end
 
-          def compare_successor_result(trace:, growth:, result:, root:)
+          def compare_successor_result(trace:, growth:, result:, root:, selection:)
             comparison = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root).compare(
               job: result[:job], parent: result[:parent], proposals: result[:proposals],
-              policy: growth.dig(:local_verification, :successor)
+              policy: growth.dig(:local_verification, :successor), selection: selection
             )
             trace[:steps] << comparison.merge(step: :successor_comparison)
             comparison.merge(trace: trace)

@@ -3,6 +3,8 @@
 require 'digest/sha2'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/comparison_baseline'
+require 'legion/extensions/mind_growth/helpers/successor_enrollment'
+require 'legion/settings/helper'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
@@ -15,12 +17,20 @@ module Legion
         class TransferInput
           include Legion::JSON::Helper
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
+          extend Legion::Logging::Helper
 
-          CONTROLS = File.expand_path('../../../../../spec/support/growth_controls', __dir__).freeze
           FEATURE_SET_FALLBACK = 'mind_growth_context_v1'
-          # Feature sets whose B comparison has a wired native transfer probe.
-          # v2 stays held: its proposal-store feedback has no probe.
-          TRANSFER_FEATURE_SETS = %w[mind_growth_context_v1 mind_growth_context_v3 factory_context_v1].freeze
+
+          # Match the complete role pair to a native child protocol. A method
+          # name alone cannot make an unrelated owner transfer-compatible.
+          def self.transfer_compatible?(feature_set:)
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            !TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback')).nil?
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :transfer_compatible)
+            false
+          end
 
           def initialize(root:)
             @root = root
@@ -82,7 +92,7 @@ module Legion
             return unless target
 
             feature_set = contract_feature_set(target.dig(:request, :trial_id))
-            return unless TRANSFER_FEATURE_SETS.include?(feature_set)
+            return unless feature_set && self.class.transfer_compatible?(feature_set: feature_set)
 
             expected = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
             target if target.dig(:request, :path) == expected
@@ -153,25 +163,27 @@ module Legion
           def contract_targets(feature_set:)
             features = ApprovedSourceSet.features(feature_set: feature_set)
             [features.fetch('context'), features.fetch('feedback')]
-          rescue ApprovedSourceSet::Rejected => _e
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :transfer_contract_targets)
             nil
           end
 
           def held = { success: false, status: :held, reason: :transfer_input_unavailable }
 
-          # Same derivation as the reader scheduler: a registered package
-          # directory carries its own manifest feature set; the v1 constant
-          # is the fallback when no package directory matches.
+          # Resolve the feature set through the shared authenticated resolver.
+          # A prepared enrollment carries package_root + package_sha256 and is
+          # authoritative — any mismatch raises (held by caller). Legacy
+          # packages in the frozen controls directory are the fallback.
           def contract_feature_set(trial_id)
             return FEATURE_SET_FALLBACK unless trial_id.is_a?(String) && !trial_id.empty?
 
-            manifest_path = File.join(CONTROLS, trial_id, 'manifest.json')
-            return FEATURE_SET_FALLBACK unless File.file?(manifest_path)
-
-            json_load(File.binread(manifest_path)).fetch(:feature_set) { FEATURE_SET_FALLBACK }
-          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            enrollment = settings.dig(:local_verification, :enrollment)
+            resolved = SuccessorEnrollment.resolve_package(trial_id: trial_id, enrollment: enrollment || {})
+            resolved[:feature_set]
+          rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
             handle_exception(e, level: :debug, operation: :contract_feature_set)
-            FEATURE_SET_FALLBACK
+            # A prepared enrollment that fails validation must hold, not fallback.
+            enrollment&.key?(:package_root) ? nil : FEATURE_SET_FALLBACK
           end
         end
       end

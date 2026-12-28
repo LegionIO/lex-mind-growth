@@ -14,6 +14,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   let(:held_value) { { success: false, status: :held, reason: 'continuation_rejected', reference: reference } }
   let(:eval_id) { 'e' * 64 }
   let(:generation_id) { 'f' * 64 }
+  let(:contract_id) { 'e9e0f4fc71247d6d' }
+  let(:registered_contract) do
+    Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
+                                                                   .find { |row| row[:weakness_id] == contract_id }
+  end
 
   let(:baseline) do
     { success: true, status: :baseline_recorded, assessment_status: :failed,
@@ -27,14 +32,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   end
 
   def write_scheduler_state(root:)
-    reserved_id = '709fbb0e391b39d4'
+    reserved_id = contract_id
     reservation_id = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler
                      .reservation_id(reference: reference, weakness_id: reserved_id)
     state = { schema_version: 1,
               hold: { reason: :continuation_rejected, reference: reference },
               closed_identity: nil, inputs: {}, candidates: 1, excluded_observed: [],
               reserved: { id: reserved_id,
-                          label: 'Legion::Extensions::MindGrowth::Runners::Governance#governance_stats',
+                          label: 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput#prepare_verification_input',
                           contract: :preparation, weakness: {}, rank: 1,
                           reservation_id: reservation_id, parent: reference, workspace: root },
               reserved_at: Time.now.to_i }
@@ -85,12 +90,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     allow(Legion::Extensions::MindGrowth::Contract::Validation).to receive(:new).and_return(validator)
     allow(validator).to receive(:baseline).and_return(status: :reproduced, checks: {}, exit_code: 1)
     allow(validator).to receive(:repair).and_return(status: :repaired, candidate_sha256: 'c' * 64, checks: {})
-    allow(validator).to receive(:repair).with(
-      hash_including(control: Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial::WRONG_CONTROL)
-    ).and_return(status: :rejected, checks: {})
+    control_path = registered_contract.dig(:manifest, :context, :controls_file, :path)
+    controls = Legion::JSON.load(File.binread(File.join(registered_contract[:package_path], control_path)))
+    allow(validator).to receive(:repair).with(hash_including(control: controls[:wrong])).and_return(status: :rejected, checks: {})
 
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(verifier)
     allow(verifier).to receive(:verify) { |read_only:, **| baseline.merge(replayed: read_only) }
+    allow(verifier).to receive(:verified).and_return(nil)
 
     Legion::Extensions::MindGrowth::Helpers::LocalAdoption.record_loaded(
       result: { loaded: false, status: :baseline, pid: Process.pid, generation_id: nil,
@@ -107,21 +113,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     expect(result[:verification]).to include(status: :baseline_recorded)
 
     receipt_path = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.receipt_path(
-      root: @enrolled_root, weakness_id: '709fbb0e391b39d4'
+      root: @enrolled_root, weakness_id: contract_id
     )
     expect(File).to exist(receipt_path)
 
-    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    trial_root = File.join(@test_dir, "validated-#{contract_id}")
     expect(File).to exist(File.join(trial_root, 'trial-binding.json'))
     marker_path = File.join(trial_root, 'dispatch-marker.json')
     expect(File).to exist(marker_path)
     marker = Legion::JSON.load(File.binread(marker_path))
     expect(marker[:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
-    expect(marker.dig(:contract, :weakness_id)).to eq('709fbb0e391b39d4')
+    expect(marker.dig(:contract, :weakness_id)).to eq(contract_id)
     expect(Digest::SHA256.hexdigest(Legion::JSON.dump(marker.except(:marker_id)))).to eq(marker[:marker_id])
 
     state = Legion::JSON.load(File.binread(File.join(@enrolled_root, 'growth-scheduler.json')))
-    expect(state[:reserved][:id]).to eq('709fbb0e391b39d4')
+    expect(state[:reserved][:id]).to eq(contract_id)
     expect(state[:reserved][:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
     expect(state[:reserved][:contract].to_s).to eq('preparation')
 
@@ -157,7 +163,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
                  qualified: false, approved: false)
     described_class.run_growth_cycle
 
-    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    trial_root = File.join(@test_dir, "validated-#{contract_id}")
     expect(File).to exist(File.join(trial_root, 'repair-dispatched.json'))
     marker_bytes = File.binread(File.join(trial_root, 'dispatch-marker.json'))
 
@@ -171,11 +177,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
   it 'recovers a dispatched proposal for verification only and yields after a durable refusal' do
     first = described_class.run_growth_cycle
-    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    trial_root = File.join(@test_dir, "validated-#{contract_id}")
     parent = { kind: 'evaluation', id: first.fetch(:verification).fetch(:evaluation_id) }
-    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial
-    registered = contract.registered_contracts.find { |row| row[:weakness_id] == '709fbb0e391b39d4' }
-    request = contract.derive_job(contract: registered).dig(:local_verification, :request)
+    policy = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(
+      contract: registered_contract, configured: Legion::Settings[:extensions][:mind_growth], root: trial_root
+    )
+    request = policy.dig(:local_verification, :enrollment, :job, :local_verification, :request)
     saved = { binding: { parent: parent, request: request }, status: 'proposed', classification: 'model_generated_repair' }
     saved[:generation_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(saved))
     File.binwrite(File.join(trial_root, "repair-#{parent[:id]}.json"), Legion::JSON.dump(saved))
@@ -209,20 +216,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
       described_class.run_growth_cycle
 
-      trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+      trial_root = File.join(@test_dir, "validated-#{contract_id}")
       expect(File).not_to exist(File.join(trial_root, 'repair-dispatched.json'))
       expect(File).to exist(File.join(@enrolled_root, 'successor-a-held.json'))
     end
   end
 
   it 'returns recorded without any calls when the trial is durably held' do
-    trial_root = File.join(@test_dir, 'validated-709fbb0e391b39d4')
+    trial_root = File.join(@test_dir, "validated-#{contract_id}")
     FileUtils.mkdir_p(trial_root, mode: 0o700)
     File.binwrite(File.join(trial_root, 'successor-a-held.json'),
                   Legion::JSON.dump(success: false, status: :held, reason: :recovery_attempts_exhausted))
 
-    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
-                                                                              .find { |c| c[:trial_id] == 'growth-v2-709fbb0e391b39d4' }
+    contract = registered_contract
     Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.bind_trial(contract: contract, run_root: @enrolled_root)
 
     # Produce the receipt so the gate passes
@@ -235,5 +241,47 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
 
     result = described_class.run_growth_cycle
     expect(result).to include(success: true, status: :recorded)
+  end
+
+  it 'releases a registered reservation after the native outcome consumer records identical B edits' do
+    first = described_class.run_growth_cycle
+    trial_root = File.join(@test_dir, "validated-#{contract_id}")
+    parent = { kind: 'evaluation', id: first.fetch(:verification).fetch(:evaluation_id), record_sha256: '1' * 64 }
+    candidate_sha = Digest::SHA256.hexdigest('same unscored control edit')
+    proposals = %i[g0 g1].to_h do |role|
+      identity = Digest::SHA256.hexdigest(role.to_s)
+      reference = { kind: 'repair_generation', parent: parent, generation_id: identity,
+                    artifact_sha256: identity, admission_sha256: identity, arm_id: role.to_s }
+      [role, { reference: reference, candidate_sha256: candidate_sha, input_sha256: identity, request_id: "fixture-#{role}" }]
+    end
+    comparison = instance_double(Legion::Extensions::MindGrowth::Helpers::SuccessorComparison)
+    allow(Legion::Extensions::MindGrowth::Helpers::SuccessorComparison).to receive(:new).and_return(comparison)
+    allow(comparison).to receive(:compare).with(proposals: proposals).and_return(status: :tie, reason: :identical_proposals)
+    policy = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(
+      contract: registered_contract, configured: Legion::Settings[:extensions][:mind_growth], root: trial_root
+    )
+    feedback = policy.dig(:local_verification, :successor)
+    job = { canary:             feedback[:canary],
+            local_verification: { enabled: true, input_action: 'dispatch', request: feedback[:request], repair: feedback[:repair] } }
+    reactor = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: trial_root)
+    outcome = reactor.compare(job: job, parent: parent, proposals: proposals, policy: feedback, selection: { selection_id: '2' * 64 })
+    expect(outcome).to include(success: true, status: :tie, promotable: false)
+    outcome_bytes = File.binread(outcome[:artifact])
+    hold_bytes = File.binread(File.join(@enrolled_root, 'successor-a-held.json'))
+
+    expect(verifier).not_to receive(:verify)
+    expect(Legion::Extensions::MindGrowth::Helpers::CandidateRepair).not_to receive(:new)
+    2.times do
+      result = described_class.run_growth_cycle
+      report = result.dig(:scheduler, :report)
+      expect(result.dig(:scheduler, :status)).to eq(:no_eligible_weakness)
+      expect(report[:reserved]).to be_nil
+      expect(report[:history].size).to eq(1)
+      disposition = report[:history].first[:disposition]
+      expect(disposition[:status].to_sym).to eq(:closed)
+      expect(disposition).to include(reason: 'identical_proposals', reference: a_hash_including(kind: 'successor_terminal'))
+      expect(File.binread(outcome[:artifact])).to eq(outcome_bytes)
+      expect(File.binread(File.join(@enrolled_root, 'successor-a-held.json'))).to eq(hold_bytes)
+    end
   end
 end

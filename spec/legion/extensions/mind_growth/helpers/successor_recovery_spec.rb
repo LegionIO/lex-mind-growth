@@ -8,11 +8,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery do
   let(:reference) do
     { generation_id: 'c' * 64, selection_id: 'd' * 64, manifest_sha256: 'e' * 64, worker_id: 'worker' }
   end
+  let(:feedback_path) { Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET }
   let(:proof) do
     { kind: 'evaluation', id: parent[:id], record_sha256: parent[:record_sha256],
-      request: { path: described_class::TARGET, selected_baseline: reference },
-      scope: { path: described_class::TARGET, source_sha256: 'f' * 64, task: 'Preserve the contract.', statements: [] },
-      repair: { enabled: true, scope: { path: described_class::TARGET, source_sha256: 'f' * 64, task: 'Preserve the contract.', statements: [] } },
+      request: { path: feedback_path, selected_baseline: reference },
+      scope: { path: feedback_path, source_sha256: 'f' * 64, task: 'Preserve the contract.', statements: [] },
+      repair: { enabled: true, scope: { path: feedback_path, source_sha256: 'f' * 64, task: 'Preserve the contract.', statements: [] } },
       selected_baseline: { reference: reference, source_set_sha256: '1' * 64 } }
   end
 

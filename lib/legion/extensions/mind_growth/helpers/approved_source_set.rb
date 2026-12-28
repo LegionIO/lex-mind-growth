@@ -48,7 +48,26 @@ module Legion
           }.freeze
           STATE_FIELDS = %i[authorities feature_set reference source_digests source_set_sha256 sources].freeze
 
-          def self.features(feature_set:) = deep_freeze(FEATURES.fetch(feature_set) { raise Rejected, 'unknown feature set' })
+          def self.features(feature_set:)
+            value = FEATURES[feature_set] || template_entry(feature_set: feature_set)&.fetch(:features)
+            raise Rejected, 'unknown feature set' unless value
+
+            deep_freeze(value)
+          end
+
+          def self.feature_sets
+            require 'legion/extensions/mind_growth/contract/template_catalog'
+            (FEATURES.keys + Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries.map { |entry| entry.fetch(:feature_set) }).uniq.freeze
+          end
+
+          def self.template_entry(feature_set:)
+            require 'legion/extensions/mind_growth/contract/template_catalog'
+            matches = Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries.select { |entry| entry[:feature_set] == feature_set }
+            raise Rejected, 'ambiguous template feature set' if matches.size > 1
+
+            matches.first
+          end
+          private_class_method :template_entry
           def self.canonical_digest(value:) = Digest::SHA256.hexdigest(json_dump(canonical(value)))
 
           def self.source_root(feature_set:, fallback:)
@@ -78,7 +97,10 @@ module Legion
           end
           private_class_method :checkout_root
 
-          def self.repository(feature_set:) = FEATURE_SET_REPOSITORIES.fetch(feature_set) { raise Rejected, 'unknown feature set' }
+          def self.repository(feature_set:)
+            FEATURE_SET_REPOSITORIES[feature_set] || template_entry(feature_set: feature_set)&.fetch(:repository) ||
+              (raise Rejected, 'unknown feature set')
+          end
 
           def self.canonical(value)
             case value

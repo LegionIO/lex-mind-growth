@@ -46,4 +46,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus do
     expect(status).to include(pid: Process.pid, status: :unbound, methods: {}, adoption: nil)
     expect(namespace.autoload?(:Canary, false)).to eq('/must-not-be-required-by-status.rb')
   end
+
+  it 'resolves registered features for a known feature set and holds unknown' do
+    v3 = described_class.new.capture(feature_set: 'mind_growth_context_v3')
+    expect(v3[:methods].keys).to include('lib/legion/extensions/mind_growth/helpers/revision_feedback.rb')
+    expect(v3[:status]).to eq(:unbound).or eq(:baseline)
+
+    held = described_class.new.capture(feature_set: 'nonexistent_set')
+    expect(held).to include(status: :held, reason: :unknown_feature_set, methods: {})
+  end
 end

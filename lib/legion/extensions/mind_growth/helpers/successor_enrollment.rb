@@ -293,16 +293,87 @@ module Legion
             job.merge(local_verification: policy.merge(request: fresh))
           end
 
-          def build(configured:, defaults:, **)
+          # Only the host's authenticated contract descriptor may introduce a
+          # prepared package. Operator/request settings cannot supply its path.
+          def self.for_contract(contract:, configured:, root:, **)
+            require 'legion/extensions/mind_growth/settings'
+
+            manifest_path = File.realpath(contract.fetch(:manifest_path))
+            package_root = File.realpath(contract.fetch(:package_path))
+            manifest = new.json_load(File.binread(manifest_path))
+            unless manifest_path == File.join(package_root, 'manifest.json') && manifest == contract.fetch(:manifest) &&
+                   manifest.values_at(:trial_id, :feature_set, :weakness, :route, :limits) ==
+                   contract.values_at(:trial_id, :feature_set, :weakness, :route, :limits)
+              raise ArgumentError, 'contract descriptor does not match its frozen package'
+            end
+
+            feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(
+              feature_set: contract.fetch(:feature_set)
+            ).fetch(contract.fetch(:role).to_s)
+            unless contract.fetch(:weakness).slice(:owner, :method, :path) == feature.slice(:owner, :method, :path) &&
+                   contract[:weakness_id] == contract.dig(:weakness, :id)
+              raise ArgumentError, 'contract weakness does not match its registered feature'
+            end
+
+            package_sha256 = Digest::SHA256.file(manifest_path).hexdigest
+            identity = Digest::SHA256.hexdigest(new.json_dump([manifest[:trial_id], contract[:weakness_id], package_sha256]))
+            enrollment = { trial_id: manifest.fetch(:trial_id), route: manifest.fetch(:route),
+                           package_root: package_root, package_sha256: package_sha256 }
+            configured = configured.slice(:enabled, :autonomous_build, :build).merge(
+              base_path: File.realpath(root), canary_limits: manifest.fetch(:limits),
+              local_adoption: { enabled: true, worker_id: "growth-#{identity[0, 32]}" },
+              local_verification: { enabled: true, input_action: configured.dig(:local_verification, :input_action) || 'dispatch',
+                                    enrollment: enrollment,
+                                    repair: (configured.dig(:local_verification, :repair) || {}).slice(:seed, :temperature, :top_p) }
+            )
+            defaults = Legion::Extensions::MindGrowth.default_settings
+            new.build(configured: configured, defaults: defaults, contract: contract)
+          end
+
+          # The serialized enrollment is produced by for_contract, never read
+          # from a requester. Recheck its exact bytes at each cold consumer.
+          def self.resolve_package(trial_id:, enrollment:, **)
+            raise ArgumentError, 'invalid enrollment trial_id' unless trial_id.is_a?(String) && IDENTIFIER.match?(trial_id)
+
+            package = enrollment[:package_root]
+            if package
+              root = File.realpath(package)
+              path = File.join(root, 'manifest.json')
+              unless root == package && File.file?(path) && File.realpath(path) == path &&
+                     enrollment[:trial_id] == trial_id && Digest::SHA256.file(path).hexdigest == enrollment[:package_sha256]
+                raise ArgumentError, 'prepared enrollment package changed'
+              end
+
+              manifest = new.json_load(File.binread(path))
+              raise ArgumentError, 'prepared enrollment trial mismatch' unless manifest[:trial_id] == trial_id
+            else
+              directory = File.join(CONTROLS, trial_id)
+              directory = CONTROLS unless File.file?(File.join(directory, 'manifest.json'))
+              root = File.realpath(directory)
+              raise ArgumentError, 'enrollment package escapes controls' unless root == CONTROLS || root.start_with?("#{CONTROLS}/")
+
+              manifest = new.json_load(File.binread(File.join(root, 'manifest.json')))
+            end
+            transfer = File.join(root, 'transfer')
+            transfer = nil unless File.directory?(transfer) && File.realpath(transfer) == transfer
+            { package_root: root, manifest: manifest, feature_set: manifest.fetch(:feature_set, FEATURE_SET), transfer_root: transfer }
+          end
+
+          def build(configured:, defaults:, contract: nil, **)
             @enrollment = configured.dig(:local_verification, :enrollment)
             return defaults unless @enrollment.is_a?(Hash) && configured[:enabled] != false &&
                                    configured.dig(:local_verification, :enabled) != false
 
+            @contract = contract
             validate_configuration!(configured: configured)
-            resolved = resolve_package(trial_id: @enrollment.fetch(:trial_id))
+            resolved = self.class.resolve_package(trial_id: @enrollment.fetch(:trial_id), enrollment: @enrollment)
             @package_root = resolved[:package_root]
             @effective_feature_set = resolved[:feature_set]
-            @features = ApprovedSourceSet.features(feature_set: @effective_feature_set)
+            @features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: @effective_feature_set)
+            @source_root = File.realpath(contract ? contract.fetch(:gem_root) : Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+              feature_set: @effective_feature_set, fallback: ROOT
+            ))
+            @repository = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.repository(feature_set: @effective_feature_set)
             manifest = resolved[:manifest]
             @repair = defaults.dig(:local_verification, :repair).merge(enabled: true, **@enrollment.fetch(:route))
             @repair.merge!(configured.dig(:local_verification, :repair) || {})
@@ -311,7 +382,7 @@ module Legion
             feedback[:cases] = sealed_cases(rows: manifest.fetch(:cases))
             verify_dependencies!(request: context[:request], feedback: feedback)
             enrolled_settings(defaults: defaults, configured: configured, context: context, feedback: feedback)
-          rescue KeyError => e
+          rescue KeyError, IOError, SystemCallError => e
             raise ArgumentError, "invalid successor enrollment controls: #{e.message}"
           end
 
@@ -328,13 +399,17 @@ module Legion
             raise ArgumentError, 'invalid enrollment worker_id' unless worker.is_a?(String) && IDENTIFIER.match?(worker)
             raise ArgumentError, 'enrollment requires a private base_path' unless configured[:base_path].is_a?(String) && !configured[:base_path].strip.empty?
 
+            validate_pinned_inputs!(configured: configured)
+            validate_limits!(limits: configured.fetch(:canary_limits, {}))
+          end
+
+          def validate_pinned_inputs!(configured:)
             verification = configured.fetch(:local_verification)
             if configured[:canary] || verification[:request] || verification.key?(:successor) || @enrollment.key?(:job) ||
+               (!@contract && @enrollment.keys.intersect?(%i[package_root package_sha256])) ||
                (verification.fetch(:repair, {}).keys - %i[enabled seed temperature top_p]).any?
               raise ArgumentError, 'enrollment cannot override pinned verification inputs'
             end
-
-            validate_limits!(limits: configured.fetch(:canary_limits, {}))
           end
 
           def validate_limits!(limits:)
@@ -353,23 +428,32 @@ module Legion
             # The native overlay merges hashes and unions arrays. Keep both
             # jobs out of the active slots so switching jobs cannot union them.
             action = configured[:local_verification].fetch(:input_action, 'dispatch')
+            raise ArgumentError, 'unknown input action' unless %w[dispatch preview].include?(action)
+
             job = { canary: context[:canary], local_verification: context.slice(:request, :repair).merge(enabled: true, input_action: action) }
+            limits = defaults[:canary_limits].merge(max_revisions: 1, max_recovery_attempts: 0,
+                                                    **configured.fetch(:canary_limits, {}))
+            if @contract
+              job.merge!(base_path: configured[:base_path], canary_limits: limits, local_adoption: adoption)
+              job[:local_verification].merge!(enrollment: @enrollment, successor: feedback)
+            end
             verification = defaults[:local_verification].merge(enabled: true, repair: @repair, enrollment: @enrollment.merge(job: job), successor: feedback)
-            limits = configured.fetch(:canary_limits, {})
-            defaults.merge(enabled: true, autonomous_build: configured.fetch(:autonomous_build, true), base_path: configured[:base_path],
-                           local_adoption: adoption, local_verification: verification,
-                           canary_limits: defaults[:canary_limits].merge(max_revisions: 1, max_recovery_attempts: 0,
-                                                                         output_tokens: limits.fetch(:output_tokens, MAX_OUTPUT_TOKENS)))
+            defaults.merge(enabled: configured.fetch(:enabled, true), autonomous_build: configured.fetch(:autonomous_build, true),
+                           base_path: configured[:base_path], build: defaults[:build].merge(configured.fetch(:build, {})),
+                           local_adoption: adoption, local_verification: verification, canary_limits: limits)
           end
 
           def target(role:, control:)
             feature = @features.fetch(role.to_s)
             request = baseline_request(role: role, control: control, path: feature[:path])
             canary = json_load(File.read(request[:scope_path]))
-            source = File.read(File.join(ROOT, feature[:path]))
+            source_path = File.join(@source_root, feature[:path])
+            raise ArgumentError, "#{role} source escapes registered root" unless File.realpath(source_path) == source_path
+
+            source = File.binread(source_path)
             validate_target!(role: role, request: request, canary: canary, source: source, control: control)
             scope = repair_scope(feature: feature, role: role, source: source, task: canary[:objective], canary: canary)
-            points = CandidateRepairScope.new.descriptors(sources: { feature[:path] => source }, scope: scope)
+            points = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new.descriptors(sources: { feature[:path] => source }, scope: scope)
             raise ArgumentError, "invalid #{role} statement bounds" unless points
 
             region = points.first.fetch(:region)
@@ -387,10 +471,10 @@ module Legion
           end
 
           def baseline_request(role:, control:, path:)
-            request = { mode: 'baseline', source_layout: 'canonical', source_root: ROOT, path: path,
+            request = { mode: 'baseline', source_layout: 'canonical', source_root: @source_root, path: path,
                         trial_id: @enrollment.fetch(:trial_id), run_id: role.to_s }
             inputs = INPUTS
-            inputs = inputs.merge(verification_dependencies: :verification_dependencies_file) if role == :context
+            inputs = inputs.merge(verification_dependencies: :verification_dependencies_file) if control.key?(:verification_dependencies_file)
             inputs.each do |name, key|
               pin = control_pin(file: control.fetch(key))
               request[:"#{name}_path"] = pin[:path]
@@ -401,9 +485,13 @@ module Legion
 
           def validate_target!(role:, request:, canary:, source:, control:)
             sha = Digest::SHA256.hexdigest(source)
-            unless (canary in { source: 'operator', repository: 'LegionIO/lex-mind-growth', base_revision: /\A[a-f0-9]{40}\z/, objective: String }) &&
+            unless (canary in { source: 'operator', base_revision: /\A[a-f0-9]{40}\z/, objective: String }) &&
+                   canary[:repository] == @repository &&
                    !canary[:objective].strip.empty? && canary[:files] == [{ path: request[:path], sha256: sha }] && !canary.key?(:asset)
               raise ArgumentError, "#{role} scope does not pin the active repository target"
+            end
+            if canary.key?(:target) && canary[:target].slice(:owner, :method, :path) != @features.fetch(role.to_s).slice(:owner, :method, :path)
+              raise ArgumentError, "#{role} target does not match its registered feature"
             end
             if role == :feedback && canary[:comparison] != 'static_public_interface'
               raise ArgumentError, 'the feedback scope must retain the caller parameter projection'
@@ -439,7 +527,7 @@ module Legion
           def verify_dependencies!(request:, feedback:)
             dependency = json_load(File.read(request[:verification_dependencies_path]))
             target = feedback.fetch(:canary).fetch(:files).first
-            return if dependency == { schema_version: 1, readonly_sources: [target.merge(source: File.read(File.join(ROOT, target[:path])))] }
+            return if dependency == { schema_version: 1, readonly_sources: [target.merge(source: File.binread(File.join(@source_root, target[:path])))] }
 
             raise ArgumentError, 'context dependency does not match baseline feedback'
           end
@@ -472,7 +560,7 @@ module Legion
             raise ArgumentError, 'missing private enrollment control path' unless configured_path.is_a?(String)
 
             path = File.realpath(configured_path)
-            allowed = private_path || path.start_with?("#{CONTROLS}/")
+            allowed = private_path || path.start_with?("#{@package_root}/")
             unless allowed && File.file?(path) && Digest::SHA256.file(path).hexdigest == file[:sha256]
               raise ArgumentError, "invalid enrollment control #{file[:path]}"
             end
@@ -480,20 +568,9 @@ module Legion
             file.merge(path: path)
           end
 
-          # Resolve the control package from the enrollment's trial_id.
-          # A registered package directory (growth-<trial_id>/) carries its
-          # own manifest and feature set.  The v1 flat manifest at CONTROLS/
-          # is the fallback when no package directory matches.
+          # Retained for callers inspecting historical startup packages.
           def resolve_package(trial_id:)
-            package_dir = File.join(CONTROLS, trial_id)
-            if File.directory?(package_dir) && File.file?(File.join(package_dir, 'manifest.json'))
-              manifest = json_load(File.read(File.join(package_dir, 'manifest.json')))
-              feature_set = manifest.fetch(:feature_set) { FEATURE_SET }
-              { package_root: File.realpath(package_dir), manifest: manifest, feature_set: feature_set }
-            else
-              manifest = json_load(File.read(File.join(CONTROLS, 'manifest.json')))
-              { package_root: File.realpath(CONTROLS), manifest: manifest, feature_set: FEATURE_SET }
-            end
+            self.class.resolve_package(trial_id: trial_id, enrollment: {})
           end
         end
       end

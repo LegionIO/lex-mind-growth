@@ -193,7 +193,9 @@ module Legion
             return false unless context.is_a?(Hash) && context[:arm_id] == arm
             return false unless context[:case_id] == @enrollment_cases[context[:parent]]
             return false unless @attempt.valid?(context: context, parent: parent)
-            return false unless @attempt.mechanism_bound?(context: context, binding: proposal[:binding])
+
+            feature_set = parent.dig(:selected_baseline, :feature_set)
+            return false unless @attempt.mechanism_bound?(context: context, binding: proposal[:binding], feature_set: feature_set)
             return false unless valid_observation?(admission: native[:admission])
 
             RepairProposalCustody.new.valid?(

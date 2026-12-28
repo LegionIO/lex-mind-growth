@@ -37,7 +37,7 @@ module Legion
 
             state = proposer_snapshot(reference: reference, current: true)
             loaded = reference ? LocalAdoption.loaded : baseline_observation(state: state)
-            return unless state && loaded_matches?(state: state, loaded: loaded, pid: ::Process.pid)
+            return unless state && loaded_matches?(state: state, loaded: loaded, pid: ::Process.pid, feature_set: state[:feature_set])
 
             context = enrollment.except(:selected_reference).merge(
               schema_version: 1, implementation: state.except(:sources),
@@ -60,7 +60,7 @@ module Legion
 
             state = proposer_snapshot(reference: implementation[:reference], current: false)
             !state.nil? && digest(state.except(:sources)) == digest(implementation) &&
-              loaded_matches?(state: state, loaded: context[:loaded], pid: context[:producer_pid])
+              loaded_matches?(state: state, loaded: context[:loaded], pid: context[:producer_pid], feature_set: state[:feature_set])
           end
 
           def context_shape?(context:, parent:)
@@ -100,15 +100,44 @@ module Legion
             { limits: parent[:limits], repair: parent[:repair]&.except(:scope), review_policy: parent[:review_policy], runner_sha256: parent[:runner_sha256] }
           end
 
-          def mechanism_bound?(context:, binding:, **)
+          def mechanism_bound?(context:, binding:, feature_set: nil, **)
             observed = context.dig(:loaded, :loaded_sources)
             return false unless observed.is_a?(Hash) && binding[:input_mechanism].is_a?(Hash)
 
-            { LocalAdoption::TARGET => :location_input, LocalAdoption::FEEDBACK_TARGET => :feedback_input }.all? do |path, method|
+            map = registered_mechanism_map(feature_set: feature_set)
+            return false if map.empty?
+
+            map.all? do |path, method|
               loaded = observed[path] || observed[path.to_sym]
               actual = binding[:input_mechanism][method]
               loaded.is_a?(Hash) && actual.is_a?(Hash) && actual[:path] == loaded[:path] && actual[:sha256] == loaded[:sha256]
             end
+          end
+
+          # Validate that the scope and canary target the authenticated feedback
+          # role for the given feature set. Returns false when the scope
+          # descriptors do not resolve or the method does not match the
+          # registered feedback descriptor.
+          def feedback_scope?(metadata:, request:, canary:, scope:, sources:, **)
+            return false unless metadata.is_a?(Hash) && scope.is_a?(Hash) && canary.is_a?(Hash)
+
+            feature_set = metadata[:feature_set]
+            return false unless feature_set.is_a?(String)
+
+            feedback = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')
+            target = feedback.fetch(:path)
+            return false unless scope[:path] == target && request[:path] == target
+            return false unless canary[:files] == [{ path: target, sha256: scope[:source_sha256] }]
+            return false unless scope[:task] == canary[:objective]
+            return false unless metadata[:source_digests].key?(target)
+
+            points = CandidateRepairScope.new.descriptors(sources: sources.transform_keys(&:to_s), scope: scope)
+            return false unless points.is_a?(Array) && points.any?
+
+            points.all? { |point| point[:method] == feedback[:method] }
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :feedback_scope)
+            false
           end
 
           def digest(value, **) = sha(json_dump(canonical(value)))
@@ -133,7 +162,7 @@ module Legion
             reference ? reader.snapshot(reference: reference, current: current) : reader.baseline_snapshot
           end
 
-          # A baseline worker may deliberately skip selection. Observe the two
+          # A baseline worker may deliberately skip selection. Observe the
           # bound Ruby methods, not the current pointer of the target worker.
           def baseline_observation(state:)
             return unless state && state[:reference].nil?
@@ -204,7 +233,7 @@ module Legion
             false
           end
 
-          def loaded_matches?(state:, loaded:, pid:)
+          def loaded_matches?(state:, loaded:, pid:, feature_set: nil)
             return false unless loaded.is_a?(Hash) && loaded[:loaded] == !state[:reference].nil? && loaded[:pid] == pid
             return false unless loaded[:reference] == state[:reference] && loaded[:source_set_sha256] == state[:source_set_sha256]
 
@@ -214,14 +243,59 @@ module Legion
             return false unless observed.keys.map(&:to_s).sort == digests.keys.map(&:to_s).sort
 
             observed.all? do |path, row|
-              source_row_matches?(row: row, digests: digests, path: path) && (state[:reference] || baseline_row?(path: path.to_s, row: row))
+              source_row_matches?(row: row, digests: digests, path: path) &&
+                (state[:reference] || baseline_row?(path: path.to_s, row: row, feature_set: feature_set))
             end
           end
 
-          def baseline_row?(path:, row:)
-            feature = GrowthSourceStatus::FEATURES[path]
-            feature && row[:owner] == feature[:owner] && row[:method] == feature[:method].to_s &&
-              row[:path] == File.expand_path(File.basename(path), __dir__)
+          def baseline_row?(path:, row:, feature_set: nil)
+            features = authenticated_baseline_features(feature_set: feature_set)
+            return false unless features
+
+            feature = features.values.find { |f| f[:path] == path }
+            return false unless feature
+
+            row[:owner] == feature[:owner] && row[:method] == feature[:method].to_s &&
+              row[:path] == authenticated_baseline_source_path(feature: feature, feature_set: feature_set)
+          end
+
+          def authenticated_baseline_features(feature_set:)
+            ApprovedSourceSet.features(feature_set: feature_set.is_a?(String) ? feature_set : 'mind_growth_context_v1')
+          rescue ApprovedSourceSet::Rejected => e
+            # Non-nil unknown feature_set fails closed.
+            if feature_set.is_a?(String)
+              handle_exception(e, level: :debug, operation: :authenticated_baseline_features)
+              return nil
+            end
+
+            # Nil fallback: legacy v1 from GrowthSourceStatus constant.
+            GrowthSourceStatus::FEATURES.to_h do |path, desc|
+              [path, { path: path, owner: desc[:owner], method: desc[:method].to_s }]
+            end
+          end
+
+          def authenticated_baseline_source_path(feature:, feature_set:)
+            if feature_set.is_a?(String)
+              root = ApprovedSourceSet.source_root(feature_set: feature_set, fallback: ApprovedSourceSet::PROJECT_ROOT)
+              File.join(root, feature[:path])
+            else
+              File.expand_path(File.basename(feature[:path]), __dir__)
+            end
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :authenticated_baseline_source_path)
+            nil
+          end
+
+          def registered_mechanism_map(feature_set:)
+            features = if feature_set.is_a?(String)
+                         ApprovedSourceSet.features(feature_set: feature_set)
+                       else
+                         ApprovedSourceSet.features(feature_set: 'mind_growth_context_v1')
+                       end
+            features.to_h { |_role, f| [f[:path], f[:method].to_sym] }
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :registered_mechanism_map)
+            {}
           end
 
           def source_row_matches?(row:, digests:, path:)

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/logging'
 require 'fileutils'
 require 'securerandom'
@@ -55,6 +56,15 @@ module Legion
             return terminal if terminal && terminal_matches?(terminal: terminal, selection: selection)
 
             return held(:successor_not_loaded) unless loaded_active?(loaded: loaded, selection: selection)
+
+            # A contract-enrolled job carries its own trial policy (enrollment,
+            # successor, adoption) derived by for_contract.  Use those directly
+            # instead of the outer host settings so cold workers observe exact
+            # compiled source descriptors and never inherit a stale v3 scope.
+            enrolled_job = settings.dig(:local_verification, :enrollment, :job)
+            if enrolled_job.is_a?(Hash) && enrolled_job.dig(:local_verification, :enrollment).is_a?(Hash)
+              return advance_enrolled(selection: selection, enrolled_job: enrolled_job, loaded: loaded)
+            end
 
             trial = settings.dig(:local_verification, :successor)
             return held(:successor_trial_unconfigured) unless trial.is_a?(Hash)
@@ -127,11 +137,55 @@ module Legion
             { next_action: :yield_worker, reason: :consumer_unavailable, wake_up: :actor_tick }
           end
 
+          # Negative terminal outcomes release this trial's reservation; they
+          # neither select a parent nor grant a candidate another attempt.
+          def recorded_disposition
+            recovery = read_recovery_state
+            terminal = recovery&.dig(:terminal) == true ? recovery : read_terminal
+            return unless terminal.is_a?(Hash)
+
+            status = terminal[:status].to_s
+            closed = %w[tie loss].include?(status) && terminal[:success] == true && terminal[:promotable] == false
+            return unless closed || %w[held invalid missing terminal_rejection].include?(status)
+
+            kind = terminal.equal?(recovery) ? 'successor_recovery' : 'successor_terminal'
+            reference = { kind: kind, id: Digest::SHA256.hexdigest(json_dump(terminal)) }
+            { status: closed ? :closed : :held, reason: terminal[:reason] || status, reference: reference }
+          end
+
           private
 
           def loaded_active?(loaded:, selection:)
             loaded.is_a?(Hash) && loaded[:loaded] == true && loaded[:pid] == ::Process.pid &&
               loaded[:generation_id] == selection[:generation_id]
+          end
+
+          # Contract-enrolled path: the job carries its own enrollment,
+          # successor, adoption and limits.  SuccessorSettings.with_job
+          # resets outer entries and projects the job's copies so the cold
+          # worker observes exactly the compiled descriptors.
+          def advance_enrolled(selection:, enrolled_job:, loaded:)
+            trial = enrolled_job.dig(:local_verification, :successor)
+            return held(:successor_trial_unconfigured) unless trial.is_a?(Hash)
+
+            # The enrolled A job projects enrollment/adoption/successor so
+            # SelectedGrowthRequest reads the contract's feature_set and scopes.
+            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: enrolled_job) do
+              job = Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest.new.successor(
+                policy: trial, loaded: loaded
+              )
+              return job unless job[:success] == true
+
+              # The derived B job is a standard (non-contract) job. Project it
+              # for dispatch_b exactly like the legacy path so successor_baseline
+              # and each worker read the B request, not A's.
+              Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job.fetch(:job)) do
+                dispatch_b(selection: selection, trial: trial, job: job.fetch(:job))
+              end
+            end
+          rescue IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :advance_enrolled_reactor)
+            held(:reactor_error, error: e.message)
           end
 
           def dispatch_b(selection:, trial:, job:)
@@ -331,6 +385,7 @@ module Legion
 
           def classify(result:)
             status = result[:status].to_s
+            return :held if status == 'held' && result[:terminal] == true
             return :rejection if status == 'terminal_rejection'
             return :rejection if result[:success] == false && result[:terminal] == true
             return :rejection if result[:success] == false && result.key?(:approval) && result[:promotable] == false
@@ -355,7 +410,8 @@ module Legion
             return unless File.file?(path)
 
             json_load(File.read(path))
-          rescue Legion::JSON::ParseError, IOError, SystemCallError => _e
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_reactor_recovery)
             nil
           end
 

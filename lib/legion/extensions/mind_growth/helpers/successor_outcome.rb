@@ -144,9 +144,11 @@ module Legion
           end
 
           def probe_binding?(probe:, loaded:)
+            probe_feature_set = probe[:feature_set] || 'mind_growth_context_v1'
+            loaded_feature_set = loaded[:feature_set] || 'mind_growth_context_v1'
             probe[:pid] == loaded[:pid] && probe[:reference] == loaded[:reference] &&
               probe[:source_set_sha256] == loaded[:source_set_sha256] && checksum?(probe[:input_sha256]) &&
-              probe[:mechanism].is_a?(Hash) &&
+              probe[:mechanism].is_a?(Hash) && probe_feature_set == loaded_feature_set &&
               loaded_mechanisms_match?(loaded: loaded, mechanism: probe[:mechanism], input_sha256: probe[:input_sha256])
           end
 
@@ -437,12 +439,35 @@ module Legion
 
           def loaded_mechanisms_match?(loaded:, mechanism:, input_sha256:)
             sources = loaded[:loaded_sources]
-            sources.is_a?(Hash) && mechanism_request_valid?(mechanism: mechanism, input_sha256: input_sha256) &&
-              %i[location_input feedback_input].all? do |name|
-                mechanism_source_valid?(
-                  row: mechanism[name], loaded_sources: sources, input_sha256: input_sha256, name: name
-                )
-              end
+            return false unless sources.is_a?(Hash) && mechanism_request_valid?(mechanism: mechanism, input_sha256: input_sha256)
+            return false unless schema2_mechanism_sources_valid?(loaded: loaded, sources: sources)
+
+            sources.values.all? do |loaded_row|
+              next false unless loaded_row.is_a?(Hash)
+
+              mechanism.values.any? { |entry| entry.is_a?(Hash) && loaded_source_matches?(loaded_row: loaded_row, row: entry) }
+            end
+          end
+
+          # Schema 2: explicit feature_set requires source_digests present and matching each feature.
+          def schema2_mechanism_sources_valid?(loaded:, sources:)
+            feature_set = loaded[:feature_set]
+            return true unless feature_set
+
+            digests = loaded[:source_digests]
+            return false unless digests.is_a?(Hash)
+
+            str_sources = sources.transform_keys(&:to_s)
+            str_digests = digests.transform_keys(&:to_s)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
+            features.each_value.all? do |feature|
+              row = str_sources[feature[:path]]
+              row.is_a?(Hash) && row.slice(:owner, :method) == feature.slice(:owner, :method) &&
+                row[:sha256] == str_digests[feature[:path]]
+            end
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :schema2_mechanism_sources)
+            false
           end
 
           def mechanism_request_valid?(mechanism:, input_sha256:)
@@ -450,13 +475,6 @@ module Legion
             request.is_a?(Hash) && checksum?(request[:sha256]) && request[:path].is_a?(String) &&
               checksum?(request[:input_sha256]) && checksum?(request[:output_sha256]) &&
               request[:output_sha256] == input_sha256
-          end
-
-          def mechanism_source_valid?(row:, loaded_sources:, input_sha256:, name:)
-            output = row && row[:output_sha256]
-            row.is_a?(Hash) && checksum?(row[:input_sha256]) && checksum?(output) &&
-              (name == :feedback_input || output == input_sha256) &&
-              loaded_sources.values.any? { |loaded_row| loaded_source_matches?(loaded_row: loaded_row, row: row) }
           end
 
           def loaded_source_matches?(loaded_row:, row:)

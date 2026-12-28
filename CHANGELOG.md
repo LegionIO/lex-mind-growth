@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.95] - 2026-12-27
+
+### Added
+- Add immutable preparation journals and a compiled-template package producer, with native A/B editor and causal validation gates. The production template catalog remains empty pending a demonstrated new native repair dependency.
+- Join screened repository changes to uniquely bound operations without treating filenames or CI failures as proof of a method defect.
+
+### Fixed
+- Derive adoption, successor scopes and cold-worker policy from the selected package instead of the outer trial. Reject contradictory method/statement scopes before consuming a proposal.
+- Trace v1 and v3 transfer requests through their actual isolated Ruby methods, including distinct preparation-state and delivered-request digests. Reject unsupported role pairs rather than relabeling a v1 trace.
+- Validate enrolled source scopes before running control probes. Persist negative successor outcomes so held, tied and lost trials yield their scheduler reservations without replaying proposals.
+
 ## [0.3.94] - 2026-12-27
 
 ### Fixed

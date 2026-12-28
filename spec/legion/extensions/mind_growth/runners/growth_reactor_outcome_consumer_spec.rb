@@ -62,6 +62,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthReactor, 'outcome 
     expect(events.size).to eq(1)
   end
 
+  it 'yields a recorded recovery hold without turning it into a rejection or rewriting its evidence' do
+    result = helpers::SuccessorRecovery.new(root: @root).advance(loaded: { loaded: false })
+    expect(result).to include(status: :held, terminal: true, reason: :invalid_cold_worker)
+    original = File.binread(result[:artifact])
+
+    action = reactor.consume(result: result, selection: selection)
+    expect(action).to include(next_action: :yield_worker, reason: :invalid_cold_worker)
+    expect(events.last[:classification]).to eq('held')
+    first = reactor.recorded_disposition
+    expect(first).to include(status: :held, reason: 'invalid_cold_worker',
+                             reference: a_hash_including(kind: 'successor_recovery'))
+    expect(reactor.recorded_disposition).to eq(first)
+    expect(File.binread(result[:artifact])).to eq(original)
+  end
+
   # ── Tie / Loss ─────────────────────────────────────────────────────
 
   it 'consumes a tie with admit_other_work keeping the parent active' do

@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 
 module Legion
   module Extensions
@@ -25,13 +26,17 @@ module Legion
             selected_manifest_path selected_manifest_sha256 rollback_target rolled_back_from loaded_path loaded_sha256
           ].freeze
 
-          def capture
+          def capture(feature_set: nil, **)
+            features = resolved_features(feature_set: feature_set)
+            return { pid: ::Process.pid, status: :held, reason: :unknown_feature_set, methods: {}, adoption: nil } unless features
+
             adoption = already_loaded(:LocalAdoption)
             receipt = adoption.loaded if adoption
             canary = already_loaded(:Canary)
-            methods = bound_methods(canary: canary)
-            { pid: ::Process.pid, status: binding_status(methods: methods, receipt: receipt), methods: methods,
-              adoption: receipt.is_a?(Hash) ? metadata_copy(receipt.slice(*RECEIPT_FIELDS)) : nil }
+            methods = bound_methods(canary: canary, features: features)
+            adopted = receipt.is_a?(Hash) && receipt[:loaded] == true
+            { pid: ::Process.pid, status: binding_status(methods: methods, receipt: receipt, features: features), methods: methods,
+              adoption: adopted ? metadata_copy(receipt.slice(*RECEIPT_FIELDS)) : nil }
           end
 
           private
@@ -43,10 +48,10 @@ module Legion
             namespace.const_get(name, false)
           end
 
-          def bound_methods(canary:)
+          def bound_methods(canary:, features:)
             return {} unless canary.is_a?(Class)
 
-            FEATURES.each_with_object({}) do |(feature, expected), result|
+            features.each_with_object({}) do |(feature, expected), result|
               name = expected[:method]
               next unless canary.method_defined?(name) || canary.private_method_defined?(name)
 
@@ -66,15 +71,27 @@ module Legion
             identity.merge(error: e.class.name)
           end
 
-          def binding_status(methods:, receipt:)
-            return :unbound unless methods.size == FEATURES.size && methods.values.all? { |entry| entry[:sha256].is_a?(String) }
+          def binding_status(methods:, receipt:, features:)
+            return :unbound unless methods.size == features.size && methods.values.all? { |entry| entry[:sha256].is_a?(String) }
             return :bound if receipt.is_a?(Hash) && receipt[:loaded] == true
+            return :baseline if receipt.is_a?(Hash) && receipt[:loaded] == false && receipt[:status].to_s == 'baseline'
 
-            baseline = FEATURES.all? do |feature, expected|
+            baseline = features.all? do |feature, expected|
               actual = methods.fetch(feature)
               actual[:owner] == expected[:owner] && actual[:path] == File.expand_path(File.basename(feature), __dir__)
             end
             baseline ? :baseline : :bound
+          end
+
+          def resolved_features(feature_set:)
+            return FEATURES unless feature_set.is_a?(String)
+
+            ApprovedSourceSet.features(feature_set: feature_set).to_h do |_, entry|
+              [entry[:path], { method: entry[:method].to_sym, owner: entry[:owner] }]
+            end
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :resolve_growth_features)
+            nil
           end
 
           def metadata_copy(value)

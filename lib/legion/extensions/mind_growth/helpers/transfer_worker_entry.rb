@@ -24,30 +24,63 @@ module Legion
           class Probe
             include Legion::JSON::Helper
             include Legion::Extensions::MindGrowth::Helpers::CanaryPractice
+
+            def initialize(input_bytes:)
+              @probe_settings = { canary_limits: { input_bytes: input_bytes }.freeze }.freeze
+            end
+
+            private
+
+            def settings = @probe_settings
           end
 
           module_function
+
+          # Supported A/B contract probes:
+          #   v1: location_input / feedback_input (CanaryPractice)
+          #   v3: prepare_verification_input / feedback_input (VerificationRequestInput + CanaryPractice)
+          # Unsupported: Factory run_pipeline/measure — no probe modules in this gem.
+          SUPPORTED_CONTRACTS = {
+            %w[location_input feedback_input]             => :v1,
+            %w[prepare_verification_input feedback_input] => :v3
+          }.freeze
 
           def run
             request = json_load($stdin.read)
             task = request.fetch(:task)
             implementation_sha256 = request.fetch(:implementation_sha256)
             input_limit = request.fetch(:input_bytes)
+            a_method = request.fetch(:a_method, 'location_input')
+            b_method = request.fetch(:b_method, 'feedback_input')
             source = task.fetch(:source)
             raise IOError, 'invalid transfer source' unless Digest::SHA256.hexdigest(source) == task.fetch(:raw_source_sha256)
+
+            contract_version = SUPPORTED_CONTRACTS[[a_method, b_method]]
+            unless contract_version
+              warn 'operation=transfer_worker_entry reason=incompatible_transfer_contract ' \
+                   "a_method=#{a_method} b_method=#{b_method} held=true"
+              return nil
+            end
 
             b_path = File.expand_path('revision_feedback.rb', __dir__)
             raise IOError, 'invalid transfer implementation' unless implementation_sha256 == Digest::SHA256.file(b_path).hexdigest
 
-            verify_loaded_sources!
+            if contract_version == :v3
+              require 'legion/settings/helper'
+              require 'legion/extensions/mind_growth/helpers/verification_request_input'
+            end
+
+            verify_loaded_sources!(contract_version: contract_version)
 
             point = statement_point(source: source, path: task.fetch(:path), method: task.fetch(:method))
             raise IOError, 'invalid transfer method boundary' unless point.is_a?(Hash) && point[:success] == true
 
-            probe = Probe.new
+            probe = Probe.new(input_bytes: input_limit)
+            probe.extend(Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput) if contract_version == :v3
             initialize_probe(probe: probe, task: task, point: point, input_limit: input_limit)
-            trace = InvocationTrace.new(probe: probe)
-            input = trace.enable { probe.send(:location_input) }
+            trace = InvocationTrace.new(probe: probe, contract_version: contract_version)
+            input = run_traced_invocation(trace: trace, probe: probe, task: task, point: point,
+                                          contract_version: contract_version)
             raise IOError, 'invalid transfer invocation' unless trace.valid? && trace.feedback_seen? &&
                                                                 probe.instance_variable_get(:@feedback_digest) == task.fetch(:id)
             raise IOError, 'invalid transfer input' unless input.is_a?(String) && input.bytesize <= input_limit
@@ -59,8 +92,40 @@ module Legion
             nil
           end
 
-          def verify_loaded_sources!
-            expected = %w[canary_practice.rb revision_feedback.rb].to_h do |name|
+          def run_traced_invocation(trace:, probe:, task:, point:, contract_version:)
+            trace.enable do
+              if contract_version == :v3
+                # v3: prepare_verification_input sets state, then location_input produces the input.
+                # Trace captures prepare_verification_input and the nested feedback_input.
+                probe.send(:prepare_verification_input, proof:   v3_proof(task: task),
+                                                        scope:   v3_scope(task: task, point: point),
+                                                        sources: { task.fetch(:path) => task.fetch(:source) },
+                                                        points:  [{ statement: point.fetch(:statement), region: point.fetch(:region),
+                                      method: task.fetch(:method) }])
+              end
+              probe.send(:location_input)
+            end
+          end
+
+          def v3_proof(task:)
+            { kind: 'comparison_baseline', id: task.fetch(:id),
+              scope: { objective: task.fetch(:objective) },
+              counts: task.fetch(:counts),
+              execution: { stages: { specs: { evidence: { examples:
+                                                                    task.fetch(:failed_checks).map { |id| { id: id, status: 'failed' } } +
+                                                                      task.fetch(:retained_checks).map { |id| { id: id, status: 'passed' } } } } } } }
+          end
+
+          def v3_scope(task:, point:)
+            { path: task.fetch(:path), source_sha256: task.fetch(:raw_source_sha256), task: task.fetch(:objective),
+              statements: [{ method: task.fetch(:method), line: point.fetch(:statement).fetch(:line),
+                             sha256: Digest::SHA256.hexdigest(point[:statement][:text]) }] }
+          end
+
+          def verify_loaded_sources!(contract_version: :v1)
+            names = %w[canary_practice.rb revision_feedback.rb]
+            names << 'verification_request_input.rb' if contract_version == :v3
+            expected = names.to_h do |name|
               path = File.realpath(File.join(__dir__, name))
               [name, $LOADED_FEATURES.select { |loaded| loaded.end_with?("/#{name}") && File.realpath(loaded) == path }]
             end
@@ -110,48 +175,73 @@ module Legion
           end
 
           class InvocationTrace
-            def initialize(probe:)
+            include Legion::JSON::Helper
+
+            def initialize(probe:, contract_version:)
               @probe = probe
-              @events = []
+              @contract_version = contract_version
+              @owners = { location_input: CanaryPractice, feedback_input: RevisionFeedback }
+              @order = [%i[call location_input], %i[call feedback_input], %i[return feedback_input], %i[return location_input]]
+              if contract_version == :v3
+                @owners[:prepare_verification_input] = VerificationRequestInput
+                @order.unshift(%i[call prepare_verification_input], %i[return prepare_verification_input])
+              end
+              @events = {}
               @invalid = false
-              @depth = 0
             end
 
             def enable(&)
               trace = TracePoint.new(:call, :return) do |event|
-                next unless event.self.equal?(@probe) && %i[location_input feedback_input].include?(event.method_id)
+                name = event.method_id
+                next unless event.self.equal?(@probe) && @owners.key?(name)
 
+                unless event.defined_class == @owners[name] && @order.shift == [event.event, name]
+                  @invalid = true
+                  next
+                end
                 if event.event == :call
-                  @invalid = true unless @depth.zero? || (@depth == 1 && event.method_id == :feedback_input)
-                  @depth += 1
-                  @events << row(event: event)
+                  @events[name] = row(event: event)
                 else
-                  @depth -= 1
-                  @invalid = true if @depth.negative?
-                  current = @events.reverse.find { |entry| entry[:method] == event.method_id.to_s && !entry.key?(:output_sha256) }
-                  @invalid = true unless current && event.return_value.is_a?(String)
-                  current[:output_sha256] = Digest::SHA256.hexdigest(event.return_value) if current
-                  current[:feedback_digest] = @probe.instance_variable_get(:@feedback_digest) if current && event.method_id == :feedback_input
+                  record_return(event: event)
                 end
               end
-              trace.enable(&)
+              trace.enable(target_thread: Thread.current, &)
             end
 
             def valid?
-              !@invalid && @depth.zero? && @events.map { |row| row[:method] } == %w[location_input feedback_input]
+              !@invalid && @order.empty?
             end
 
             def feedback_seen?
-              @events.any? { |row| row[:method] == 'feedback_input' }
+              @events.key?(:feedback_input)
             end
 
             def mechanism(input:, implementation_sha256:)
-              rows = @events.to_h { |row| [row[:method].to_sym, row] }
-              { pid: ::Process.pid, implementation_sha256: implementation_sha256, input_sha256: Digest::SHA256.hexdigest(input),
-                location_input: rows.fetch(:location_input), feedback_input: rows.fetch(:feedback_input) }
+              mechanism = { pid: ::Process.pid, implementation_sha256: implementation_sha256, input_sha256: Digest::SHA256.hexdigest(input) }
+              mechanism[:schema_version] = 2 if @contract_version == :v3
+              mechanism.merge(@events)
             end
 
             private
+
+            def record_return(event:)
+              current = @events[event.method_id]
+              unless current && event.path == current[:path] && Digest::SHA256.file(event.path).hexdigest == current[:sha256]
+                @invalid = true
+                return
+              end
+              output = if event.method_id == :prepare_verification_input
+                         json_dump(@probe.instance_variable_get(:@external_feedback))
+                       else
+                         event.return_value
+                       end
+              unless output.is_a?(String)
+                @invalid = true
+                return
+              end
+              current[:output_sha256] = Digest::SHA256.hexdigest(output)
+              current[:feedback_digest] = @probe.instance_variable_get(:@feedback_digest) if event.method_id == :feedback_input
+            end
 
             def row(event:)
               identity = { owner: event.defined_class.name, method: event.method_id.to_s, path: event.path, line: event.lineno,

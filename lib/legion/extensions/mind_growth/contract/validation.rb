@@ -68,8 +68,9 @@ module Legion
             before, after, restored = documents.values_at(:base, :applied, :restored)
             appears = before.dig(*fact_path).nil? && after.dig(*fact_path) == expected_fact && !expected_fact.empty?
             without_fact = json_load(json_dump(after))
-            without_fact.dig(*fact_path[0...-1]).delete(fact_path.last)
-            preserved = without_fact == before
+            container = fact_path.size == 1 ? without_fact : without_fact.dig(*fact_path[0...-1])
+            container.delete(fact_path.last) if container.is_a?(Hash)
+            preserved = container.is_a?(Hash) && without_fact == before
             disappears = restored == before
             { status: appears && preserved && disappears ? :established : :disproved,
               difference_appears: appears, protected_preserved: preserved, difference_disappears: disappears,
@@ -135,42 +136,68 @@ module Legion
 
           def run_case_spec(spec:, candidate_bytes:, gem_root:, env_name:, expect_weakness_fail:)
             Dir.mktmpdir('growth-contract-') do |workspace|
-              candidate_file = "#{env_name.downcase.delete_prefix('growth_')}.rb"
-              File.binwrite(File.join(workspace, candidate_file), candidate_bytes)
-              spec_path = File.join(workspace, 'case_spec.rb')
-              File.binwrite(spec_path, spec)
-              File.binwrite(File.join(workspace, '.rspec'), '')
-              json_path = File.join(workspace, 'results.json')
+              stdout, status, json_path = execute_child_spec(workspace: workspace, spec: spec,
+                                                             candidate_bytes: candidate_bytes, gem_root: gem_root, env_name: env_name)
+              parsed = parse_child_results(json_path: json_path, stdout: stdout, status: status)
+              classify_result(parsed: parsed, expect_weakness_fail: expect_weakness_fail)
+            end
+          end
 
-              # The child runs the contract gem's own bundle: the daemon's
-              # bundle environment (BUNDLE_FROZEN and friends) must not leak
-              # in, or the child's resolution breaks against a different lock.
-              env = { env_name          => File.join(workspace, candidate_file),
-                      'BUNDLE_GEMFILE'  => File.join(gem_root, 'Gemfile'),
-                      'BUNDLE_FROZEN'   => nil,
-                      'BUNDLE_LOCKFILE' => nil,
-                      'BUNDLE_PATH'     => nil,
-                      'BUNDLE_WITHOUT'  => nil }
-              cmd = ['bundle', 'exec', 'rspec', spec_path, '--format', 'json', '--out', json_path, '--no-color']
-              stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
-              parsed = File.file?(json_path) ? json_load(File.binread(json_path)) : {}
-              examples = parsed.is_a?(Hash) ? Array(parsed[:examples]) : []
-              errors = parsed.fetch(:summary, {}).fetch(:errors_outside_of_examples_count, 1)
+          def execute_child_spec(workspace:, spec:, candidate_bytes:, gem_root:, env_name:)
+            candidate_file = "#{env_name.downcase.delete_prefix('growth_')}.rb"
+            File.binwrite(File.join(workspace, candidate_file), candidate_bytes)
+            spec_path = File.join(workspace, 'spec/generated_spec.rb')
+            FileUtils.mkdir_p(File.dirname(spec_path))
+            File.binwrite(spec_path, spec)
+            File.binwrite(File.join(workspace, '.rspec'), '')
+            json_path = File.join(workspace, 'results.json')
 
-              checks = examples.to_h do |ex|
-                id = ex[:id] || ex[:full_description]
-                [id, ex[:status]&.to_sym]
-              end
+            # The child runs the contract gem's own bundle: the daemon's
+            # bundle environment (BUNDLE_FROZEN and friends) must not leak
+            # in, or the child's resolution breaks against a different lock.
+            env = { env_name          => File.join(workspace, candidate_file),
+                    'BUNDLE_GEMFILE'  => File.join(gem_root, 'Gemfile'),
+                    'BUNDLE_FROZEN'   => nil,
+                    'BUNDLE_LOCKFILE' => nil,
+                    'BUNDLE_PATH'     => nil,
+                    'BUNDLE_WITHOUT'  => nil }
+            cmd = ['bundle', 'exec', 'rspec', './spec/generated_spec.rb', '--format', 'json', '--out', json_path, '--no-color']
+            stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
+            [stdout, status, json_path]
+          end
 
-              valid = errors.zero? && checks.any? && [0, 1].include?(status.exitstatus)
-              all_pass = valid && status.success? && checks.values.all?(:passed)
-              any_fail = valid && status.exitstatus == 1 && checks.values.any?(:failed)
+          def parse_child_results(json_path:, stdout:, status:)
+            raw = File.file?(json_path) ? json_load(File.binread(json_path)) : {}
+            examples = raw.is_a?(Hash) ? Array(raw[:examples]) : []
+            summary = raw.is_a?(Hash) ? raw.fetch(:summary, {}) : {}
+            errors = summary.fetch(:errors_outside_of_examples_count, 1)
+            pending_count = examples.count { |ex| ex[:status]&.to_sym == :pending }
 
-              if expect_weakness_fail
-                { status: any_fail ? :reproduced : :not_reproduced, checks: checks, exit_code: status.exitstatus, diagnostics: stdout }
-              else
-                { status: all_pass ? :repaired : :rejected, checks: checks, exit_code: status.exitstatus, diagnostics: stdout }
-              end
+            checks = examples.to_h do |ex|
+              [ex[:id] || ex[:full_description], ex[:status]&.to_sym]
+            end
+
+            evidence = examples.map do |ex|
+              { rspec_id: ex[:id], description: ex[:full_description], status: ex[:status]&.to_sym,
+                exception_class: ex.dig(:exception, :class),
+                exception_message_prefix: ex.dig(:exception, :message)&.slice(0, 200) }
+            end
+
+            { checks: checks, exit_code: status.exitstatus, diagnostics: stdout,
+              evidence: evidence, example_count: examples.size,
+              errors_outside_examples: errors, pending_count: pending_count }
+          end
+
+          def classify_result(parsed:, expect_weakness_fail:)
+            valid = parsed[:errors_outside_examples].zero? && parsed[:pending_count].zero? &&
+                    parsed[:checks].any? && [0, 1].include?(parsed[:exit_code])
+            all_pass = valid && parsed[:exit_code].zero? && parsed[:checks].values.all?(:passed)
+            any_fail = valid && parsed[:exit_code] == 1 && parsed[:checks].values.any?(:failed)
+
+            if expect_weakness_fail
+              parsed.merge(status: any_fail ? :reproduced : :not_reproduced)
+            else
+              parsed.merge(status: all_pass ? :repaired : :rejected)
             end
           end
         end

@@ -69,7 +69,11 @@ module Legion
           def select_source_set(verification_id:)
             locked do
               previous = selection
-              base = current_source_set(pointer: previous)
+              base = current_source_set(pointer: previous) do |child|
+                if child[:manifest][:schema_version] == 2 && child[:manifest][:verification_id] == verification_id
+                  return reselect_source_child(previous: previous, child: child)
+                end
+              end
               if previous && previous[:generation_id] && previous[:verification_id] == verification_id
                 return source_set_evidence(pointer: previous, state: base, status: :already_selected)
               end
@@ -95,8 +99,18 @@ module Legion
               state = source_set_engine.with_reference(state: state, reference: source_set_reference(pointer: pointer))
               source_set_evidence(pointer: pointer, state: state, status: :selected)
             end
-          rescue ApprovedSourceSet::Rejected => e
+          rescue ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             source_set_reject!(e.message)
+          end
+
+          # A rollback gives the parent a new selection ID. The child's
+          # approval belongs to the original parent selection, not a new edit
+          # against that ID. Republish only the authenticated archived child.
+          def reselect_source_child(previous:, child:)
+            pointer = child[:selection].except(:selection_id).merge(reselected_after: previous[:selection_id])
+            pointer = publish(pointer: pointer)
+            state = source_set_engine.with_reference(state: child[:state], reference: source_set_reference(pointer: pointer))
+            source_set_evidence(pointer: pointer, state: state, status: :selected)
           end
 
           def rollback_source_set(expected_generation_id:)
@@ -118,7 +132,7 @@ module Legion
               target = source_set_engine.with_reference(state: target, reference: source_set_reference(pointer: pointer)) if pointer[:generation_id]
               source_set_evidence(pointer: pointer, state: target, status: :rolled_back)
             end
-          rescue ApprovedSourceSet::Rejected => e
+          rescue ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             source_set_reject!(e.message)
           end
 
@@ -133,7 +147,19 @@ module Legion
 
           def current_source_set(pointer:)
             state = pointer && pointer[:generation_id] ? source_set_state(pointer: pointer, seen: []) : source_set_baseline
-            verify_source_rollback!(pointer: pointer, state: state, seen: []) if pointer && pointer[:rolled_back_reference]
+            return state unless pointer
+
+            if pointer[:schema_version] == 2
+              archive = read!(path: File.join(@directory, "selection-#{pointer[:selection_id]}.json"))
+              unless json_load(archive) == pointer && pointer[:feature_set] == state[:feature_set] && pointer[:source_set_sha256] == state[:source_set_sha256]
+                source_set_reject!('Invalid selected source vector')
+              end
+              source_set_reject!('Missing rollback ancestry') if (!pointer[:generation_id] || pointer[:rolled_back_from]) && !pointer[:rolled_back_reference]
+            end
+            if pointer[:rolled_back_reference]
+              child = verify_source_rollback!(pointer: pointer, state: state, seen: [])
+              yield child if block_given?
+            end
             state
           end
 
@@ -174,6 +200,8 @@ module Legion
           end
 
           def legacy_source_set(manifest:)
+            source_set_reject!('Legacy generation requires the original feature set') unless @policy[:feature_set] == 'mind_growth_context_v1'
+
             base = source_set_baseline
             draft = source_set_engine.compose(base: base, verification_id: manifest[:verification_id])
             candidate = draft[:sources].fetch(LocalAdoption::TARGET)
@@ -204,6 +232,7 @@ module Legion
                    parent&.fetch(:generation_id) == pointer[:generation_id] && parent_sha == state[:source_set_sha256]
               source_set_reject!('Invalid rollback ancestry')
             end
+            child
           end
 
           def source_set_manifest(pointer:)
@@ -228,10 +257,13 @@ module Legion
           end
 
           def source_set_baseline
-            sources = source_set_features.to_h do |_, feature|
-              [feature[:path], read!(path: File.join(File.expand_path('../../../../../', __dir__), feature[:path]))]
-            end
+            sources = source_set_baseline_paths.transform_values { |path| read!(path: path) }
             source_set_engine.baseline(sources: sources)
+          end
+
+          def source_set_baseline_paths
+            root = ApprovedSourceSet.source_root(feature_set: @policy[:feature_set], fallback: ApprovedSourceSet::PROJECT_ROOT)
+            source_set_features.to_h { |_, feature| [feature[:path], File.join(root, feature[:path])] }
           end
 
           def source_set_features = ApprovedSourceSet.features(feature_set: @policy[:feature_set])
@@ -312,9 +344,12 @@ module Legion
           def load_source_set
             pointer = selection
             state = current_source_set(pointer: pointer)
+            context_path = source_set_context_path
             unless pointer && pointer[:generation_id]
+              baseline_paths = source_set_baseline_paths
               return source_set_evidence(pointer: pointer, state: state, status: :baseline).merge(
-                loaded: false, loaded_path: baseline_path, loaded_sha256: state[:source_digests][LocalAdoption::TARGET], pid: ::Process.pid
+                loaded: false, loaded_path: baseline_paths.fetch(context_path),
+                loaded_sha256: state[:source_digests][context_path], pid: ::Process.pid
               )
             end
 
@@ -333,7 +368,8 @@ module Legion
             end
             source_set_reject!('The selected generation changed while binding') unless selection == pointer
             source_set_evidence(pointer: pointer, state: state, status: :loaded).merge(
-              loaded: true, loaded_path: paths.fetch(LocalAdoption::TARGET), loaded_sha256: state[:source_digests].fetch(LocalAdoption::TARGET),
+              loaded: true, loaded_path: paths.fetch(context_path),
+              loaded_sha256: state[:source_digests].fetch(context_path),
               loaded_sources: observed, pid: ::Process.pid
             )
           rescue ApprovedSourceSet::Rejected => e
@@ -341,13 +377,14 @@ module Legion
           end
 
           def require_source_set(paths:, manifest:)
-            return require paths.fetch(LocalAdoption::TARGET) unless manifest[:schema_version] == 2
+            context_path = source_set_context_path
+            return require paths.fetch(context_path) unless manifest[:schema_version] == 2
 
             # Only the registered, already authenticated canonical features are
             # present under this root. Ordinary Ruby require owns its cache.
             root = File.join(source_tree_path(id: manifest[:generation_id]), 'lib')
             $LOAD_PATH.unshift(root) unless $LOAD_PATH.include?(root)
-            require LocalAdoption::TARGET.delete_prefix('lib/').delete_suffix('.rb')
+            require context_path.delete_prefix('lib/').delete_suffix('.rb')
           end
 
           def source_set_load_paths(manifest:)
@@ -356,6 +393,10 @@ module Legion
             end
 
             source_set_features.to_h { |_, feature| [feature[:path], File.join(source_tree_path(id: manifest[:generation_id]), feature[:path])] }
+          end
+
+          def source_set_context_path
+            source_set_features.fetch('context')[:path]
           end
 
           def source_tree_path(id:) = File.join(@directory, "generation-#{id}")

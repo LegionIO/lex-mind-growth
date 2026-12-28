@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
-require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
 
@@ -47,8 +48,10 @@ module Legion
           # returns settings only; the controller owns the overlay and dispatch.
           def successor(policy:, loaded:, **)
             return held(:successor_policy_required) unless valid_successor_policy?(policy: policy)
-            return held(:selected_source_not_loaded) unless loaded.is_a?(Hash) && loaded[:loaded] == true &&
-                                                            loaded[:pid] == ::Process.pid && loaded[:reference].is_a?(Hash)
+
+            pid = ::Process.pid
+            return held(:selected_source_not_loaded) unless loaded in { loaded: true, pid: ^pid, reference: Hash }
+            return held(:selected_source_changed) unless loaded == LocalAdoption.loaded
 
             snapshot = LocalAdoption.new.snapshot(reference: loaded[:reference], current: true)
             custody = SelectedBaselineCustody.new
@@ -61,22 +64,22 @@ module Legion
 
             resolved = resolve(request: request)
             return held(resolved[:reason]) unless resolved[:success]
+            return held(:selected_source_changed) unless resolved[:selected_baseline] == metadata
 
             request = resolved[:request]
 
             canary = policy[:canary]
             repair = policy[:repair]
-            source = snapshot[:sources].fetch(request[:path])
-            points = CandidateRepairScope.new.descriptors(sources: { request[:path] => source }, scope: repair[:scope])
-            return held(:unsupported_successor_scope) unless successor_scope?(canary: canary, request: request,
-                                                                              scope: repair[:scope], points: points)
+            return held(:unsupported_successor_scope) unless CheckComparisonAttempt.new.feedback_scope?(
+              metadata: metadata, request: request, canary: canary, scope: repair[:scope], sources: snapshot[:sources]
+            )
 
             verifier = CandidateVerification.new
             return held(:invalid_successor_request) unless verifier.send(:valid_request?, request: request)
 
             { success: true, job: { canary: canary, local_verification: { enabled: true, input_action: 'dispatch',
                                                                           request: request, repair: repair } } }
-          rescue KeyError, TypeError, ArgumentError, IOError, SystemCallError => e
+          rescue ApprovedSourceSet::Rejected, KeyError, TypeError, ArgumentError, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :successor_selected_growth_request)
             held(:invalid_successor_request)
           end
@@ -118,9 +121,12 @@ module Legion
             forbidden = %i[edits proposal proposal_path proposal_sha256 candidate candidate_sources]
             return if template.keys.any? { |key| forbidden.include?(key) }
 
-            target = policy[:canary][:files].first[:path]
-            feedback_target = contract_feedback_target(feature_set: metadata[:feature_set])
-            return unless feedback_target && target == feedback_target && metadata[:source_digests].key?(target)
+            target = ApprovedSourceSet.features(feature_set: metadata[:feature_set]).fetch('feedback').fetch(:path)
+            return unless policy[:canary][:files].first[:path] == target && template.fetch(:path, target) == target
+            return unless template.fetch(:selected_baseline, metadata[:reference]) == metadata[:reference]
+
+            pins = settings.dig(:local_adoption, :source_scopes)
+            return if pins && (!pins.is_a?(Hash) || !pins.key?(:feedback) || pins[:feedback] != template[:scope_sha256])
 
             source_root = selected_source_root(loaded: loaded, target: target, metadata: metadata)
             return unless source_root
@@ -132,30 +138,17 @@ module Legion
             json_load(json_dump(request))
           end
 
-          def contract_feedback_target(feature_set:)
-            return unless feature_set.is_a?(String)
-
-            ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :contract_feedback_target)
-            nil
-          end
-
           def selected_source_root(loaded:, target:, metadata:)
-            row = loaded[:loaded_sources]&.[](target) || loaded[:loaded_sources]&.[](target.to_sym)
-            path = row.is_a?(Hash) ? row[:path] : nil
-            return unless path.is_a?(String) && path.end_with?("/#{target}") &&
-                          row[:sha256] == metadata[:source_digests][target]
+            observed = loaded[:loaded_sources]
+            row = observed.fetch(target)
+            path = row.fetch(:path)
+            return unless path.end_with?("/#{target}") && row[:sha256] == metadata[:source_digests][target]
 
-            path.delete_suffix("/#{target}")
-          end
+            root = path.delete_suffix("/#{target}")
+            return unless root == File.expand_path(root)
+            return unless metadata[:source_digests].keys.all? { |key| observed.fetch(key)[:path] == File.join(root, key) }
 
-          def successor_scope?(canary:, request:, scope:, points:)
-            return false unless canary[:files] == [{ path: request[:path], sha256: scope[:source_sha256] }]
-            return false unless scope[:path] == request[:path] && scope[:task] == canary[:objective]
-            return false unless points.is_a?(Array) && points.any?
-
-            points.all? { |point| point[:method] == 'feedback_input' }
+            root
           end
 
           def enrolled?
@@ -177,7 +170,7 @@ module Legion
           end
 
           def loaded_matches?(loaded:, metadata:)
-            metadata.all? { |key, value| loaded[key] == value }
+            settings.dig(:local_adoption, :feature_set) == metadata[:feature_set] && metadata.all? { |key, value| loaded[key] == value }
           end
 
           def fresh_job?(request:, metadata:)

@@ -6,6 +6,7 @@ require 'legion/logging'
 
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/successor_enrollment'
+require 'legion/extensions/mind_growth/helpers/change_operation'
 
 module Legion
   module Extensions
@@ -35,9 +36,15 @@ module Legion
                                    eval_unavailable tenant_mismatch inactive_relationship
                                    invalid_report].freeze
 
-          def self.reconcile(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil)
+          def self.reconcile(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil, operation_targets: [])
             new(job: job, root: root, held: held, readers: readers, dispositions: dispositions,
-                registered_ids: registered_ids).reconcile
+                registered_ids: registered_ids, operation_targets: operation_targets).reconcile
+          end
+
+          # Preparation uses the same ranking and exclusion rules as dispatch.
+          # Reading observations does not reserve or consume a model attempt.
+          def self.observations(job:, held:, readers:, operation_targets: [])
+            new(job: job, root: nil, held: held, readers: readers, operation_targets: operation_targets).preparation_candidates
           end
 
           # The reservation identity is a pure function of the recorded hold
@@ -47,7 +54,7 @@ module Legion
             "prep-#{Digest::SHA256.hexdigest(json_dump([reference, weakness_id]))[0, 16]}"
           end
 
-          def initialize(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil)
+          def initialize(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil, operation_targets: [])
             @job = job
             @root = root
             @held = held
@@ -56,6 +63,11 @@ module Legion
               id.is_a?(String) && event.is_a?(Hash) && DISPOSITIONS.include?(event[:status])
             end
             @registered_ids = registered_ids.is_a?(Array) ? registered_ids : nil
+            @operation_targets = operation_targets
+          end
+
+          def preparation_candidates
+            rank_candidates(observed_fragments)
           end
 
           def reconcile
@@ -370,6 +382,14 @@ module Legion
             end
             return if reproduction.zero?
 
+            unless recovered
+              binding = Legion::Extensions::MindGrowth::Helpers::ChangeOperation.resolve(row: row, targets: @operation_targets)
+              if binding
+                return operation_fragment(reader: :review_changes, row: row.merge(binding), recovered: false,
+                                          confirmed: confirmed, reproduction: reproduction, jobs: 1, harm: harm)
+              end
+            end
+
             identity = ['change', repository, number]
             {
               identity:     identity,
@@ -473,8 +493,11 @@ module Legion
           end
 
           def contract_coverage
-            @contract_coverage ||= Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::FEATURES
-                                   .values.flat_map { |features| features.values.map { |f| [f[:owner], f[:method]] } }
+            @contract_coverage ||= Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.feature_sets.flat_map do |feature_set|
+              Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set).values.map do |feature|
+                [feature[:owner], feature[:method]]
+              end
+            end
           end
 
           # A weakness is enrollable when its feature set covers it AND
@@ -511,6 +534,9 @@ module Legion
           # manifest with a feature_set field; the v1 constant is the
           # fallback when no package directory matches the trial_id.
           def resolved_feature_set
+            feature_set = @job.dig(:local_adoption, :feature_set)
+            return feature_set if feature_set.is_a?(String)
+
             trial_id = @job.dig(:local_verification, :request, :trial_id)
             return FEATURE_SET unless trial_id.is_a?(String) && !trial_id.empty?
 

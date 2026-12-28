@@ -104,7 +104,14 @@ module Legion
               require 'legion/data/local'
               require 'legion/extensions/codegen'
               require 'legion/extensions/eval'
-              discovery = task[:role] == 'g0' ? { local_adoption: { enabled: false } } : {}
+              # G0 runs without loading any selected generation, but preserves
+              # the trial's feature_set so GrowthSourceStatus.capture resolves
+              # the correct registered features for the target repository.
+              discovery = if task[:role] == 'g0'
+                            { local_adoption: { enabled: false } }
+                          else
+                            {}
+                          end
               Legion::Settings.with_overlay(extensions: { mind_growth: discovery }) do
                 require 'legion/extensions/mind_growth'
               end
@@ -121,7 +128,8 @@ module Legion
             return held(reason: :successor_worker_required) unless @channel
             return held(reason: :invalid_successor_workspace) unless BuildWorkspace.new.resolve[:path] == @root
 
-            source = GrowthSourceStatus.new.capture
+            feature_set = settings.dig(:local_adoption, :feature_set)
+            source = GrowthSourceStatus.new.capture(**(feature_set ? { feature_set: feature_set } : {}))
             result = if task.key?(:selection)
                        resume_active(selection: task.fetch(:selection))
                      else

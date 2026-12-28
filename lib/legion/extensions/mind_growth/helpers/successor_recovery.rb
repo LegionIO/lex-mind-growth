@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'securerandom'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
@@ -20,7 +21,6 @@ module Legion
           include Legion::JSON::Helper
           include Legion::Logging::Helper
 
-          TARGET = Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
           COMPARISON_IDS = %i[plan_id scorecard_id decision_id].freeze
 
           def initialize(root:, **)
@@ -54,11 +54,13 @@ module Legion
           def advance_locked(loaded:)
             return stop(reason: :invalid_cold_worker) unless valid_loaded_worker?(loaded: loaded)
 
+            @feature_set = loaded[:feature_set] || 'mind_growth_context_v1'
+
             descriptor = read_record(path: File.join(@root, 'recursion-evidence.json'))
             parent = descriptor.dig(:base, :parent)
             return stop(reason: :invalid_recovery_parent) unless parent.is_a?(Hash)
 
-            proof = recovery_proof(parent: parent)
+            proof = recovery_proof(parent: parent, feature_set: @feature_set)
             return stop(reason: :invalid_recovery_parent) unless proof
 
             bind_recovery(parent: parent, proof: proof)
@@ -76,7 +78,11 @@ module Legion
               loaded[:reference].is_a?(Hash) && loaded[:reference][:generation_id] == loaded[:generation_id]
           end
 
-          def recovery_proof(parent:)
+          def recovery_proof(parent:, feature_set:)
+            feedback_path = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(
+              feature_set: feature_set
+            ).fetch('feedback').fetch(:path)
+
             proof = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(
               kind: parent.fetch(:kind), id: parent.fetch(:id)
             )
@@ -84,7 +90,7 @@ module Legion
             return unless proof && authenticated && proof[:record_sha256] == parent[:record_sha256] &&
                           authenticated[:record_sha256] == parent[:record_sha256] &&
                           proof[:request] == authenticated[:request] && proof[:scope] == authenticated[:scope] &&
-                          proof[:repair] == authenticated[:repair] && proof.dig(:request, :path) == TARGET &&
+                          proof[:repair] == authenticated[:repair] && proof.dig(:request, :path) == feedback_path &&
                           proof.dig(:request, :selected_baseline).is_a?(Hash)
 
             proof
@@ -93,6 +99,7 @@ module Legion
           def bind_recovery(parent:, proof:)
             @original = proof.fetch(:selected_baseline)
             @parent = parent
+            @feedback_path = proof.dig(:request, :path)
             @job = { canary: proof.fetch(:scope), local_verification: { enabled: true, input_action: 'dispatch',
                                                                         request: proof.fetch(:request), repair: proof.fetch(:repair) } }
           end
@@ -165,8 +172,8 @@ module Legion
           end
 
           def candidate_digest_matches?(loaded:, winner:, binding:)
-            loaded[:source_digests].fetch(TARGET) == winner[:candidate_sha256] &&
-              binding[:candidate_digests].transform_keys(&:to_s) == { TARGET => winner[:candidate_sha256] }
+            loaded[:source_digests].fetch(@feedback_path) == winner[:candidate_sha256] &&
+              binding[:candidate_digests].transform_keys(&:to_s) == { @feedback_path => winner[:candidate_sha256] }
           end
 
           def measured_gain?(proof:, verified:)
@@ -192,9 +199,15 @@ module Legion
           end
 
           def behavior(input:, mechanism:)
-            raise IOError, 'Inconsistent request output' unless mechanism.dig(:request_input, :output_sha256) == input &&
-                                                                mechanism.dig(:location_input, :output_sha256) == input
             raise IOError, 'Missing request observation' unless input.is_a?(String) && input.match?(/\A[0-9a-f]{64}\z/)
+            raise IOError, 'Inconsistent request output' unless mechanism.dig(:request_input, :output_sha256) == input
+
+            # v1 nested-call invariant: location_input output equals the delivered input.
+            # Schema 2 feature sets use versioned preparation traces; the context
+            # method output may differ (e.g. v3 prepare_verification_input).
+            if !(@feature_set && @feature_set != 'mind_growth_context_v1') && mechanism.dig(:location_input, :output_sha256) != input
+              raise IOError, 'Inconsistent location output'
+            end
 
             { input_sha256: input }
           end
@@ -208,7 +221,9 @@ module Legion
             return unless path == File.join(@root, "successor-invocation-#{digest}.json")
 
             artifact = read_record(path: path, sha256: digest)
+            artifact_feature_set = artifact[:feature_set] || 'mind_growth_context_v1'
             return unless artifact.slice(:pid, :reference, :source_set_sha256) == loaded.slice(:pid, :reference, :source_set_sha256)
+            return unless artifact_feature_set == @feature_set
 
             observed = behavior(input: artifact.fetch(:input_sha256), mechanism: artifact.fetch(:mechanism))
             { invocation: path, pid: loaded[:pid], behavior: observed }

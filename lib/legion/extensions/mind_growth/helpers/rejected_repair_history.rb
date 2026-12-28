@@ -2,7 +2,8 @@
 
 require 'digest/sha2'
 require 'legion/json/helper'
-require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/logging'
+require 'legion/settings/helper'
 require 'legion/extensions/mind_growth/helpers/canonical_eval_handoff'
 
 module Legion
@@ -21,6 +22,8 @@ module Legion
                             verification_dependencies_sha256].freeze
 
           def read(reference:, parent:, **)
+            require 'legion/extensions/mind_growth/helpers/candidate_verification'
+
             return unless reference?(reference: reference) && identity?(identity: parent, kind: 'evaluation')
 
             @reference = json_load(json_dump(reference))

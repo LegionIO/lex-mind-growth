@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/settings/helper'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/canary'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
 
@@ -17,6 +18,77 @@ module Legion
           include Legion::JSON::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
+          extend Legion::Logging::Helper
+
+          MECHANISM_DIGEST_KEYS = %i[sha256 input_sha256 output_sha256].freeze
+
+          # Verify that every loaded source is covered by a mechanism entry
+          # with matching identity, that the request chain produced the input,
+          # and that source digests match when present (schema 2). The mechanism
+          # keys come from the actual trace chain, not the FEATURES registry.
+          def self.bound_mechanism?(loaded:, mechanism:, input_sha256:)
+            return false unless valid_mechanism_input?(mechanism: mechanism, input_sha256: input_sha256)
+
+            sources = loaded.fetch(:loaded_sources).transform_keys(&:to_s)
+            return false unless sources.is_a?(Hash) && !sources.empty?
+            return false unless schema2_sources_valid?(loaded: loaded, sources: sources)
+            return false unless legacy_v1_output_valid?(loaded: loaded, mechanism: mechanism, input_sha256: input_sha256)
+
+            sources.values.all? { |row| source_mechanism_covered?(row: row, mechanism: mechanism, pid: loaded[:pid]) }
+          rescue ApprovedSourceSet::Rejected, KeyError, TypeError => e
+            handle_exception(e, level: :warn, operation: :verify_successor_source_identity)
+            false
+          end
+
+          def self.valid_mechanism_input?(mechanism:, input_sha256:)
+            mechanism.is_a?(Hash) && input_sha256.is_a?(String) && input_sha256.match?(/\A[0-9a-f]{64}\z/) &&
+              mechanism.dig(:request_input, :output_sha256) == input_sha256
+          end
+
+          # Schema 2: explicit feature_set requires source_digests present and matching.
+          def self.schema2_sources_valid?(loaded:, sources:)
+            feature_set = loaded[:feature_set]
+            return true unless feature_set
+
+            digests = loaded[:source_digests]
+            return false unless digests.is_a?(Hash)
+
+            digests = digests.transform_keys(&:to_s)
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            return false unless sources.size >= features.size && digests.size >= features.size
+
+            features.each_value.all? { |feature| schema2_feature_valid?(feature: feature, sources: sources, digests: digests) }
+          end
+
+          def self.schema2_feature_valid?(feature:, sources:, digests:)
+            return false unless digests[feature[:path]].is_a?(String)
+
+            row = sources[feature[:path]]
+            row.is_a?(Hash) && row.slice(:owner, :method) == feature.slice(:owner, :method) && row[:sha256] == digests[feature[:path]]
+          end
+
+          # Legacy v1 (no feature_set): enforce location_input output == input invariant.
+          def self.legacy_v1_output_valid?(loaded:, mechanism:, input_sha256:)
+            return true if loaded[:feature_set]
+
+            mechanism.dig(:location_input, :output_sha256) == input_sha256
+          end
+
+          def self.source_mechanism_covered?(row:, mechanism:, pid:)
+            return false unless row.is_a?(Hash) && row[:path].is_a?(String) && row[:path].start_with?('/')
+
+            mechanism.each_value.any? do |entry|
+              next unless entry.is_a?(Hash)
+
+              entry[:owner] == row[:owner] && entry[:method].to_s == row[:method].to_s &&
+                entry[:path] == row[:path] && entry[:sha256] == row[:sha256] &&
+                MECHANISM_DIGEST_KEYS.all? { |key| entry[key].is_a?(String) && entry[key].match?(/\A[0-9a-f]{64}\z/) } &&
+                (!entry.key?(:pid) || entry[:pid] == pid)
+            end
+          end
+
+          private_class_method :valid_mechanism_input?, :schema2_sources_valid?, :schema2_feature_valid?,
+                               :legacy_v1_output_valid?, :source_mechanism_covered?
 
           def initialize(root:, **)
             @root = File.realpath(root)
@@ -38,11 +110,17 @@ module Legion
             input_sha256 = Digest::SHA256.hexdigest(result[:input])
             mechanism = result[:mechanism]
             return held(reason: :invalid_probe_mechanism) unless mechanism.is_a?(Hash)
-            return held(reason: :unbound_probe_mechanism) unless bound_mechanism?(loaded: loaded, mechanism: mechanism)
+            return held(reason: :unbound_probe_mechanism) unless self.class.bound_mechanism?(
+              loaded: loaded, mechanism: mechanism, input_sha256: input_sha256
+            )
 
+            feature_set = loaded[:feature_set]
             artifact = { pid: ::Process.pid, reference: loaded_reference(loaded: loaded),
-                         source_set_sha256: loaded[:source_set_sha256], input_sha256: input_sha256, mechanism: mechanism,
-                         observed: observed_behavior(result: result, input_sha256: input_sha256, mechanism: mechanism) }
+                         source_set_sha256: loaded[:source_set_sha256],
+                         input_sha256: input_sha256, mechanism: mechanism,
+                         observed: observed_behavior(loaded: loaded, input_sha256: input_sha256, mechanism: mechanism,
+                                                     input_bytes: result[:input].bytesize) }
+            artifact[:feature_set] = feature_set if feature_set
             bytes = json_dump(artifact)
             path = File.join(@root, "successor-invocation-#{Digest::SHA256.hexdigest(bytes)}.json")
             write_once(path: path, bytes: bytes)
@@ -76,26 +154,25 @@ module Legion
               policy[:request].is_a?(Hash) && policy[:repair].is_a?(Hash) && policy[:repair][:scope].is_a?(Hash)
           end
 
-          def bound_mechanism?(loaded:, mechanism:)
-            expected = {
-              location_input: 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb',
-              feedback_input: 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
-            }
-            expected.all? do |method, relative|
-              actual = mechanism[method]
-              loaded_row = loaded[:loaded_sources][relative] || loaded[:loaded_sources][relative.to_sym]
-              actual.is_a?(Hash) && loaded_row.is_a?(Hash) &&
-                actual[:owner] == loaded_row[:owner] && actual[:method] == method.to_s &&
-                actual[:path] == loaded_row[:path] && actual[:sha256] == loaded_row[:sha256]
+          # Legacy v1 (feature_set nil): preserve the original artifact shape
+          # so replaying old receipts produces the same content-addressed hash.
+          # Schema 2 (explicit feature_set): versioned shape with role_outputs.
+          def observed_behavior(loaded:, input_sha256:, mechanism:, input_bytes:)
+            base = { success: true, input_sha256: input_sha256,
+                     mechanism_sha256: Digest::SHA256.hexdigest(json_dump(mechanism)),
+                     request_sha256: mechanism.dig(:request_input, :output_sha256) }
+            if loaded[:feature_set]
+              sources = (loaded[:loaded_sources] || {}).transform_keys(&:to_s)
+              role_outputs = sources.to_h do |path, row|
+                entry = mechanism.values.find { |e| e.is_a?(Hash) && e[:owner] == row[:owner] && e[:method].to_s == row[:method].to_s }
+                [path, entry && entry[:output_sha256]]
+              end
+              base.merge(schema_version: 2, role_outputs: role_outputs)
+            else
+              base.merge(input_bytes:     input_bytes,
+                         location_sha256: mechanism.dig(:location_input, :output_sha256),
+                         feedback_sha256: mechanism.dig(:feedback_input, :output_sha256))
             end
-          end
-
-          def observed_behavior(result:, input_sha256:, mechanism:)
-            { success: result[:success] == true, input_bytes: result[:input].bytesize, input_sha256: input_sha256,
-              mechanism_sha256: Digest::SHA256.hexdigest(json_dump(mechanism)),
-              request_sha256: mechanism.dig(:request_input, :output_sha256),
-              location_sha256: mechanism.dig(:location_input, :output_sha256),
-              feedback_sha256: mechanism.dig(:feedback_input, :output_sha256) }
           end
 
           def write_once(path:, bytes:)

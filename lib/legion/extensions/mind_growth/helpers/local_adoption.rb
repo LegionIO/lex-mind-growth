@@ -137,7 +137,11 @@ module Legion
           # Invalid selected bytes stop startup; no fallback can conceal them.
           def load_selected(**)
             policy = settings[:local_adoption]
-            return { success: true, loaded: false, status: :disabled } if policy.is_a?(Hash) && policy[:enabled] == false
+            if policy.is_a?(Hash) && policy[:enabled] == false
+              return registered_cold_baseline(policy: policy) if cold_worker_feature_set?(policy: policy)
+
+              return { success: true, loaded: false, status: :disabled }
+            end
 
             if adoption_command_absent?(policy: policy)
               @policy = policy
@@ -464,6 +468,57 @@ module Legion
               file.flush
               file.fsync
             end
+          end
+
+          # A G0 cold worker preserves the trial's feature_set but disables
+          # adoption. Require the actual registered baseline sources and verify
+          # each owner/method source_location and digest. No selected-generation
+          # load; ordinary non-worker disabled stays exactly :disabled.
+          def cold_worker_feature_set?(policy:)
+            policy[:feature_set].is_a?(String) && Thread.current[:mind_growth_successor_channel]
+          end
+
+          def registered_cold_baseline(policy:)
+            features = ApprovedSourceSet.features(feature_set: policy[:feature_set])
+            root = ApprovedSourceSet.source_root(feature_set: policy[:feature_set], fallback: ApprovedSourceSet::PROJECT_ROOT)
+            paths = features.to_h { |_, feature| [feature[:path], File.join(root, feature[:path])] }
+            context_path = features.fetch('context')[:path]
+
+            features.each_value { |feature| require paths.fetch(feature[:path]) }
+
+            observed = features.to_h do |_, feature|
+              [feature[:path], cold_observed_role(feature: feature, expected_path: paths.fetch(feature[:path]))]
+            end
+            digests = observed.transform_values { |row| row[:sha256] }
+            authorities = digests.transform_values { { kind: 'baseline' } }
+            result = { success: true, loaded: false, status: :baseline, pid: ::Process.pid,
+                       feature_set: policy[:feature_set], source_digests: digests,
+                       source_set_sha256: ApprovedSourceSet.canonical_digest(value: { feature_set: policy[:feature_set],
+                                                                                      source_digests: digests, authorities: authorities }),
+                       loaded_path: paths.fetch(context_path), loaded_sha256: digests.fetch(context_path),
+                       loaded_sources: observed, generation_id: nil, reference: nil,
+                       verification_id: nil, selection_id: nil, worker_store_path: nil, selection_path: nil }
+            self.class.record_loaded(result: result)
+            result
+          rescue ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :registered_cold_baseline)
+            { success: true, loaded: false, status: :disabled }
+          end
+
+          def cold_observed_role(feature:, expected_path:)
+            owner = feature[:owner].split('::').reject(&:empty?).inject(Object) { |ns, name| ns.const_get(name, false) }
+            name = feature[:method].to_sym
+            method_obj = if owner.is_a?(Module) && (owner.method_defined?(name, false) || owner.private_method_defined?(name, false))
+                           owner.instance_method(name)
+                         elsif owner.respond_to?(name)
+                           owner.method(name)
+                         end
+            raise SecurityError, "Registered method #{name} not loaded on #{feature[:owner]}" unless method_obj
+
+            actual_path = method_obj.source_location&.first
+            raise SecurityError, "Loaded #{name} has unexpected origin" unless actual_path && File.realpath(actual_path) == File.realpath(expected_path)
+
+            { path: actual_path, sha256: Digest::SHA256.file(actual_path).hexdigest, owner: feature[:owner], method: feature[:method] }
           end
 
           def checksum?(value:) = value.is_a?(String) && value.match?(/\A[a-f0-9]{64}\z/)

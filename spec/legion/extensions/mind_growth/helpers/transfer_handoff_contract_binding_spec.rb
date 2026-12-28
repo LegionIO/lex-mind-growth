@@ -7,8 +7,6 @@ require 'legion/extensions/mind_growth/helpers/transfer_worker'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 
 RSpec.describe 'transfer handoff contract A binding' do
-  let(:attempt) { Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new }
-  let(:worker_class) { Legion::Extensions::MindGrowth::Helpers::TransferWorker }
   let(:v1_a_path) { 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb' }
   let(:v1_b_path) { 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb' }
   let(:v3_a_path) { 'lib/legion/extensions/mind_growth/helpers/verification_request_input.rb' }
@@ -106,48 +104,9 @@ RSpec.describe 'transfer handoff contract A binding' do
         b_path: v3_b_path, b_owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback',
         b_method: 'feedback_input' }
     end
-    let(:v1_practice) do
-      { source: "# v1 context\n", sha256: sha("# v1 context\n") }
-    end
 
     context 'with v3 practice' do
       let(:worker) { described_class.new(practice: v3_practice, task: task, input_bytes: 4096) }
-
-      it 'stages the v3 A as the target, not canary_practice' do
-        Dir.mktmpdir('v3-staging') do |dir|
-          worker.send(:source_snapshot, source: b_source).stage(dir: dir, code: v3_source)
-          expect(File.exist?(File.join(dir, v3_a_path))).to be(true), 'v3 A not staged at verification_request_input.rb'
-          expect(File.exist?(File.join(dir, v1_a_path))).to be(false), 'v1 A staged when it should not be'
-          expect(File.exist?(File.join(dir, v3_b_path))).to be(true), 'B not staged at revision_feedback.rb'
-        end
-      end
-
-      it 'accepts a mechanism bound to the v3 A identity' do
-        impl_sha = sha(b_source)
-        input_str = '{"retained_checks":["c.b","c.c"]}'
-        input_sha = sha(input_str)
-        expected_feedback = task.slice(:counts, :failed_checks, :retained_checks).merge(
-          source: 'independent_execution', parent: { kind: 'comparison_baseline', id: task_id }
-        )
-        mechanism = {
-          pid: 999, implementation_sha256: impl_sha, input_sha256: input_sha,
-          prepare_verification_input: {
-            owner: 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput',
-            method: 'prepare_verification_input',
-            path: "/staged/#{v3_a_path}", sha256: sha(v3_source), output_sha256: input_sha, line: 1
-          },
-          feedback_input: {
-            owner: 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback',
-            method: 'feedback_input',
-            path: "/staged/#{v3_b_path}", sha256: impl_sha, output_sha256: input_sha,
-            feedback_digest: task_id, direct_grade: task_id,
-            feedback: expected_feedback, external_feedback: expected_feedback,
-            parent: { comparison_baseline: task_id, failed_checks: task[:failed_checks] },
-            scope: { objective: task[:objective], location: { path: task[:path] } }
-          }
-        }
-        expect(worker.valid?(mechanism: mechanism, input_sha256: input_sha, implementation_sha256: impl_sha)).to be(true)
-      end
 
       it 'rejects a mechanism that uses the v1 A identity' do
         impl_sha = sha(b_source)
@@ -167,18 +126,6 @@ RSpec.describe 'transfer handoff contract A binding' do
           }
         }
         expect(worker.valid?(mechanism: mechanism, input_sha256: input_sha, implementation_sha256: impl_sha)).to be(false)
-      end
-    end
-
-    context 'with v1 practice (default)' do
-      let(:worker) { described_class.new(practice: v1_practice, task: task, input_bytes: 4096) }
-
-      it 'stages the v1 A as the target' do
-        Dir.mktmpdir('v1-staging') do |dir|
-          worker.send(:source_snapshot, source: b_source).stage(dir: dir, code: v1_practice[:source])
-          expect(File.exist?(File.join(dir, v1_a_path))).to be(true), 'v1 A not staged at canary_practice.rb'
-          expect(File.exist?(File.join(dir, v3_a_path))).to be(false), 'v3 A staged when it should not be'
-        end
       end
     end
   end

@@ -126,6 +126,8 @@ module Legion
           end
 
           def self.produce_validation_receipt(contract:, validator:)
+            return produce_preparation_receipt(contract: contract) if contract[:manifest].key?(:preparation)
+
             weakness = contract[:weakness]
             package = contract[:package_path]
             control = contract[:manifest].fetch(contract[:role].to_sym)
@@ -163,6 +165,22 @@ module Legion
                         control_source_sha256: controls.fetch(:source_sha256),
                         generated_at:          Time.now.to_i }
             receipt[:receipt_id] = Digest::SHA256.hexdigest(json_dump(receipt.except(:receipt_id)))
+            { success: true, receipt: receipt }
+          end
+
+          def self.produce_preparation_receipt(contract:)
+            require 'legion/extensions/mind_growth/contract/preparation_validation'
+            result = Legion::Extensions::MindGrowth::Contract::PreparationValidation.new.validate(contract: contract)
+            return result unless result[:success]
+
+            receipt = { schema_version: RECEIPT_SCHEMA_VERSION, preparation_schema: 1,
+                        trial_id: contract[:trial_id], feature_set: contract[:feature_set],
+                        weakness: contract[:weakness].slice(:id, :label, :owner, :method, :path, :base_revision),
+                        package_sha256: Digest::SHA256.file(contract[:manifest_path]).hexdigest,
+                        validation: result.fetch(:validation),
+                        parent: { base_revision: contract.dig(:weakness, :base_revision), source_shas: parent_source_shas(contract: contract) },
+                        generated_at: Time.now.to_i }
+            receipt[:receipt_id] = Digest::SHA256.hexdigest(json_dump(receipt))
             { success: true, receipt: receipt }
           end
 
@@ -240,25 +258,43 @@ module Legion
             File.join(root, "growth-contract-validation-#{weakness_id}.json")
           end
 
+          def self.validation_receipt(contract:, root:)
+            read_receipt(path: receipt_path(root: root, weakness_id: contract.fetch(:weakness_id)), contract: contract)
+          end
+
           def self.read_receipt(path:, contract:)
             return unless File.file?(path) && File.realpath(path) == path
 
             receipt = json_load(File.binread(path))
-            return unless receipt.is_a?(Hash) && receipt[:schema_version] == RECEIPT_SCHEMA_VERSION &&
-                          receipt[:receipt_id].is_a?(String) &&
-                          Digest::SHA256.hexdigest(json_dump(receipt.except(:receipt_id))) == receipt[:receipt_id]
+            return unless receipt_binding?(receipt: receipt, contract: contract)
 
+            return receipt if contract[:manifest].key?(:preparation) && prepared_receipt_valid?(receipt: receipt)
+            return if contract[:manifest].key?(:preparation)
             return unless receipt[:validation] in { baseline: { status: 'reproduced' }, known_good_control: { status: 'repaired' },
                                                    wrong_control: { status: 'rejected' } }
-            return unless receipt[:trial_id] == contract[:trial_id] &&
-                          receipt[:weakness][:id] == contract[:weakness_id] &&
-                          receipt[:package_sha256] == Digest::SHA256.hexdigest(File.binread(contract[:manifest_path]))
 
             controls = package_controls(contract: contract)
             receipt if controls && receipt[:control_source_sha256] == controls[:source_sha256]
           rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, NoMethodError => e
             new.handle_exception(e, level: :warn, operation: :read_contract_validation_receipt)
             nil
+          end
+
+          def self.receipt_binding?(receipt:, contract:)
+            receipt.is_a?(Hash) && receipt[:schema_version] == RECEIPT_SCHEMA_VERSION && receipt[:receipt_id].is_a?(String) &&
+              Digest::SHA256.hexdigest(json_dump(receipt.except(:receipt_id))) == receipt[:receipt_id] &&
+              receipt[:trial_id] == contract[:trial_id] && receipt[:weakness].is_a?(Hash) &&
+              receipt[:weakness][:id] == contract[:weakness_id] &&
+              receipt[:package_sha256] == Digest::SHA256.file(contract[:manifest_path]).hexdigest
+          end
+
+          def self.prepared_receipt_valid?(receipt:)
+            return false unless receipt[:preparation_schema] == 1 && receipt.dig(:validation, :causal, :status) == 'established'
+
+            %i[context feedback].all? do |role|
+              receipt.dig(:validation, role) in { baseline: { status: 'reproduced' }, known_good_control: { status: 'repaired' },
+                                                wrong_control: { status: 'rejected' } }
+            end
           end
 
           # Bind the contract to a separate trial workspace next to the held
@@ -582,11 +618,12 @@ module Legion
           end
 
           class << self
-            private :registered_contract, :resolve_contract_role, :validate_contract_pins!,
+            private :resolve_contract_role, :validate_contract_pins!,
                     :validate_contract_identity!, :validate_contract_route!,
                     :validate_contract_limits!, :validate_contract_controls!,
-                    :gate_contract, :produce_validation_receipt, :package_controls, :validation_inputs_available?, :attempted_trial?,
-                    :valid_control_entry?, :read_receipt,
+                    :gate_contract, :produce_validation_receipt, :produce_preparation_receipt, :prepared_receipt_valid?,
+                    :package_controls, :validation_inputs_available?, :attempted_trial?,
+                    :valid_control_entry?, :read_receipt, :receipt_binding?,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas, :baseline_request_matches?, :baseline_refused
           end

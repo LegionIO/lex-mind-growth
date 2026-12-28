@@ -23,9 +23,20 @@ module Legion
           B_PATH = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
           B_OWNER = 'Legion::Extensions::MindGrowth::Helpers::RevisionFeedback'
           B_METHOD = 'feedback_input'
+          PREPARATION_PATH = 'lib/legion/extensions/mind_growth/helpers/verification_request_input.rb'
+          PREPARATION_OWNER = 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput'
           ENTRY_PATH = 'lib/legion/extensions/mind_growth/helpers/transfer_worker_entry.rb'
           TIMEOUT = 30
           OUTPUT_BYTES = 1_048_576
+
+          def self.contract_version(context:, feedback:)
+            return unless feedback.values_at(:path, :owner, :method) == [B_PATH, B_OWNER, B_METHOD]
+
+            case context.values_at(:path, :owner, :method)
+            when [A_PATH, A_OWNER, A_METHOD] then :v1
+            when [PREPARATION_PATH, PREPARATION_OWNER, 'prepare_verification_input'] then :v3
+            end
+          end
 
           def initialize(practice:, task:, input_bytes:, **)
             raise ArgumentError, 'invalid transfer practice' unless practice in { source: String, sha256: String }
@@ -40,22 +51,30 @@ module Legion
             @b_path = practice[:b_path] || B_PATH
             @b_owner = practice[:b_owner] || B_OWNER
             @b_method = practice[:b_method] || B_METHOD
+            @contract_version = self.class.contract_version(
+              context:  { path: @a_path, owner: @a_owner, method: @a_method },
+              feedback: { path: @b_path, owner: @b_owner, method: @b_method }
+            )
+            @request_source = File.binread(File.expand_path('canary_practice.rb', __dir__)) if @contract_version == :v3
           end
 
           def invoke(source:, implementation_sha256:)
+            return unless @contract_version
             return unless source.is_a?(String) && Digest::SHA256.hexdigest(source) == implementation_sha256
             return unless @input_bytes.is_a?(Integer) && @input_bytes.positive? && Digest::SHA256.hexdigest(@practice[:source]) == @practice[:sha256]
 
             Dir.mktmpdir('growth-transfer') do |dir|
               snapshot = source_snapshot(source: source)
               snapshot.stage(dir: dir, code: @practice[:source])
-              payload = json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes })
+              payload = json_dump({ task: @task, implementation_sha256: implementation_sha256, input_bytes: @input_bytes,
+                                    a_method: @a_method, b_method: @b_method, a_owner: @a_owner, b_owner: @b_owner })
               result = launch(dir: dir, payload: payload)
               return parse(result: result, implementation_sha256: implementation_sha256, snapshot: snapshot, dir: dir)
             end
           end
 
           def valid?(mechanism:, input_sha256:, implementation_sha256:)
+            return false unless @contract_version
             return false unless mechanism.is_a?(Hash) && mechanism[:pid].is_a?(Integer) && mechanism[:pid].positive?
             return false unless mechanism[:implementation_sha256] == implementation_sha256
             return false unless mechanism[:input_sha256] == input_sha256
@@ -68,19 +87,31 @@ module Legion
             b_method = @b_method
             location = mechanism[a_key]
             feedback = mechanism[b_key]
-            return false unless location in { owner: ^a_owner, method: ^a_method,
-                                              path: String, sha256: String, output_sha256: ^input_sha256, ** }
+            return false unless location in { owner: ^a_owner, method: ^a_method, path: String, sha256: String, output_sha256: String, ** }
             return false unless feedback in { owner: ^b_owner, method: ^b_method,
                                               path: String, sha256: ^implementation_sha256, output_sha256: String,
                                               feedback_digest: String, direct_grade: String, ** }
             return false unless location[:path].end_with?("/#{@a_path}") &&
                                 feedback[:path].end_with?("/#{@b_path}")
+            return false unless request_bound?(mechanism: mechanism, input_sha256: input_sha256, feedback: feedback)
 
             feedback[:direct_grade] == @task[:id] && feedback[:feedback_digest] == @task[:id] &&
               location[:sha256] == @practice[:sha256] && grade_bound?(feedback: feedback)
           end
 
           private
+
+          def request_bound?(mechanism:, input_sha256:, feedback:)
+            return mechanism.dig(:location_input, :output_sha256) == input_sha256 if @contract_version == :v1
+            return false unless mechanism[:schema_version] == 2
+
+            request = mechanism[:location_input]
+            preparation = mechanism[:prepare_verification_input]
+            request.is_a?(Hash) && request.values_at(:owner, :method) == [A_OWNER, A_METHOD] &&
+              request[:path].is_a?(String) && request[:path].end_with?("/#{A_PATH}") &&
+              request[:sha256] == Digest::SHA256.hexdigest(@request_source) && request[:output_sha256] == input_sha256 &&
+              preparation[:output_sha256] == Digest::SHA256.hexdigest(json_dump(feedback[:external_feedback]))
+          end
 
           def grade_bound?(feedback:)
             expected = @task.slice(:counts, :failed_checks, :retained_checks).merge(
@@ -93,11 +124,10 @@ module Legion
 
           def source_snapshot(source:)
             entry = File.binread(File.expand_path('transfer_worker_entry.rb', __dir__))
-            Legion::Extensions::Eval::Helpers::SourceSnapshot.new(
-              snapshot: { target_path:      @a_path,
-                          readonly_sources: { @b_path    => { source: source, sha256: Digest::SHA256.hexdigest(source) },
-                                              ENTRY_PATH => { source: entry, sha256: Digest::SHA256.hexdigest(entry) } } }
-            )
+            readonly = { @b_path    => { source: source, sha256: Digest::SHA256.hexdigest(source) },
+                         ENTRY_PATH => { source: entry, sha256: Digest::SHA256.hexdigest(entry) } }
+            readonly[A_PATH] = { source: @request_source, sha256: Digest::SHA256.hexdigest(@request_source) } if @request_source
+            Legion::Extensions::Eval::Helpers::SourceSnapshot.new(snapshot: { target_path: @a_path, readonly_sources: readonly })
           end
 
           def launch(dir:, payload:)

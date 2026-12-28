@@ -68,7 +68,7 @@ module Legion
             proposal, marker = admitted_proposal(admission: reference, root: arm_root)
             return refused(reason: :invalid_repair_custody) unless proposal && marker &&
                                                                    comparison_proposal?(proposal: proposal, marker: marker,
-                                                                                        comparison: comparison, parent: parent)
+                                                                                        comparison: comparison, parent: parent, proof: proof)
 
             @comparison_binding = comparison.merge(store: arm_root)
             @repair_store_root = arm_root
@@ -138,8 +138,11 @@ module Legion
             require 'legion/extensions/mind_growth/helpers/check_comparison_execution_reader'
             require 'legion/extensions/mind_growth/helpers/local_adoption'
             request = proof[:request]
-            return false unless canonical_baseline_request?(request: request) && request[:selected_baseline] &&
-                                request[:path] == Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
+            return false unless canonical_baseline_request?(request: request) && request[:selected_baseline]
+
+            feedback_path = authenticated_feedback_path(proof: proof)
+            return false unless feedback_path && request[:path] == feedback_path
+
             return false unless reference.is_a?(Hash) && reference.keys.sort == CheckComparisonExecutionReader::GENERATION_FIELDS
             return false unless reference[:kind] == 'repair_generation' && reference[:parent] == parent
             return false unless reference[:arm_id].is_a?(String) && reference[:arm_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/)
@@ -158,13 +161,13 @@ module Legion
             false
           end
 
-          def comparison_proposal?(proposal:, marker:, comparison:, parent:)
+          def comparison_proposal?(proposal:, marker:, comparison:, parent:, proof:)
             return false unless comparison_proposal_identity?(proposal: proposal, parent: parent)
 
             context = proposal[:binding][:comparison_execution]
             request = proposal[:binding][:request]
             return false unless comparison_context?(context: context, comparison: comparison, parent: parent)
-            return false unless comparison_request?(request: request)
+            return false unless comparison_request?(request: request, proof: proof)
             return false unless comparison_candidate?(proposal: proposal, comparison: comparison)
 
             comparison_archive?(proposal: proposal, marker: marker, comparison: comparison)
@@ -181,22 +184,42 @@ module Legion
             context[:arm_id] == comparison[:reference][:arm_id] && context[:parent] == parent
           end
 
-          def comparison_request?(request:)
-            request.is_a?(Hash) && request[:mode] == 'baseline' &&
-              request[:path] == Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
+          def comparison_request?(request:, proof:)
+            return false unless request.is_a?(Hash) && request[:mode] == 'baseline'
+
+            feedback_path = authenticated_feedback_path(proof: proof)
+            feedback_path && request[:path] == feedback_path
           end
 
           def comparison_candidate?(proposal:, comparison:)
             sources = proposal[:candidate_sources]
-            sources.is_a?(Hash) &&
-              sources.keys.map(&:to_s) == [Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET] &&
-              Digest::SHA256.hexdigest(sources.values.fetch(0)) == comparison[:candidate_sha256]
+            return false unless sources.is_a?(Hash) && sources.size == 1
+
+            path = sources.keys.first.to_s
+            return false unless path == proposal.dig(:binding, :request, :path)
+
+            Digest::SHA256.hexdigest(sources.values.fetch(0)) == comparison[:candidate_sha256]
           end
 
           def comparison_archive?(proposal:, marker:, comparison:)
             proposal[:generation_id] == comparison[:reference][:generation_id] &&
               proposal[:admission_sha256] == comparison[:reference][:admission_sha256] &&
               Digest::SHA256.hexdigest(json_dump(marker)) == comparison[:reference][:admission_sha256]
+          end
+
+          # Derive the feedback path from the proof's authenticated feature set.
+          # Falls back to the v1 feedback target when the feature set is absent
+          # (pre-enrollment proofs) or unregistered.
+          def authenticated_feedback_path(proof:)
+            baseline = proof[:selected_baseline]
+            if baseline.is_a?(Hash) && baseline[:feature_set].is_a?(String)
+              Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: baseline[:feature_set]).fetch('feedback')[:path]
+            else
+              Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
+            end
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :debug, operation: :authenticated_feedback_path)
+            nil
           end
 
           def prepare_repair_verification(parent:, proof:, restored:)
