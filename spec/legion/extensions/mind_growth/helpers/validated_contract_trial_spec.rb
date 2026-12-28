@@ -17,14 +17,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
   let(:gem_root) { File.realpath(File.expand_path('../../../../..', __dir__)) }
   let(:v2_root) { File.join(gem_root, 'spec/support/growth_controls/growth-v2-709fbb0e391b39d4') }
   let(:manifest) { Legion::JSON.load(File.binread(File.join(v2_root, 'manifest.json'))) }
+  let(:v2_contract) { helper.registered_contracts(gem_root: gem_root).find { |c| c[:trial_id] == 'growth-v2-709fbb0e391b39d4' } }
 
   # --- registry ---
 
   describe '.registered_contracts' do
     it 'discovers the v2 contract from the real growth controls' do
       contracts = helper.registered_contracts(gem_root: gem_root)
-      expect(contracts.size).to eq(1)
-      contract = contracts.first
+      contract = contracts.find { |c| c[:trial_id] == 'growth-v2-709fbb0e391b39d4' }
+      expect(contract).not_to be_nil
       expect(contract[:weakness_id]).to eq('709fbb0e391b39d4')
       expect(contract[:feature_set]).to eq('mind_growth_context_v2')
       expect(contract[:trial_id]).to eq('growth-v2-709fbb0e391b39d4')
@@ -50,13 +51,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
 
   describe '.parent_matches?' do
     it 'matches the real gem source files against the manifest pins' do
-      contract = helper.registered_contracts(gem_root: gem_root).first
+      contract = v2_contract
       expect(helper.send(:parent_matches?, contract: contract)).to be(true)
     end
 
     it 'rejects a stale parent with different bytes' do
       Dir.mktmpdir('stale-parent-') do |tmp|
-        contract = helper.registered_contracts(gem_root: gem_root).first
+        contract = v2_contract
         # Build a minimal tampered gem root
         manifest[:input_comparison][:source_files].each do |row|
           target = File.join(tmp, row[:path])
@@ -83,7 +84,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       end
     end
 
-    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:contract) { v2_contract }
     let(:validator) { instance_double(Legion::Extensions::MindGrowth::Contract::Validation) }
 
     before do
@@ -142,7 +143,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       end
     end
 
-    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:contract) { v2_contract }
     let(:real_validator) { Legion::Extensions::MindGrowth::Contract::Validation.new }
 
     it 'produces a valid receipt with the real v2 A spec and Codegen editor' do
@@ -175,7 +176,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       end
     end
 
-    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:contract) { v2_contract }
 
     it 'creates a trial root and binding file on first call' do
       result = helper.bind_trial(contract: contract, run_root: @root)
@@ -210,7 +211,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
   # --- derive job ---
 
   describe '.derive_job' do
-    let(:contract) { helper.registered_contracts(gem_root: gem_root).first }
+    let(:contract) { v2_contract }
 
     it 'produces a job with valid baseline request fields' do
       job = helper.derive_job(contract: contract)
@@ -235,6 +236,51 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       expect(repair[:model]).to eq('gemma-4-31b-it')
       expect(repair[:scope][:path]).to eq('lib/legion/extensions/mind_growth/runners/governance.rb')
       expect(repair[:scope][:statements].first[:line]).to eq(169)
+    end
+  end
+
+  # --- 0.3.87 consumer-path and cross-gem root regressions ---
+
+  describe 'contract source availability' do
+    it 'returns control_source_unavailable when a referenced parent file is missing instead of raising' do
+      Dir.mktmpdir('missing-parent-') do |tmp|
+        missing = v2_contract.merge(gem_root: File.realpath(tmp))
+        result = helper.send(
+          :produce_validation_receipt,
+          contract: missing, validator: instance_double(Legion::Extensions::MindGrowth::Contract::Validation)
+        )
+        expect(result[:success]).to be(false)
+        expect(result[:reason]).to eq(:control_source_unavailable)
+      end
+    end
+  end
+
+  describe 'contract source root resolution' do
+    let(:factory_manifest) do
+      File.join(gem_root, 'spec/support/growth_controls/growth-factory-2ea672633ead4548/manifest.json')
+    end
+
+    it 'resolves the contract gem root through the feature-set source root resolver' do
+      Dir.mktmpdir('fake-factory-') do |tmp|
+        resolved_root = File.realpath(tmp)
+        allow(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet).to receive(:source_root).and_call_original
+        allow(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet).to receive(:source_root)
+          .with(feature_set: 'factory_context_v1', fallback: gem_root).and_return(resolved_root)
+
+        contract = helper.send(:registered_contract, manifest_path: factory_manifest, gem_root: gem_root)
+        expect(contract[:gem_root]).to eq(resolved_root)
+      end
+    end
+
+    it 'excludes a package whose source root cannot be resolved' do
+      allow(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet).to receive(:source_root).and_call_original
+      allow(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet).to receive(:source_root)
+        .with(feature_set: 'factory_context_v1', fallback: gem_root)
+        .and_raise(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, 'unresolvable source root')
+
+      contracts = helper.registered_contracts(gem_root: gem_root)
+      expect(contracts.map { |c| c[:feature_set] }).not_to include('factory_context_v1')
+      expect(contracts.map { |c| c[:trial_id] }).to include('growth-v2-709fbb0e391b39d4')
     end
   end
 end

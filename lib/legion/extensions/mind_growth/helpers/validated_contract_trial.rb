@@ -51,7 +51,8 @@ module Legion
             controls_root = File.realpath(controls)
             contracts = Dir.glob(File.join(controls_root, 'growth-*/manifest.json')).filter_map do |manifest_path|
               registered_contract(manifest_path: manifest_path, gem_root: gem_root)
-            rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, ArgumentError => e
+            rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, ArgumentError,
+                   Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
               new.handle_exception(e, level: :warn, operation: :read_contract_registry)
               nil
             end
@@ -114,12 +115,13 @@ module Legion
             weakness = contract[:weakness]
             package = contract[:package_path]
             control = contract[:manifest].fetch(contract[:role].to_sym)
+            return { success: false, reason: :control_source_unavailable } unless validation_inputs_available?(contract: contract)
+
+            spec_path = File.join(contract[:gem_root], VALIDATION_SPEC)
+
             parent_bytes = File.binread(File.join(contract[:gem_root], weakness[:path]))
             a_spec = File.binread(File.join(package, control[:spec_file][:path]))
             scope = json_load(File.binread(File.join(package, control[:scope_file][:path])))
-
-            spec_path = File.join(contract[:gem_root], VALIDATION_SPEC)
-            return { success: false, reason: :control_source_unavailable } unless File.file?(spec_path)
 
             controls = package_controls(control: control, package: package)
             return { success: false, reason: :invalid_package_controls } unless controls
@@ -150,6 +152,25 @@ module Legion
                         generated_at:          Time.now.to_i }
             receipt[:receipt_id] = Digest::SHA256.hexdigest(json_dump(receipt.except(:receipt_id)))
             { success: true, receipt: receipt }
+          end
+
+          # Every input the receipt references (the parent under the contract's
+          # source root, the validation spec, the package manifest/spec/scope)
+          # must exist before production starts; a missing input is a
+          # controlled gate failure, not an exception.
+          def self.validation_inputs_available?(contract:)
+            weakness = contract[:weakness]
+            package = contract[:package_path]
+            control = contract[:manifest].fetch(contract[:role].to_sym)
+            spec_input = control[:spec_file]
+            scope_input = control[:scope_file]
+            return false unless spec_input.is_a?(Hash) && scope_input.is_a?(Hash)
+
+            [File.join(contract[:gem_root], weakness[:path]),
+             File.join(contract[:gem_root], VALIDATION_SPEC),
+             File.join(package, 'manifest.json'),
+             File.join(package, spec_input[:path]),
+             File.join(package, scope_input[:path])].all? { |path| File.file?(path) }
           end
 
           # The parent is the gem source root. A contract is only executable
@@ -293,7 +314,9 @@ module Legion
               weakness: manifest.fetch(:weakness), weakness_id: manifest.fetch(:weakness).fetch(:id),
               package_path: package, manifest_path: manifest_path, manifest: manifest,
               route: manifest.fetch(:route), limits: manifest.fetch(:limits),
-              gem_root: File.realpath(gem_root) }
+              gem_root: File.realpath(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+                                        feature_set: manifest.fetch(:feature_set), fallback: gem_root
+                                      )) }
           end
 
           def self.resolve_contract_role(manifest:)
@@ -710,7 +733,7 @@ module Legion
             private :registered_contract, :resolve_contract_role, :validate_contract_pins!,
                     :validate_contract_identity!, :validate_contract_route!,
                     :validate_contract_limits!, :validate_contract_controls!,
-                    :gate_contract, :produce_validation_receipt, :package_controls,
+                    :gate_contract, :produce_validation_receipt, :package_controls, :validation_inputs_available?,
                     :valid_control_entry?, :read_receipt,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas,

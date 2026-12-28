@@ -29,7 +29,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
   def write_scheduler_state(root:)
     reserved_id = '709fbb0e391b39d4'
     reservation_id = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler
-                       .reservation_id(reference: reference, weakness_id: reserved_id)
+                     .reservation_id(reference: reference, weakness_id: reserved_id)
     state = { schema_version: 1,
               hold: { reason: :continuation_rejected, reference: reference },
               closed_identity: nil, inputs: {}, candidates: 1, excluded_observed: [],
@@ -190,7 +190,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     File.binwrite(File.join(trial_root, 'successor-a-held.json'),
                   Legion::JSON.dump(success: false, status: :held, reason: :recovery_attempts_exhausted))
 
-    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts.first
+    contract = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts
+                                                                              .find { |c| c[:trial_id] == 'growth-v2-709fbb0e391b39d4' }
     Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.bind_trial(contract: contract, run_root: @enrolled_root)
 
     # Produce the receipt so the gate passes

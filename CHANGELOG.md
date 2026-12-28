@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.87] - 2026-12-27
+
+### Fixed
+- **Episode closure on durable repair rejection:** `SuccessorEnrollment.continuation` now closes an A episode when the repair was durably rejected at persist time (e.g. `:stale_repair_scope`) and no independent verification record exists (crash between repair persistence and review). Previously the episode re-derived the same baseline request every tick, replayed it, and returned a silent `candidate_not_approved` result because the dispatch marker suppressed the repair re-fire — the scheduler was never reached and the slot stayed pinned indefinitely. The hold (`:continuation_rejected`, reference kind `repair`) is persisted create-once to `successor-a-held.json`; the existing held-baseline reconcile (scheduler, readers, yield) then takes over.
+- `rejected_repair` identity: the parent evaluation id in the repair file name must equal `binding.parent.id`, the parent record bytes must match `binding.parent_record_sha256`, the binding request must match the episode request exactly, and the record must be `rejected`, unqualified, unapproved, `model_generated_repair` with a checksum-shaped `generation_id`.
+- **Contract gate source availability:** `produce_validation_receipt` verifies every referenced input exists (the parent path under the contract's source root, the validation spec, the package manifest/spec/scope files) and returns `:control_source_unavailable` instead of escaping `Errno::ENOENT` through the eligibility scan.
+- **Cross-gem source root at registration:** `registered_contract` resolves the contract's `gem_root` through `ApprovedSourceSet.source_root(feature_set:, fallback:)`, so a cross-gem package (`factory_context_v1`) binds to the lex-factory checkout while mind_growth sets keep the fallback. A package whose source root cannot be resolved in the environment is excluded from the registry (`ApprovedSourceSet::Rejected` rescued) instead of crashing the scan.
+- Spec updates: the v2 contract is selected by trial identity (the registry is multi-package; `.first` now returns the cross-gem package); the canonical mismatch reproducer uses the lex-eval 0.3.45 `lib_paths` API; permanent regressions for gate availability and source-root resolution.
+- Permanent regressions: marker + durable repair rejection (no verification record, no hold) → `:held` with persisted, idempotent hold; no-marker variant closes on the original request; negative controls (qualified repair, mismatched parent identity, mismatched parent sha256, mismatched request) do not hold.
+
 ## [0.3.86] - 2026-12-27
 
 ### Added

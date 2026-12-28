@@ -53,10 +53,10 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
                                      report_sha256: 'a' * 64,
                                      counts: { examples: 5, failures: 2, passed: 3, pending: 0, errors: 0 },
                                      examples: (1..5).map { |i| { id: Digest::SHA256.hexdigest("ex#{i}"), status: i <= 2 ? 'failed' : 'passed' } },
-                                     source_snapshot: { target_path: gov_path,
+                                     source_snapshot: { target_path:    gov_path,
                                                         source_digests: { gov_path => Digest::SHA256.hexdigest(parent_bytes) },
-                                                        setup_sha256: Digest::SHA256.hexdigest(setup_bytes),
-                                                        loader_sha256: 'b' * 64 },
+                                                        setup_sha256:   Digest::SHA256.hexdigest(setup_bytes),
+                                                        loader_sha256:  'b' * 64 },
                                      evidence_sha256: 'c' * 64 } } },
       passed: false }
   end
@@ -87,14 +87,14 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
                 'GROWTH_CANDIDATE_A' => File.join(dir, 'candidate_a.rb') }
         %w[RUBYLIB LANG LC_ALL BUNDLE_PATH BUNDLE_WITHOUT].each { |key| env[key] = ENV[key] if ENV.key?(key) }
         args = %w[exec rspec]
-        args.push('-I', ss.lib_path(dir: dir))
+        ss.lib_paths(dir: dir).each { |path| args.push('-I', path) }
         args.push('--format', 'progress', '--out', File.join(dir, 'tmp', 'rspec_progress.txt'))
-        pid = ::Process.spawn(
+        pid = Process.spawn(
           env, RbConfig.ruby, Gem.bin_path('bundler', 'bundle'), *args,
           chdir: dir, pgroup: true, in: File::NULL, out: err_path, err: err_path,
           unsetenv_others: true, close_others: true, rlimit_fsize: 1_048_576
         )
-        waiter = ::Process.detach(pid)
+        waiter = Process.detach(pid)
         status = waiter.join(90)&.value
 
         expect(status&.exitstatus).to eq(1)
@@ -117,7 +117,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
         custody = Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new
         stage = { passed: result[:passed], exit_code: result[:exit_code], output: result[:output], evidence: result[:evidence] }
         valid = custody.valid?(
-          stage: stage,
+          stage:       stage,
           code_sha256: Digest::SHA256.hexdigest(parent_bytes),
           spec_sha256: Digest::SHA256.file(File.join(v2_root, 'a/spec.rb')).hexdigest
         )
@@ -130,7 +130,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
       custody = Legion::Extensions::MindGrowth::Helpers::SpecExecutionCustody.new
 
       valid = custody.valid?(
-        stage: observed,
+        stage:       observed,
         code_sha256: Digest::SHA256.hexdigest(parent_bytes),
         spec_sha256: Digest::SHA256.file(File.join(v2_root, 'a/spec.rb')).hexdigest
       )
@@ -141,9 +141,9 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
 
     it 'fails matches_before? on the first predicate (execution validity) with the v2 actual_before shape' do
       handoff = Legion::Extensions::MindGrowth::Helpers::CanonicalEvalHandoff.new
-      actual_before = { passed: false, stages: { syntax: { passed: true, errors: [] },
-                                                  security: { passed: true, flagged: [] },
-                                                  specs: { passed: false, output: '', errors: 'missing spec report', exit_code: 1 } } }
+      actual_before = { passed: false, stages: { syntax:   { passed: true, errors: [] },
+                                                 security: { passed: true, flagged: [] },
+                                                 specs:    { passed: false, output: '', errors: 'missing spec report', exit_code: 1 } } }
 
       result = handoff.matches_before?(actual: actual_before, expected: parent_evidence)
       expect(result).to be(false)
@@ -176,9 +176,9 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
 
     it 'produces byte-identical serialized policy from writer, reader and baseline expressions' do
       writer = Legion::JSON.dump({ validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                                   review: Legion::Settings.dig(:extensions, :eval, :review) || {} })
+                                   review:     Legion::Settings.dig(:extensions, :eval, :review) || {} })
       reader = Legion::JSON.dump({ validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                                   review: Legion::Settings.dig(:extensions, :eval, :review) || {} })
+                                   review:     Legion::Settings.dig(:extensions, :eval, :review) || {} })
 
       expect(writer).to eq(reader)
       expect(Legion::JSON.load(writer)).to eq(Legion::JSON.load(reader))
@@ -212,7 +212,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
     let(:request) { { mode: 'baseline', trial_id: 'unit-repair', run_id: 'one', path: path } }
     let(:review_policy) do
       Legion::JSON.load(Legion::JSON.dump({ validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
-                                            review: Legion::Settings.dig(:extensions, :eval, :review) || {} }))
+                                            review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }))
     end
     let(:edit) { { path: path, before: statement, after: 'data = input.to_s' } }
     let(:reply) do
@@ -298,8 +298,8 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
       allow(second_repair).to receive_messages(llm_connected?: true, llm_structured: reply)
       artifact = File.join(@root, "repair-#{identity[:id]}.json")
       receipt = File.join(@root, "repair-receipt-#{identity[:id]}.json")
-      File.delete(artifact) if File.exist?(artifact)
-      File.delete(receipt) if File.exist?(receipt)
+      FileUtils.rm_f(artifact)
+      FileUtils.rm_f(receipt)
 
       result = second_repair.advance(parent: identity)
       expect(result).to include(success: false, reason: :repair_already_attempted)
@@ -311,7 +311,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
     it 'detects a mismatched verifier identity as stale' do
       Dir.mktmpdir('stale-verifier') do |root|
         root = File.realpath(root)
-        record = { binding: { verifier: { name: 'old_verifier', source_sha256: 'x' * 64 } },
+        record = { binding:    { verifier: { name: 'old_verifier', source_sha256: 'x' * 64 } },
                    evaluation: { stages: { specs: { evidence: { evidence_sha256: 'e' * 64, examples: [],
                                                                  code_sha256: 'f' * 64,
                                                                  counts: { errors: 0, examples: 0, failures: 0, passed: 0, pending: 0 } } } } } }

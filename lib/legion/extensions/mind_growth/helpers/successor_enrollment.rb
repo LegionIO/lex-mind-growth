@@ -64,13 +64,27 @@ module Legion
                                             reference: rejection[:reference])
               end
 
+              repair_rejection = rejected_repair(root: root, request: fresh)
+              if repair_rejection
+                return persist_episode_hold(root: root, reason: :continuation_rejected,
+                                            reference: repair_rejection[:reference])
+              end
+
               return { status: :derived, job: continuation_job(job: job, reference: marker[:reference]).merge(
                 local_verification: job[:local_verification].merge(request: fresh)
               ) }
             end
 
             rejection = rejected_record(root: root, request: request)
-            return { status: :unchanged, job: job } unless rejection
+            unless rejection
+              repair_rejection = rejected_repair(root: root, request: request)
+              if repair_rejection
+                return persist_episode_hold(root: root, reason: :continuation_rejected,
+                                            reference: repair_rejection[:reference])
+              end
+
+              return { status: :unchanged, job: job }
+            end
             if request.key?(:rejected_history)
               return persist_episode_hold(root: root, reason: :nested_rejected_history,
                                           reference: rejection[:reference])
@@ -149,6 +163,45 @@ module Legion
               record.dig(:candidate, :passed) == false && %w[revise reject].include?(record.dig(:candidate, :verdict)) && stage
           end
 
+          # A repair durably rejected at persist time (e.g. :stale_repair_scope)
+          # closes the episode even when the independent verification record was
+          # never written, such as a crash between repair persistence and review.
+          # The parent evaluation id in the file name is the durable identity
+          # anchor, and the parent record bytes must still match the recorded
+          # sha256.
+          def self.rejected_repair(root:, request:)
+            codec = new
+            paths = Dir.glob(File.join(root, 'repair-*.json'))
+            matches = paths.filter_map do |path|
+              parent_id = File.basename(path).delete_prefix('repair-').delete_suffix('.json')
+              next unless parent_id.match?(/\A[0-9a-f]{64}\z/)
+
+              bytes = File.binread(path)
+              record = codec.json_load(bytes)
+              next unless rejected_repair_record?(record: record, parent_id: parent_id, request: request)
+              next unless parent_record_matches?(root: root, record: record, parent_id: parent_id)
+
+              { reference: { kind: 'repair', id: record[:generation_id],
+                             record_sha256: Digest::SHA256.hexdigest(bytes) } }
+            end
+            matches.one? ? matches.first : nil
+          end
+
+          def self.rejected_repair_record?(record:, parent_id:, request:)
+            binding = record.is_a?(Hash) ? record[:binding] : nil
+            binding.is_a?(Hash) && binding[:request] == request && binding.dig(:parent, :kind) == 'evaluation' &&
+              binding.dig(:parent, :id) == parent_id && record[:status] == 'rejected' &&
+              record[:qualified] == false && record[:approved] == false &&
+              record[:classification] == 'model_generated_repair' &&
+              record[:generation_id].is_a?(String) && record[:generation_id].match?(/\A[0-9a-f]{64}\z/)
+          end
+
+          def self.parent_record_matches?(root:, record:, parent_id:)
+            parent_path = File.join(root, "evaluation-record-#{parent_id}.json")
+            File.file?(parent_path) &&
+              Digest::SHA256.hexdigest(File.binread(parent_path)) == record.dig(:binding, :parent_record_sha256)
+          end
+
           def self.valid_episode_marker?(marker:, request:)
             reference = marker[:reference]
             fresh = marker[:request]
@@ -187,7 +240,7 @@ module Legion
 
           class << self
             private :read_episode_file, :write_episode_file, :persist_episode_hold, :rejected_record, :rejected_record?,
-                    :valid_episode_marker?
+                    :rejected_repair, :rejected_repair_record?, :parent_record_matches?, :valid_episode_marker?
           end
 
           # The startup job is immutable. Build the later A job from its
