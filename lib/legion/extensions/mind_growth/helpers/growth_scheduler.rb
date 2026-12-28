@@ -43,8 +43,8 @@ module Legion
 
           # Preparation uses the same ranking and exclusion rules as dispatch.
           # Reading observations does not reserve or consume a model attempt.
-          def self.observations(job:, held:, readers:, operation_targets: [])
-            new(job: job, root: nil, held: held, readers: readers, operation_targets: operation_targets).preparation_candidates
+          def self.observations(job:, held:, readers:, operation_targets: [], root: nil)
+            new(job: job, root: root, held: held, readers: readers, operation_targets: operation_targets).preparation_candidates
           end
 
           # The reservation identity is a pure function of the recorded hold
@@ -67,6 +67,13 @@ module Legion
           end
 
           def preparation_candidates
+            if @root
+              @path = File.join(@root, STATE_FILE)
+              state = read_state
+              raise ArgumentError, 'growth scheduler state does not match the preparation hold' if state && !state_matches_hold?(state)
+
+              disposition_history(state)
+            end
             rank_candidates(observed_fragments)
           end
 

@@ -28,7 +28,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     helpers::SuccessorEnrollment.for_contract(
       contract: initial, configured: { enabled: true, autonomous_build: true }, root: @root
     ).then do |settings|
-      settings[:local_verification][:enrollment][:route] = route
+      settings[:contract_preparation] = { route: route }
       settings[:canary_limits].merge!(output_tokens: limit, max_recovery_attempts: 0)
       settings
     end
@@ -82,6 +82,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       else
         reviews << arguments
         raise 'duplicate independent review' if reviews.size > 3
+
+        expect(arguments).to include(**route, maximum_attempts: 1, max_tokens: limit)
 
         reply(data: { recommendation: 'approve', confidence: 1.0, issues: [], explanation: 'Deterministic transport control.' },
               id:   "independent-review-#{reviews.size}")
@@ -202,6 +204,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       expect(followup.dig(:scheduler, :status)).to eq(:no_eligible_weakness)
       expect(followup.dig(:scheduler, :report, :history)).to include(a_hash_including(weakness_id: contract[:weakness_id]))
     end
+
+    # An implementation update can retire registration without erasing the
+    # spent episode. Preparation must read that closure before creating files.
+    packages = Dir.glob(File.join(@root, 'prepared-contracts', '*', 'manifest.json'))
+    replacement = Module.new
+    replacement.extend(growth::Contract::Templates::PinnedMaterials)
+    replacement.const_set(:DEFINITION, definition.merge(assistance: "#{definition[:assistance]} Updated preparation implementation."))
+    catalog = growth::Contract::TemplateCatalog
+    entries = catalog.entries.map { |entry| entry[:id] == definition[:id] ? entry.merge(builder: replacement) : entry }
+    stub_const('Legion::Extensions::MindGrowth::Contract::TemplateCatalog::ENTRIES', entries)
+    expect(preparation.registered_contracts).to be_empty
+    expect(tick.dig(:scheduler, :status)).to eq(:no_eligible_weakness)
+    expect(Dir.glob(File.join(@root, 'prepared-contracts', '*', 'manifest.json'))).to eq(packages)
     expect(requests.size).to eq(3)
     expect(File.binread(dispatch_path)).to eq(dispatch)
     expect(File.binread(@hold_path)).to eq(original_hold)
@@ -209,6 +224,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
 
   context 'with independently qualifying but different B edits' do
     let(:distinct_proposals) { true }
+    let(:route) { { provider: 'ollama', instance: 'sibling-alternate', model: 'fixed-model' } }
 
     it 'scores all nine native C executions, cold-uses G2 twice and restores G1 without another proposal' do
       first = tick

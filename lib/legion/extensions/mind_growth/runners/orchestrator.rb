@@ -324,10 +324,12 @@ module Legion
             retained_parents = dispositions.values.filter_map { |row| row[:retained_parent] }.uniq
             operation_targets = preparation.operation_targets(contracts: contracts)
             candidates = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.observations(
-              job: job, held: held, readers: readers, operation_targets: operation_targets
+              job: job, root: root, held: held, readers: readers, operation_targets: operation_targets
             )
+            route = settings.dig(:contract_preparation, :route)
+            route = settings.dig(:local_verification, :enrollment, :route) if route.nil?
             prepared = preparation.reconcile(candidates: candidates, contracts: contracts,
-                                             route: settings.dig(:local_verification, :enrollment, :route),
+                                             route: route,
                                              limits: settings[:canary_limits], blocked_ids: dispositions.keys, retained_parents: retained_parents)
             trace[:steps] << prepared.except(:contracts).merge(step: :contract_preparation)
             contracts = (contracts + prepared.fetch(:contracts, [])).uniq { |contract| contract[:weakness_id] }

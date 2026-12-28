@@ -31,6 +31,20 @@ RSpec.describe 'native Growth enrollment' do
     expect(enrollment.review_pinned?(validation: validation, route: route, limit: 0)).to be(false)
   end
 
+  it 'requires the same provider for a separately pinned trial review' do
+    enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
+    route = { provider: 'ollama', instance: 'separate-trial', model: 'fixed-model' }
+    validation = { run_specs: true, llm_review: true, review_k: 1,
+                   review_models: [route.merge(maximum_attempts: 1, max_tokens: 2048)] }
+    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 2048)).to be(true)
+    validation[:review_models] = [route.merge(provider: 'vllm', maximum_attempts: 1, max_tokens: 2048)]
+    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 2048)).to be(false)
+    metadata = { request_id: 'alternate-review', routing: route.merge(provider: 'vllm'), stop: { reason: 'end_turn' },
+                 tokens: { output: 150 }, output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 } }
+    review = { passed: true, recommendation: 'approve', metadata: metadata }
+    expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(false)
+  end
+
   context 'with a persisted rejected A episode' do
     let(:enrollment) { Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment }
     let(:request) { { mode: 'baseline', trial_id: 'growth-trial', run_id: 'context' } }

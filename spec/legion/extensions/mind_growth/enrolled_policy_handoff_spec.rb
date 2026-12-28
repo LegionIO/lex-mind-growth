@@ -85,6 +85,43 @@ RSpec.describe 'enrolled policy handoff' do
 
       expect(resolved[:transfer_root]).to eq(File.realpath(File.join(package_dir, 'transfer')))
     end
+
+    it 'rejects route drift at cold package resolution without changing the frozen package' do
+      package = File.join(@root, 'routed-package')
+      FileUtils.mkdir_p(package)
+      route = { provider: 'ollama', instance: 'separate-trial', model: 'fixed-model' }
+      manifest = { trial_id: 'routed-trial', feature_set: 'codegen_sibling_v1', route: route, route_policy: 'enrollment_pinned_v1' }
+      path = File.join(package, 'manifest.json')
+      bytes = Legion::JSON.dump(manifest)
+      File.binwrite(path, bytes)
+      enrollment = { trial_id: manifest[:trial_id], route: route, package_root: package, package_sha256: Digest::SHA256.hexdigest(bytes) }
+
+      substitutions = route.keys.map { |key| route.merge(key => 'fallback') }
+      substitutions.push(nil, route.merge(model: ' '), route.merge(fallback: true))
+      substitutions.each do |substitute|
+        serialized = Legion::JSON.load(Legion::JSON.dump(enrollment.merge(route: substitute)))
+        expect do
+          enrollment_class.resolve_package(trial_id: manifest[:trial_id], enrollment: serialized)
+        end.to raise_error(ArgumentError)
+      end
+      expect(File.binread(path)).to eq(bytes)
+    end
+
+    it 'keeps a historical package local-only and refuses unknown route policies' do
+      package = File.join(@root, 'route-policy')
+      FileUtils.mkdir_p(package)
+      route = { provider: 'ollama', instance: 'separate-trial', model: 'fixed-model' }
+      manifest = { trial_id: 'route-policy', feature_set: 'mind_growth_context_v1', route: route }
+      [nil, 'unknown_policy'].each do |policy|
+        document = policy ? manifest.merge(route_policy: policy) : manifest
+        bytes = Legion::JSON.dump(document)
+        File.binwrite(File.join(package, 'manifest.json'), bytes)
+        enrollment = { trial_id: manifest[:trial_id], route: route, package_root: package, package_sha256: Digest::SHA256.hexdigest(bytes) }
+        expect do
+          enrollment_class.resolve_package(trial_id: manifest[:trial_id], enrollment: enrollment)
+        end.to raise_error(ArgumentError)
+      end
+    end
   end
 
   # ── for_contract: scope mapping rejection ────────────────────────

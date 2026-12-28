@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.103] - 2026-12-28
+
+### Added
+- Freeze explicit provider, instance and model pins for newly prepared profiles, independently of the manager's historical enrollment.
+- Preserve legacy local-only routes and reject route substitutions at cold package loading, generation/review policy and observed independent verdicts.
+- Exercise two provider routes in separate permanent native trials, including cold B, all nine C executions, G2 restart and rollback with deterministic inference transports.
+- Read durable scheduler closures before preparation so a changed template implementation cannot create another package for a spent weakness.
+
 ## [0.3.102] - 2026-12-28
 
 ### Fixed

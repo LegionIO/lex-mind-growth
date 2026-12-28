@@ -55,7 +55,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     expect(merged[:local_adoption][:enabled]).to be(false)
   end
 
-  it 'rejects an enrolled trial without an explicit local route' do
+  it 'rejects an enrolled trial without an explicit route' do
     configured = {
       enabled: true, base_path: '/private/growth',
       local_adoption: { worker_id: 'trial-worker' },
@@ -66,7 +66,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(
         configured: configured, defaults: described_class.default_settings
       )
-    end.to raise_error(ArgumentError, /local vllm instance and model/)
+    end.to raise_error(ArgumentError)
   end
 
   it 'reads partial policy updates without mutating the caller or previous snapshots' do

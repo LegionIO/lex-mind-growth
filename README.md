@@ -1594,7 +1594,7 @@ timestamps, identities, cached output and an already-visible fact earn no causal
 credit. Transfer resolves the frozen enrollment rather than a derived B request
 ID, and supplies the real public source to the repairer.
 
-The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.47 and
+The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.48 and
 Exec 0.1.23 and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls exercise
 preparation, independent review, cold G0/G1, nine blinded C executions, cold G2,
 restart, rollback and terminal-slot release. Deterministic test transports are
@@ -1608,6 +1608,15 @@ packet, reply and proposal; saved or copied traces are insufficient. Retained
 dependencies are checked against the selected source vector even when the next
 repair edits another file. This capability does not change any frozen trial's
 confirmation or retention rule.
+
+New packages freeze `route_policy: enrollment_pinned_v1` and an explicit provider,
+instance and model. Set `extensions.mind_growth.contract_preparation.route` for
+future packages; when absent, preparation inherits the manager's enrolled route.
+Changing that setting cannot change an existing package. Historical profiles
+remain vLLM-only. Cold consumers verify the frozen route, and generation,
+independent review and both comparison arms use the same pin without fallback.
+The native controls exercise vLLM and Ollama in separate fixture trials; they do
+not make live calls to either provider.
 
 ## Optional Swarm review
 

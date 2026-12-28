@@ -109,7 +109,7 @@ module Legion
               files = {}
               manifest = copy(value: definition.fetch(:manifest))
               manifest.merge!(schema_version: 2, trial_id: trial_id, feature_set: definition.fetch(:feature_set),
-                              route: copy(value: route), limits: copy(value: limits))
+                              route: copy(value: route), route_policy: 'enrollment_pinned_v1', limits: copy(value: limits))
               feature = definition.fetch(:features).fetch('context')
               identity = Legion::Extensions::MindGrowth::Contract::Author.weakness_id(
                 owner: feature.fetch(:owner), method: feature.fetch(:method), repository: definition.fetch(:repository)

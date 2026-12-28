@@ -24,11 +24,20 @@ module Legion
           CASE_FILES = %i[spec_file prelude_file mapping_file control_file source_file scope_file sealed_data_file].freeze
           IDENTIFIER = /\A[a-zA-Z0-9][\w.-]{0,127}\z/
 
-          # The mandatory independent review must use the same pinned local
+          # Historical profiles retain their local-only policy. New packages
+          # freeze an explicit provider/instance/model, never a fallback list.
+          def self.pinned_route?(route:, policy:)
+            return false unless (route in { provider: String, instance: String, model: String, **nil }) &&
+                                route.values.none? { |value| value.strip.empty? }
+
+            policy == 'enrollment_pinned_v1' || (policy.nil? && route[:provider] == 'vllm')
+          end
+
+          # The mandatory independent review must use the same pinned
           # route and per-request output limit as generation.
           def self.review_pinned?(validation:, route:, limit:)
             return false unless validation in { run_specs: true, llm_review: true, review_k: 1, review_models: [Hash => reviewer] }
-            return false unless route in { provider: 'vllm', instance: String, model: String, **nil }
+            return false unless pinned_route?(route: route, policy: 'enrollment_pinned_v1')
 
             reviewer == route.merge(maximum_attempts: 1, max_tokens: limit) && limit.is_a?(Integer) && limit.positive?
           end
@@ -367,10 +376,21 @@ module Legion
 
               manifest = new.json_load(File.binread(File.join(root, 'manifest.json')))
             end
+            validate_package_route!(manifest: manifest, enrollment: enrollment)
             transfer = File.join(root, 'transfer')
             transfer = nil unless File.directory?(transfer) && File.realpath(transfer) == transfer
             { package_root: root, manifest: manifest, feature_set: manifest.fetch(:feature_set, FEATURE_SET), transfer_root: transfer }
           end
+
+          def self.validate_package_route!(manifest:, enrollment:)
+            policy = manifest[:route_policy]
+            route = enrollment[:route]
+            return if policy.nil? && route.nil?
+            return if pinned_route?(route: route, policy: policy) && (policy.nil? || route == manifest[:route])
+
+            raise ArgumentError, 'enrollment route does not match the frozen route policy'
+          end
+          private_class_method :validate_package_route!
 
           # Confirmation is opt-in at package freeze. Never borrow a rule or
           # manufacture cases from another profile.
@@ -424,8 +444,8 @@ module Legion
 
           def validate_configuration!(configured:)
             route = @enrollment[:route]
-            unless (route in { provider: 'vllm', instance: String, model: String, **nil }) && route.values.none? { |value| value.strip.empty? }
-              raise ArgumentError, 'enrollment requires a pinned local vllm instance and model'
+            unless self.class.pinned_route?(route: route, policy: 'enrollment_pinned_v1')
+              raise ArgumentError, 'enrollment requires a pinned provider, instance and model'
             end
             raise ArgumentError, 'invalid enrollment trial_id' unless @enrollment[:trial_id].is_a?(String) && IDENTIFIER.match?(@enrollment[:trial_id])
 

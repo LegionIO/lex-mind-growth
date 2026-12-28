@@ -404,7 +404,7 @@ module Legion
 
           def self.validate_contract_pins!(manifest:)
             validate_contract_identity!(manifest: manifest)
-            validate_contract_route!(route: manifest.fetch(:route))
+            validate_contract_route!(route: manifest.fetch(:route), policy: manifest[:route_policy])
             validate_contract_limits!(limits: manifest.fetch(:limits))
             validate_contract_controls!(manifest: manifest)
           end
@@ -420,11 +420,10 @@ module Legion
             end
           end
 
-          def self.validate_contract_route!(route:)
-            unless (route in { provider: 'vllm', instance: String, model: String, **nil }) &&
-                   route.values.none? { |value| value.strip.empty? }
-              raise ArgumentError, 'contract route must pin a local vllm instance and model'
-            end
+          def self.validate_contract_route!(route:, policy:)
+            return if Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.pinned_route?(route: route, policy: policy)
+
+            raise ArgumentError, 'contract route must pin a provider, instance and model under its frozen policy'
           end
 
           def self.validate_contract_limits!(limits:)

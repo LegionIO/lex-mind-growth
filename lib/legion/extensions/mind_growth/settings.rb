@@ -14,6 +14,7 @@ module Legion
           base_path:            nil,
           canary:               nil,
           approved_build:       { enabled: true, request: nil },
+          contract_preparation: { route: nil },
           local_verification:   { enabled: true, request: nil, input_action: 'dispatch',
                                   repair: { enabled: true, scope: nil, provider: nil, instance: nil, model: nil, seed: nil,
                                             temperature: 0.0, top_p: 1.0 } },
