@@ -104,10 +104,12 @@ module Legion
               require 'legion/data/local'
               require 'legion/extensions/codegen'
               require 'legion/extensions/eval'
-              # G0 runs without loading any selected generation, but preserves
-              # the trial's feature_set so GrowthSourceStatus.capture resolves
-              # the correct registered features for the target repository.
-              discovery = if task[:role] == 'g0'
+              # A G0 child loads the authenticated immediate parent of G1.
+              # Only root trials use installed source; neither path changes
+              # the active selection or binds G1 in this interpreter.
+              comparison_parent = task.dig(:job, :local_verification, :request, :selected_baseline) if task[:role] == 'g0'
+              Thread.current[:mind_growth_comparison_parent] = comparison_parent
+              discovery = if task[:role] == 'g0' && comparison_parent.nil?
                             { local_adoption: { enabled: false } }
                           else
                             {}
@@ -121,6 +123,7 @@ module Legion
             channel.write(result: result, symbols: symbols, pid: ::Process.pid)
           ensure
             Thread.current[:mind_growth_successor_channel] = nil
+            Thread.current[:mind_growth_comparison_parent] = nil
             socket.close
           end
 
@@ -154,8 +157,8 @@ module Legion
           def propose(task:, source:)
             require 'legion/extensions/mind_growth/helpers/successor_settings'
             reference = task.dig(:enrollment, :selected_reference)
-            if task[:role] == 'g0'
-              return held(reason: :unexpected_selected_binding) unless source[:status] == :baseline && reference.nil?
+            if task[:role] == 'g0' && reference.nil?
+              return held(reason: :unexpected_selected_binding) unless source[:status] == :baseline
             elsif !reference || source.dig(:adoption, :reference) != reference || source.dig(:adoption, :pid) != ::Process.pid
               return held(reason: :successor_restart_mismatch)
             end

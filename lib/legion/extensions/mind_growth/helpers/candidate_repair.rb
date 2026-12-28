@@ -8,6 +8,7 @@ require 'legion/llm'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_repair_scope'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
+require 'legion/extensions/mind_growth/helpers/retained_repair_use'
 module Legion
   module Extensions
     module MindGrowth
@@ -325,7 +326,7 @@ module Legion
             return held(reason: :unsupported_repair_scope) unless @policy[:scope][:path] == @request[:path] &&
                                                                   @policy[:scope][:task] == @parent[:scope][:objective]
 
-            input = Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
+            input = capture_verification_input
             return held(reason: input[:reason]) unless input[:success]
             return held(reason: :invalid_rejected_history) unless history_input_bound?(input: input)
             return held(reason: :invalid_task_context) unless task_context_input_bound?(input: input)
@@ -347,6 +348,13 @@ module Legion
             @receipt = "#{prefix}receipt-#{@parent_id}.json"
             @marker = "#{prefix}attempt-#{@parent_id}.json"
             { success: true }
+          end
+
+          def capture_verification_input
+            @retained_use = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.new
+            @retained_use.capture_input do
+              Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
+            end
           end
 
           def history_input_bound?(input:)
@@ -447,6 +455,7 @@ module Legion
                         call_id: @call_id,
                         requested_by: { type: :service, identity: 'mind_growth', credential: :internal } }
             )
+            @retained_use&.observe_reply(reply: reply)
             return persist_failure(reason: :stale_repair_scope, reply: reply) unless current?
             return persist_failure(reason: :invalid_native_receipt, reply: reply) unless terminal_receipt?(reply: reply)
             return persist_failure(reason: :invalid_repair_response, reply: reply) unless reply in { valid: true, data: { edits: Array, **nil } }
@@ -460,6 +469,13 @@ module Legion
                        edits: reply[:data][:edits], candidate_sources: candidate, candidate_digests: source_digests(sources: candidate),
                        native_metadata: safe_metadata(reply: reply), raw: reply[:raw], raw_sha256: Digest::SHA256.hexdigest(reply[:raw]) }
             publish(record: record)
+
+            # Auto-confirm retained use immediately after publication while the
+            # process-local observation is still live. A crash after publish but
+            # before confirmation leaves the repair valid but without use credit;
+            # the scheduler may admit later distinct work, never re-score this call.
+            confirm_retained_use(record: record) if @retained_use&.root
+
             if @comparison_execution
               comparison_result(record: record, artifact_bytes: File.binread(@artifact), store: @root, status: :revision_generated)
             else
@@ -472,6 +488,18 @@ module Legion
             log.unknown "action=gaia_llm_result source=lex-mind-growth operation=local_verification_repair call_id=#{@call_id} " \
                         "request_id=#{metadata[:request_id]} provider=#{routing[:provider]} instance=#{routing[:instance]} model=#{routing[:model]} " \
                         "stop_reason=#{metadata.dig(:stop, :reason)} output_tokens=#{metadata.dig(:tokens, :output)}"
+          end
+
+          def confirm_retained_use(record:)
+            result = @retained_use.confirm(record: record, next_root: @root, artifact_path: @artifact)
+            if result && result[:success] != true
+              log.warn "operation=confirm_retained_repair_use status=#{result[:status]} reason=#{result[:reason]} " \
+                       "generation_id=#{record[:generation_id]}"
+            end
+            result
+          rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError => e
+            handle_exception(e, level: :warn, operation: :confirm_retained_repair_use)
+            nil
           end
 
           def instructions

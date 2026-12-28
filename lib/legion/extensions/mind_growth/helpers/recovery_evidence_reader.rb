@@ -8,9 +8,9 @@ module Legion
   module Extensions
     module MindGrowth
       module Helpers
-        # Authenticates the on-disk successor-recovery.json without trusting
-        # the caller's recovery Hash. Validates both cold invocations with
-        # content-addressed artifact identity, the behavioral chain, rollback
+        # Authenticates the on-disk successor-recovery.json from its artifact
+        # reference. Terminal status comes from that record, not caller flags.
+        # Validates cold invocations, the behavioral chain, rollback
         # evidence, native selection snapshots, and the independent approval
         # via CandidateVerification. Read-only consumer.
         class RecoveryEvidenceReader
@@ -22,13 +22,9 @@ module Legion
             include Legion::Logging::Helper
 
             # Returns an authenticated evidence Hash or nil.
-            def authenticate(root:, recovery:) # rubocop:disable Metrics/CyclomaticComplexity
-              return unless recovery.is_a?(Hash) && recovery[:success] == true &&
-                            recovery[:terminal] == true && recovery[:status].to_s == 'recovered'
-
+            def authenticate(root:, artifact:)
               path = ::File.join(root, RECOVERY_FILE)
-              return unless ::File.file?(path) && ::File.realpath(path) == path
-              return unless recovery[:artifact] == path
+              return unless artifact == path && ::File.file?(path) && ::File.realpath(path) == path
 
               record = json_load(::File.binread(path))
               return unless validate_structure(record: record)

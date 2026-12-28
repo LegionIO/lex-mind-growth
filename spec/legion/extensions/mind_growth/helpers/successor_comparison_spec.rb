@@ -40,6 +40,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
     before do
       attempt = helpers::CheckComparisonAttempt.new
       allow(attempt).to receive(:authenticated_parent).with(reference: parent).and_return(proof)
+      allow(attempt).to receive(:proposer_baseline).with(parent: proof).and_return(reference: nil)
       allow(helpers::CheckComparisonAttempt).to receive(:new).and_return(attempt)
       baseline = instance_double(helpers::ComparisonBaseline)
       allow(helpers::ComparisonBaseline).to receive(:new).with(root: @root, parent: parent).and_return(baseline)
@@ -147,6 +148,40 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
       it 'rejects a relevant context addition that dropped a passing obligation' do
         inputs[:g1][:retained_checks] = ['one']
         expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_obligations_changed)
+      end
+
+      context 'when feedback is inherited and the latest context edit has an approved parent' do
+        let(:retained) { selected.merge(generation_id: 'f' * 64, selection_id: '1' * 64, manifest_sha256: '2' * 64) }
+
+        before do
+          features = helpers::ApprovedSourceSet.features(feature_set: 'mind_growth_context_v3')
+          context_path = features.fetch('context')[:path]
+          feedback_path = features.fetch('feedback')[:path]
+          before_digests = { context_path => sha('prior-context'), feedback_path => sha('retained-feedback') }
+          proof[:selected_baseline] = {
+            feature_set:    'mind_growth_context_v3',
+            source_digests: before_digests.merge(context_path => sha('next-context')),
+            authorities:    {
+              feedback_path => { kind: 'verified', verification_id: '3' * 64 },
+              context_path  => { kind: 'verified', verification_id: '4' * 64 }
+            }
+          }
+          allow(helpers::CheckComparisonAttempt.new).to receive(:proposer_baseline).with(parent: proof)
+                                                                                   .and_return(reference: retained, source_digests: before_digests)
+          allow(self).to receive(:admission).and_wrap_original do |original, **arguments|
+            binding = original.call(**arguments)
+            role = arguments.fetch(:role)
+            binding[:comparison_execution][:loaded][:reference] = retained if role == :g0
+            binding[:input_mechanism][:location_input].merge!(sha256: sha('location'), input_sha256: sha("state-#{role}"))
+            binding
+          end
+        end
+
+        it 'enrolls the immediate parent and uses the newly changed role for the causal comparison' do
+          expect(driver.arm(role: :g0).dig(:enrollment, :selected_reference)).to eq(retained)
+          pair[:g1][:candidate_sha256] = pair[:g0][:candidate_sha256]
+          expect(driver.compare(proposals: pair)).to include(status: 'tie', reason: :identical_proposals)
+        end
       end
 
       it 'cannot enter C on one successful review and one hold even after a cold tick' do

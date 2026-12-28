@@ -35,7 +35,8 @@ module Legion
             reference = enrollment[:selected_reference]
             return unless proposer_reference?(reference: reference, parent: parent)
 
-            state = proposer_snapshot(reference: reference, current: true)
+            selected = parent.dig(:request, :selected_baseline)
+            state = proposer_snapshot(reference: reference, current: selected.nil? || reference == selected)
             loaded = reference ? LocalAdoption.loaded : baseline_observation(state: state)
             return unless state && loaded_matches?(state: state, loaded: loaded, pid: ::Process.pid, feature_set: state[:feature_set])
 
@@ -100,6 +101,14 @@ module Legion
             { limits: parent[:limits], repair: parent[:repair]&.except(:scope), review_policy: parent[:review_policy], runner_sha256: parent[:runner_sha256] }
           end
 
+          # G0 is the immediate approved parent of this G1, not necessarily
+          # the installed source. The archive reader authenticates that edge.
+          def proposer_baseline(parent:, **)
+            reference = parent.dig(:request, :selected_baseline)
+            reader = LocalAdoption.new
+            reference ? reader.parent_snapshot(reference: reference, current: false) : reader.baseline_snapshot
+          end
+
           def mechanism_bound?(context:, binding:, feature_set: nil, **)
             observed = context.dig(:loaded, :loaded_sources)
             return false unless observed.is_a?(Hash) && binding[:input_mechanism].is_a?(Hash)
@@ -152,9 +161,12 @@ module Legion
           end
 
           def proposer_reference?(reference:, parent:)
-            return true if reference.nil?
+            selected = parent.dig(:request, :selected_baseline)
+            return reference.nil? unless selected
+            return true if reference == selected && reference?(reference: reference)
 
-            reference?(reference: reference) && (!parent.key?(:selected_baseline) || parent.dig(:selected_baseline, :reference) == reference)
+            baseline = proposer_baseline(parent: parent)
+            baseline && baseline[:reference] == reference
           end
 
           def proposer_snapshot(reference:, current:)

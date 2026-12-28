@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
+require 'legion/extensions/mind_growth/helpers/retained_repair_use'
 
 module Legion
   module Extensions
@@ -32,6 +33,11 @@ module Legion
           def snapshot(reference:, current:, **)
             return unless [true, false].include?(current)
 
+            loaded = self.class.loaded
+            if loaded && loaded[:reference] == reference && Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.inherited_root
+              return Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.snapshot(reference: reference, current: current)
+            end
+
             prepare!(reading: true)
             return unless source_set_policy?
 
@@ -39,6 +45,64 @@ module Legion
           rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :snapshot_local_generation)
             nil
+          end
+
+          # Authenticate the child by reference, then return its immediate
+          # parent's archived state. For root transitions (parent_reference nil)
+          # returns the genuine installed baseline. Never fabricates ancestry;
+          # returns nil on any invalid child, parent or cycle.
+          def parent_snapshot(reference:, current:, **)
+            return unless [true, false].include?(current)
+
+            prepare!(reading: true)
+            return unless source_set_policy?
+
+            child = source_set_archive(reference: reference, current: current)
+            manifest = child[:manifest]
+            parent_ref = manifest.dig(:source_set, :transition, :parent_reference)
+            if parent_ref
+              parent = source_set_archive(reference: parent_ref, current: false)
+              parent[:state]
+            else
+              source_set_baseline
+            end
+          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :parent_snapshot_local_generation)
+            nil
+          end
+
+          # Cold-load the authenticated G0 parent of the given G1 child
+          # reference into this fresh interpreter. For a non-nil parent:
+          # requires from the archived source tree; for a root transition:
+          # requires from the registered installed paths. Both observe actual
+          # loaded method source_location and digest after require, then
+          # record via LOADED. The G1 durable pointer must be unchanged
+          # before and after binding. Growth source modules must NOT already
+          # be defined (SecurityError, same as load_source_set).
+          #
+          # Child discovery contract: the caller sets
+          # Thread.current[:mind_growth_comparison_parent] to the G1 child
+          # reference before Canary startup. load_comparison_parent runs
+          # instead of load_selected; never both in one process.
+          def load_comparison_parent(reference:, **)
+            prepare!(reading: true)
+            source_set_reject!('An enrolled source-set policy is required') unless source_set_policy?
+
+            pointer = selection
+            child = source_set_archive(reference: reference, current: true)
+            parent_ref = child[:manifest].dig(:source_set, :transition, :parent_reference)
+            result = if parent_ref
+                       parent = source_set_archive(reference: parent_ref, current: false)
+                       load_source_generation(pointer: parent[:selection], state: parent[:state], selected_pointer: pointer)
+                     else
+                       load_comparison_baseline(pointer: pointer)
+                     end
+            result = result.merge(comparison_child_reference: reference)
+            result = ApprovedSourceSet.deep_freeze(result)
+            self.class.record_loaded(result: result)
+            result
+          rescue ApprovedSourceSet::Rejected => e
+            source_set_reject!(e.message)
           end
 
           private
@@ -366,6 +430,12 @@ module Legion
               )
             end
 
+            load_source_generation(pointer: pointer, state: state, selected_pointer: pointer)
+          rescue ApprovedSourceSet::Rejected => e
+            source_set_reject!(e.message)
+          end
+
+          def source_set_unbound!
             source_set_features.each_value do |feature|
               owner = feature[:owner].split('::').reject(&:empty?).reduce(Object) do |namespace, name|
                 break unless namespace.is_a?(Module) && namespace.const_defined?(name, false)
@@ -374,23 +444,49 @@ module Legion
               end
               raise SecurityError, 'Growth source is already bound' if owner
             end
+          end
+
+          def load_source_generation(pointer:, state:, selected_pointer:)
+            source_set_unbound!
             manifest = source_set_manifest(pointer: pointer)
             paths = source_set_load_paths(manifest: manifest)
-            source_set_reject!('The selected generation changed before binding') unless selection == pointer
+            source_set_reject!('The selected generation changed before binding') unless selection == selected_pointer
             require_source_set(paths: paths, manifest: manifest)
             observed = source_set_features.to_h do |_, feature|
               owner = feature[:owner].split('::').reject(&:empty?).inject(Object) { |namespace, name| namespace.const_get(name, false) }
               [feature[:path], loaded_source(owner: owner, function: feature[:method].to_sym, expected_path: paths.fetch(feature[:path]),
                                              expected_sha256: state[:source_digests].fetch(feature[:path]))]
             end
-            source_set_reject!('The selected generation changed while binding') unless selection == pointer
+            source_set_reject!('The selected generation changed while binding') unless selection == selected_pointer
+            context_path = source_set_context_path
             source_set_evidence(pointer: pointer, state: state, status: :loaded).merge(
               loaded: true, loaded_path: paths.fetch(context_path),
               loaded_sha256: state[:source_digests].fetch(context_path),
               loaded_sources: observed, pid: ::Process.pid
             )
-          rescue ApprovedSourceSet::Rejected => e
-            source_set_reject!(e.message)
+          end
+
+          def load_comparison_baseline(pointer:)
+            source_set_unbound!
+            paths = source_set_baseline_paths
+            state = source_set_baseline
+            source_set_reject!('The selected generation changed before G0 baseline binding') unless selection == pointer
+            source_set_features.each_value { |feature| require paths.fetch(feature[:path]) }
+            observed = source_set_features.to_h do |_, feature|
+              [feature[:path], cold_observed_role(feature: feature, expected_path: paths.fetch(feature[:path]))]
+            end
+            source_set_reject!('The selected generation changed while G0 baseline binding') unless selection == pointer
+            context_path = source_set_context_path
+            {
+              success: true, status: :baseline, loaded: false, pid: ::Process.pid,
+              worker_id: @policy[:worker_id], generation_id: nil,
+              worker_store_path: @root, selection_path: selection_path, selection_id: nil,
+              feature_set: state[:feature_set], source_set_sha256: state[:source_set_sha256],
+              source_digests: state[:source_digests], authorities: state[:authorities],
+              reference: nil, verification_id: nil,
+              loaded_path: paths.fetch(context_path), loaded_sha256: observed.fetch(context_path)[:sha256],
+              loaded_sources: observed
+            }
           end
 
           def require_source_set(paths:, manifest:)

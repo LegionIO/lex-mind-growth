@@ -62,11 +62,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
   end
 
   def rejection(baseline: admission(role: :g0), successor: admission(role: :g1))
-    described_class.new.rejection(parent: proof, bindings: { g0: baseline, g1: successor })
+    described_class.new.rejection(parent: proof, bindings: { g0: baseline, g1: successor }, baseline_reference: nil)
   end
 
   it 'accepts a positive context example with equal original inputs, a different selector and a newly visible binding' do
     expect(rejection).to be_nil
+  end
+
+  it 'compares against the admitted retained parent rather than an installed-source substitute' do
+    retained = selected.merge(generation_id: 'f' * 64, selection_id: '1' * 64, manifest_sha256: '2' * 64)
+    baseline = admission(role: :g0)
+    baseline[:comparison_execution][:loaded][:reference] = retained
+    comparison = described_class.new
+    expect(comparison.rejection(parent: proof, bindings: { g0: baseline, g1: admission(role: :g1) },
+                                baseline_reference: retained)).to be_nil
+    expect(comparison.rejection(parent: proof, bindings: { g0: admission(role: :g0), g1: admission(role: :g1) },
+                                baseline_reference: retained)).to eq(:unbound_comparison_input)
   end
 
   it 'rejects a feedback-first intervention that changed revision_feedback.rb between the proposers' do
@@ -122,7 +133,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
     end
 
     def v3_rejection(baseline: v3_admission(role: :g0), successor: v3_admission(role: :g1))
-      described_class.new.rejection(parent: v3_proof, bindings: { g0: baseline, g1: successor })
+      described_class.new.rejection(parent: v3_proof, bindings: { g0: baseline, g1: successor }, baseline_reference: nil)
     end
 
     it 'accepts an input-state pair with same location file and differing input state' do
@@ -166,7 +177,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonInput do
       end
 
       def v3_obligation_rejection(baseline: v3_admission(role: :g0), successor: v3_admission(role: :g1))
-        described_class.new.rejection(parent: v3_obligation_proof, bindings: { g0: baseline, g1: successor })
+        described_class.new.rejection(parent: v3_obligation_proof, bindings: { g0: baseline, g1: successor }, baseline_reference: nil)
       end
 
       it 'accepts when the only delta is counterexample.obligations matching declared labels' do

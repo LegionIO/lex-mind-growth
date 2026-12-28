@@ -46,7 +46,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorWorker do
     expect(second.dig(:resumed_worker, :role)).to eq('g1')
   end
 
-  it 'keeps G1 target authority in the G0 request without binding it to the proposer' do
+  it 'refuses a G0 cold start when its claimed G1 parent archive does not exist' do
     worker = described_class.new(root: @root)
     target = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
     scope = { path: target, source_sha256: 'd' * 64, task: 'successor control',
@@ -65,9 +65,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorWorker do
     enrollment = { selected_reference: nil }
     result = worker.advance(role: :g0, job: job, parent: parent, enrollment: enrollment, store: @root)
 
-    expect(result).not_to include(reason: :unexpected_selected_binding)
-    expect(result.dig(:worker, :role)).to eq('g0')
-    expect(result.dig(:worker, :status).to_s).to eq('baseline')
-    expect(result.dig(:worker, :adoption)).to be_nil
+    expect(result).to include(success: false, status: :held, reason: :successor_worker_failed)
+    expect(result).not_to have_key(:worker)
   end
 end

@@ -39,7 +39,7 @@ module Legion
             with_trial(create: true) do
               id = @trial[:ids].fetch(role)
               enrollment = @pins.merge(case_id: @trial[:cases].first[:case_id], arm_id: id,
-                                       selected_reference: role == :g1 ? @selected : nil)
+                                       selected_reference: role == :g1 ? @selected : @baseline[:reference])
               { success: true, status: :enrolled, enrollment: enrollment, store: @stores.fetch(id) }
             end
           end
@@ -85,7 +85,7 @@ module Legion
             end
             return unassessed(reason: :duplicate_proposal_request) if references[:g0][:request_id] == references[:g1][:request_id]
 
-            reason = comparator_class.new.rejection(parent: @proof, bindings: bindings)
+            reason = comparator_class.new.rejection(parent: @proof, bindings: bindings, baseline_reference: @baseline[:reference])
             return unassessed(reason: reason) if reason
             return { success: true, status: 'tie', reason: :identical_proposals } if references[:g0][:candidate_sha256] == references[:g1][:candidate_sha256]
 
@@ -266,6 +266,9 @@ module Legion
 
             @proof = proof
             @selected = proof[:request][:selected_baseline]
+            @baseline = @attempt.proposer_baseline(parent: proof)
+            return unassessed(reason: :invalid_comparison_lineage) unless @baseline
+
             @source_sha256 = Digest::SHA256.hexdigest(proof[:sources].values.first)
             @pins = { parent: @parent, reset_sha256: @attempt.reset_sha256(parent: proof), common_pins: @attempt.common_pins(parent: proof) }
             @private_store = Legion::Extensions::Eval::Helpers::ComparisonStore.new(
@@ -343,11 +346,13 @@ module Legion
             return ComparisonInput unless feature_set.is_a?(String)
 
             features = ApprovedSourceSet.features(feature_set: feature_set)
-            authorities = ApprovedSourceSet.canonical(baseline[:authorities] || baseline['authorities'] || {})
-            a_path = authorities.find { |_path, auth| auth.is_a?(Hash) && auth['kind'] == 'verified' }&.first
-            return ComparisonInput unless a_path
+            before = ApprovedSourceSet.canonical(@baseline[:source_digests])
+            after = ApprovedSourceSet.canonical(baseline[:source_digests])
+            CODEC.reject!(reason: :invalid_comparison_lineage) unless before.is_a?(Hash) && after.is_a?(Hash)
+            changed = features.reject { |_, feature| before[feature[:path]] == after[feature[:path]] }
+            CODEC.reject!(reason: :invalid_comparison_lineage) unless changed.one?
 
-            role = features.find { |_, feature| feature[:path] == a_path }&.first
+            role = changed.keys.first
             role == 'feedback' ? FeedbackFirstComparisonInput : ComparisonInput
           rescue ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :debug, operation: :comparator_class)

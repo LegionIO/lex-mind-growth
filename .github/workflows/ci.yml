@@ -12,7 +12,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
       # The sealed transfer contract requires Seatbelt on every Ruby version.
-      runner: macos-15
+      runner: macos-15-intel
       companion-gems: &growth-gems >-
         {
           "legion-llm":{"repository":"LegionIO/legion-llm","ref":"8263740c5285865868b4b0774245e6f09f5188b0"},

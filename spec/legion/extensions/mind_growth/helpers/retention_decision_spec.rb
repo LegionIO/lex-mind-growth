@@ -343,10 +343,36 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
   end
 
   # ── Confirm use ─────────────────────────────────────────────────
+  # confirm_use now requires:
+  #  1. retained_context saved in the decision (from advance under scoped settings)
+  #  2. a process-local RetainedRepairUse observation object
+  #  3. BOTH binding and parent proof selected_baseline references matching activation
+
+  let(:retained_context) do
+    { root: @root, growth: { enabled: true, autonomous_build: true, base_path: @root,
+      canary: nil, canary_limits: { max_revisions: 1, output_tokens: 2048 },
+      local_verification: { enabled: true, enrollment: enrollment },
+      local_adoption: { enabled: true, worker_id: 'test-worker', feature_set: 'mind_growth_context_v1' } },
+      validation: {}, review: {} }
+  end
 
   def advance_retained!
     write_recovery!
+    allow(helpers::RetainedRepairUse).to receive(:context).and_return(retained_context)
     described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+  end
+
+  def build_observation(next_root:, artifact:, invocation_sha256: subject_sha)
+    obs = helpers::RetainedRepairUse.new
+    allow(obs).to receive(:evidence).with(
+      proposal: Legion::JSON.load(File.binread(artifact[:artifact_path])), next_root: next_root
+    ).and_return(
+      { retained:   { activation: { candidate_sha256: subject_sha } },
+        invocation: { sha256: invocation_sha256, owner: 'RevisionFeedback', method: 'feedback_input',
+                      path: '/loaded/revision_feedback.rb', line: 10, output_sha256: sha('bound-input') },
+        pid:        Process.pid }
+    )
+    obs
   end
 
   def write_repair_artifact!(next_root:, overrides: {})
@@ -357,10 +383,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
       binding: {
         parent:            { kind: 'evaluation', id: next_parent_id },
         input_mechanism:   {
-          request_input:  { output_sha256: sha('next-input'), sha256: sha('request-source') },
+          request_input:  { output_sha256: sha('bound-input'), sha256: sha('request-source') },
           feedback_input: { sha256: sha('feedback-source'), direct_grade: parent[:id] }
         },
         source_digests:    { feedback_path => subject_sha },
+        input_sha256:      sha('bound-input'),
         selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } }
       },
       admission_sha256: nil,
@@ -380,7 +407,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
       artifact_path: artifact_path, artifact_sha256: Digest::SHA256.file(artifact_path).hexdigest }
   end
 
-  it 'confirms use with synthetic cross-root repair metadata and an execution-evidence boundary double' do
+  it 'confirms use with observation evidence across distinct roots' do
     advance_retained!
     Dir.mktmpdir('next-trial-') do |directory|
       next_root = File.realpath(directory)
@@ -389,8 +416,70 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
       allow(verifier).to receive(:verified).and_return(verified_record)
       allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
       next_repair = write_repair_artifact!(next_root: next_root)
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
       result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
-      expect(result).to include(success: true, status: 'confirmed', retained_source_digest: subject_sha)
+      expect(result).to include(success: true, status: 'confirmed', retained_source_digest: subject_sha,
+                                invocation_sha256: subject_sha)
+      expect(File).to exist(File.join(@root, 'retention-use-confirmed.json'))
+    end
+  end
+
+  it 'rejects confirm_use when observation is missing' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_observation_missing)
+    end
+  end
+
+  it 'rejects confirm_use when observation invocation sha does not match retained source' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      verifier = instance_double(helpers::CandidateVerification)
+      allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+      allow(verifier).to receive(:verified).and_return(verified_record)
+      allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      obs = build_observation(next_root: next_root, artifact: next_repair, invocation_sha256: '0' * 64)
+      next_repair[:observation] = obs
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_retained_source_mismatch)
+    end
+  end
+
+  it 'rejects confirm_use when observation returns nil evidence (uninvoked code)' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      verifier = instance_double(helpers::CandidateVerification)
+      allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+      allow(verifier).to receive(:verified).and_return(verified_record)
+      allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      obs = helpers::RetainedRepairUse.new
+      allow(obs).to receive(:evidence).and_return(nil)
+      next_repair[:observation] = obs
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_observation_invalid)
+    end
+  end
+
+  it 'rejects confirm_use when retained_context is absent (legacy decision)' do
+    write_recovery!
+    # Advance WITHOUT retained_context stub — simulates legacy decision
+    allow(helpers::RetainedRepairUse).to receive(:context).and_return(nil)
+    described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :retained_context_missing)
     end
   end
 
@@ -399,21 +488,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     Dir.mktmpdir('next-trial-') do |directory|
       next_root = File.realpath(directory)
       next_repair = write_repair_artifact!(next_root: next_root, overrides: { classification: nil })
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
       result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
       expect(result).to include(success: false, reason: :use_artifact_not_repair)
     end
   end
 
-  it 'rejects confirm_use when retained source is not loaded' do
+  it 'rejects confirm_use when retained source is not in binding source_digests' do
     advance_retained!
     Dir.mktmpdir('next-trial-') do |directory|
       next_root = File.realpath(directory)
       bad = { parent:            { kind: 'evaluation', id: next_parent_id },
-              input_mechanism:   { request_input:  { output_sha256: sha('next-input'), sha256: sha('request-source') },
+              input_mechanism:   { request_input:  { output_sha256: sha('bound-input'), sha256: sha('request-source') },
                                    feedback_input: { sha256: sha('feedback-source') } },
               source_digests:    {},
-              selected_baseline: { reference: { generation_id: selected_generation } } }
+              input_sha256:      sha('bound-input'),
+              selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } } }
       next_repair = write_repair_artifact!(next_root: next_root, overrides: { binding: bad })
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
       result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
       expect(result).to include(success: false, reason: :use_retained_source_missing)
     end
@@ -423,7 +517,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     advance_retained!
     Dir.mktmpdir('next-trial-') do |directory|
       next_root = File.realpath(directory)
+      verifier = instance_double(helpers::CandidateVerification)
+      allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+      allow(verifier).to receive(:verified).and_return(verified_record)
+      allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
       next_repair = write_repair_artifact!(next_root: next_root)
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
       parent_id = next_parent_id
       File.delete(File.join(next_root, "repair-attempt-#{parent_id}.json"))
       result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
@@ -439,9 +539,105 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
         wrong_root = File.realpath(wrong_directory)
         next_repair = write_repair_artifact!(next_root: wrong_root)
         next_repair[:next_root] = next_root
+        obs = build_observation(next_root: next_root, artifact: next_repair)
+        next_repair[:observation] = obs
         result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
         expect(result).to include(success: false, reason: :use_artifact_missing)
       end
+    end
+  end
+
+  it 'rejects confirm_use when only one selected_baseline reference matches activation (AND required)' do
+    advance_retained!
+    Dir.mktmpdir('next-trial-') do |directory|
+      next_root = File.realpath(directory)
+      verifier = instance_double(helpers::CandidateVerification)
+      allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+      allow(verifier).to receive(:verified).and_return(verified_record)
+      # Parent proof has wrong generation_id — only binding matches
+      bad_proof = next_parent_proof.merge(
+        selected_baseline: { reference: { generation_id: '0' * 64, worker_id: 'worker' } }
+      )
+      allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(bad_proof)
+      next_repair = write_repair_artifact!(next_root: next_root)
+      obs = build_observation(next_root: next_root, artifact: next_repair)
+      next_repair[:observation] = obs
+      result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_selected_baseline_mismatch)
+    end
+  end
+
+  it 'rejects same-root substitution (next_root == retained root)' do
+    advance_retained!
+    # Write artifact into the SAME root (not a distinct trial)
+    next_repair = write_repair_artifact!(next_root: @root)
+    obs = helpers::RetainedRepairUse.new
+    # evidence returns nil because next_root == @root (same root check in evidence)
+    allow(obs).to receive(:evidence).and_return(nil)
+    next_repair[:observation] = obs
+    verifier = instance_double(helpers::CandidateVerification)
+    allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+    allow(verifier).to receive(:verified).and_return(verified_record)
+    allow(verifier).to receive(:execution_evidence).with(kind: 'evaluation', id: next_parent_id).and_return(next_parent_proof)
+    result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair)
+    expect(result).to include(success: false, reason: :use_observation_invalid)
+  end
+
+  # Upstream approval/comparison and confirmation remain explicit fixtures.
+  # The child exercises real cold recovery, retention, native next-root Eval,
+  # request invocation, publication and confirmation with one provider reply.
+
+  it 'exercises the real producer→consumer retained-use chain in a child process', :slow do
+    child_script = File.expand_path('../../../../support/retained_use/producer_child.rb', __dir__)
+    env = { 'BUNDLE_GEMFILE' => Bundler.default_gemfile.to_s }
+    out_r, out_w = IO.pipe
+    pid = Process.spawn(env, RbConfig.ruby, child_script,
+                        unsetenv_others: false, out: out_w, err: out_w)
+    out_w.close
+    output = out_r.read
+    out_r.close
+    _, status = Process.waitpid2(pid)
+
+    expect(status.success?).to be(true),
+                               "producer_child.rb exited #{status.exitstatus}:\n#{output}"
+    result = Legion::JSON.load(output.lines.last)
+    expect(result).to include(use: 'confirmed', provider_calls: 1, delivered_revision: 's1',
+                              baseline_counts: { examples: 3, failures: 1, pending: 0 })
+    expect(result[:measurement_pid]).not_to eq(result[:producer_pid])
+    expect(result[:confirmed_generation]).to eq(result[:next_generation])
+    expect(result[:invoked_sha256]).to eq(result[:retained_sha256])
+  end
+
+  # ── Lost-observation crash disposition ──────────────────────────
+  # When the process crashes between publish and confirm, the observation
+  # is lost. confirm_use without observation fails; no use receipt is written;
+  # gain_reported? returns false. The repair artifact itself is not deleted.
+  # The scheduler may admit later distinct work, never re-score the lost call.
+
+  it 'refuses confirm_use and reports no gain when the observation is lost at crash boundary' do
+    advance_retained!
+
+    Dir.mktmpdir('crash-trial-') do |next_dir|
+      next_root = File.realpath(next_dir)
+
+      # Write a valid repair artifact (simulating successful publication
+      # that completed before the process crashed without confirming use)
+      next_repair = write_repair_artifact!(next_root: next_root)
+
+      # Attempting confirm_use without observation fails closed
+      result = described_class.confirm_use(root: @root, enrollment: enrollment,
+                                           next_repair: next_repair)
+      expect(result).to include(success: false, reason: :use_observation_missing)
+
+      # The use receipt was NOT written — no false gain
+      expect(File).not_to exist(File.join(@root, 'retention-use-confirmed.json'))
+
+      # gain_reported? confirms no gain
+      gain = described_class.gain_reported?(root: @root)
+      expect(gain).to include(reported: false, reason: :use_not_confirmed)
+
+      # The repair artifact itself is preserved — a later distinct call can be admitted
+      expect(File).to exist(next_repair[:artifact_path])
     end
   end
 
@@ -452,7 +648,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
 
   it 'authenticates recovery evidence through RecoveryEvidenceReader with real Lineage::Ledger records' do
     write_recovery!
-    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, artifact: recovery[:artifact])
     expect(evidence).not_to be_nil, 'RecoveryEvidenceReader.authenticate returned nil — evidence chain broken'
     expect(evidence[:parent]).to eq(parent)
     expect(evidence[:verification_id]).to eq(qualification_id)
@@ -466,19 +662,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     )
   end
 
+  it 'rejects an unfinished native recovery when only its artifact reference is supplied' do
+    write_recovery!
+    state = @recovery_state.merge(status: 'restart_required', terminal: false)
+    File.write(recovery[:artifact], Legion::JSON.dump(state))
+    expect(helpers::RecoveryEvidenceReader.authenticate(root: @root, artifact: recovery[:artifact])).to be_nil
+  end
+
   it 'rejects recovery evidence when lineage ledger chain is broken' do
     write_recovery!
     # Corrupt the lineage file — breaks the chain integrity check
     ledger_path = File.join(@root, 'lineage.jsonl')
     File.write(ledger_path, "{}\n")
-    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, artifact: recovery[:artifact])
     expect(evidence).to be_nil
   end
 
   it 'binds a fixture-derived retained decision to its verdict and activation' do
     write_recovery!
     # Step 1: RecoveryEvidenceReader authenticates the on-disk recovery
-    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, artifact: recovery[:artifact])
     expect(evidence).not_to be_nil
 
     # Step 2: TrialVerdict freezes from the same native evidence
@@ -516,7 +719,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     )
 
     # RecoveryEvidenceReader authenticates even when the panel shows losses
-    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, recovery: recovery)
+    evidence = helpers::RecoveryEvidenceReader.authenticate(root: @root, artifact: recovery[:artifact])
     expect(evidence).not_to be_nil
 
     # Verdict freezes with no_win/regression

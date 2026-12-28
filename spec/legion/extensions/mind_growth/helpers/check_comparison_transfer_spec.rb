@@ -9,7 +9,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
   let(:attempt_class) { Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt }
   let(:reader_class) { Legion::Extensions::MindGrowth::Helpers::CheckComparisonExecutionReader }
   let(:attempt) { attempt_class.new }
-  let(:path) { 'input.rb' }
+  let(:path) { feedback_path }
   let(:source) { "module TransferInput\n  def self.call(input)\n    data = input\n    data\n  end\nend\n" }
   let(:edit) { { path: path, before: 'data = input', after: 'data = input.to_s' } }
   let(:scope) do
@@ -22,7 +22,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
   let(:parent) do
     parent_reference.merge(
       classification: 'independent_baseline', approved: false, sources: { path => source },
-      request: { mode: 'baseline', trial_id: 'neutral-transfer', run_id: 'shared', path: path },
+      request: { mode: 'baseline', source_layout: 'canonical', trial_id: 'neutral-transfer', run_id: 'shared',
+                 path: path, selected_baseline: selected_reference },
+      selected_baseline: state.except(:sources),
+      review_policy: { validation: { run_specs: true, llm_review: true }, review: {} },
       scope: { objective: scope[:task] }, repair: policy, limits: Legion::Settings[:extensions][:mind_growth][:canary_limits],
       runner_sha256: 'f' * 64, counts: { examples: 2, failures: 1, pending: 0 },
       execution: { stages: { specs: { passed: false, exit_code: 1 } } }
@@ -35,7 +38,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
       feedback_path => { path: '/selected/feedback.rb', method: 'feedback_input', owner: 'UnitFeedback' } }
   end
   let(:state) do
-    sources = host_paths.to_h { |key, row| [key, "unit source for #{row[:method]}"] }
+    sources = host_paths.to_h { |key, row| [key, key == feedback_path ? source : "unit source for #{row[:method]}"] }
     values = { reference: selected_reference, feature_set: 'mind_growth_context_v1', sources: sources,
                source_digests: sources.transform_values { |bytes| sha(bytes) },
                authorities: sources.to_h { |key, _| [key, { kind: 'baseline' }] } }
@@ -100,6 +103,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
     mechanism = loaded[:loaded_sources].values.to_h { |row| [row[:method].to_sym, row.slice(:path, :sha256).merge(line: 1)] }
     { parent: parent_reference.slice(:kind, :id), parent_record_sha256: parent_reference[:record_sha256],
       request: parent[:request], policy: policy, limits: parent[:limits], input_sha256: '1' * 64,
+      selected_baseline: parent[:selected_baseline], review_policy: parent[:review_policy],
       source_digests: { path => sha(source) }, comparison_execution: context, input_mechanism: mechanism }
   end
 
@@ -120,8 +124,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
     expect(context[:implementation]).not_to have_key(:sources)
     expect(context).to be_frozen
     expect(context[:loaded]).to be_frozen
-    expect(parent[:request]).to eq(mode: 'baseline', trial_id: 'neutral-transfer', run_id: 'shared', path: path)
+    expect(parent[:sources]).to eq(path => source)
+    expect(parent.dig(:request, :selected_baseline)).to eq(selected_reference)
     expect(attempt.valid?(context: Legion::JSON.load(Legion::JSON.dump(context)), parent: parent)).to be(true)
+  end
+
+  it 'rejects a selected proposer that the common task did not enroll' do
+    parent[:request].delete(:selected_baseline)
+    parent.delete(:selected_baseline)
+    expect(attempt.prepare(enrollment: enrollment)).to be_nil
   end
 
   it 'rejects an unloaded host, altered reset and extra task context grants' do
@@ -233,6 +244,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
     )
     baseline = set.baseline(sources: originals)
     allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new).to receive(:baseline_snapshot).and_return(baseline)
+    allow(Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new).to receive(:parent_snapshot)
+      .with(reference: selected_reference, current: false).and_return(baseline)
     parent[:request].merge!(source_layout: 'canonical', path: feedback_path, selected_baseline: selected_reference)
     parent[:selected_baseline] = state.except(:sources)
     parent[:sources] = state[:sources].slice(feedback_path)

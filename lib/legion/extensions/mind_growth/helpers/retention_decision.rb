@@ -41,7 +41,7 @@ module Legion
               return rejected(:invalid_workspace) unless root_path
 
               evidence = Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader.authenticate(
-                root: root_path, recovery: recovery
+                root: root_path, artifact: recovery.is_a?(Hash) ? recovery[:artifact] : nil
               )
               return rejected(:recovery_not_verified) unless evidence
 
@@ -104,10 +104,11 @@ module Legion
             # ── Confirm use in next repair ─────────────────────────────
             # The next repair lives in a DIFFERENT trial root with its own
             # workspace and job context. confirm_use authenticates the prior
-            # retained decision in this root, then uses native
-            # CandidateVerification#execution_evidence from the new trial
-            # context to prove actual invocation of the retained method.
-            # The caller wires CandidateRepair's real producer to these kwargs.
+            # retained decision in this root using its saved retained_context,
+            # then requires a live process-local RetainedRepairUse observation
+            # proving actual invocation of the retained feedback method during
+            # the new trial's repair dispatch. Disk-only replay or editable
+            # JSON alone cannot manufacture this observation.
             #
             # next_repair must supply:
             #   generation_id:          SHA-256 of the new repair proposal
@@ -116,19 +117,30 @@ module Legion
             #   next_root:              absolute path to the new trial workspace
             #   artifact_path:          absolute path to repair-{parent_id}.json
             #   artifact_sha256:        SHA-256 of that file
+            #   observation:            RetainedRepairUse instance (process-local)
             def confirm_use(root:, enrollment:, next_repair:)
-              root_path = authenticated_root(root: root)
-              return rejected(:invalid_workspace) unless root_path
-
-              decision = read(root: root_path)
+              decision = read(root: ::File.realpath(root))
               return rejected(:decision_not_recorded) unless decision
               return rejected(:decision_not_retained) unless decision[:decision] == 'retained'
+              return rejected(:retained_context_missing) unless decision[:retained_context].is_a?(Hash)
+
+              require 'legion/extensions/mind_growth/helpers/retained_repair_use'
+              root_path = nil
+              Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.with_context(root: root, decision: decision) do
+                workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+                root_path = workspace[:path] if workspace[:success] && workspace[:path] == ::File.realpath(root)
+              end
+              return rejected(:invalid_workspace) unless root_path
 
               activation = read_receipt(root: root_path, name: ACTIVATION_RECEIPT)
               return rejected(:activation_missing) unless activation
               return rejected(:use_already_confirmed) if ::File.exist?(::File.join(root_path, USE_RECEIPT))
 
-              validated = validate_repair_artifact(activation: activation, enrollment: enrollment, next_repair: next_repair)
+              observation = next_repair[:observation]
+              return rejected(:use_observation_missing) unless observation.is_a?(Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse)
+
+              validated = validate_repair_artifact(activation: activation, enrollment: enrollment,
+                                                   next_repair: next_repair, observation: observation)
               return validated unless validated[:success]
 
               payload = {
@@ -143,6 +155,7 @@ module Legion
                 native_request_id: validated[:native_request_id],
                 retained_source_digest: validated[:retained_source_digest],
                 feedback_target: validated[:feedback_target],
+                invocation_sha256: validated[:invocation_sha256],
                 confirmed_at: ::Time.now.utc.iso8601
               }
               persist_receipt(root: root_path, name: USE_RECEIPT, payload: payload)
@@ -169,7 +182,8 @@ module Legion
                    use[:next_repair_parent_generation_id] == activation[:generation_id] &&
                    use[:status] == 'confirmed' &&
                    use[:native_request_id].is_a?(String) && !use[:native_request_id].empty? &&
-                   checksum?(use[:retained_source_digest])
+                   checksum?(use[:retained_source_digest]) &&
+                   checksum?(use[:invocation_sha256])
               { success: true, reported: ok, reason: ok ? :confirmed : :use_receipt_invalid }
             rescue IOError, SystemCallError, Legion::JSON::ParseError => e
               handle_exception(e, level: :warn, operation: :gain_reported)
@@ -280,6 +294,7 @@ module Legion
 
             # ── Decision payload ───────────────────────────────────────
             def decision_payload(decision:, reason:, parent:, enrollment:, verdict:, materials:, recovery:)
+              require 'legion/extensions/mind_growth/helpers/retained_repair_use'
               payload = {
                 schema_version: 2, owner: 'growth', decision: decision, reason: reason,
                 parent: parent, enrollment: enrollment.slice(:trial_id, :package_root, :package_sha256),
@@ -290,6 +305,10 @@ module Legion
                 recovery_artifact: recovery[:artifact],
                 decided_at: ::Time.now.utc.iso8601
               }
+              context = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.context(
+                root: Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path]
+              )
+              payload[:retained_context] = context if context
               payload[:decision_id] = Digest::SHA256.hexdigest(json_dump(payload))
               payload
             end
@@ -359,11 +378,14 @@ module Legion
             # ── Repair artifact validation ─────────────────────────────
             # Cross-root: authenticates the artifact in the NEW trial root
             # via native CandidateVerification#execution_evidence from that
-            # context. Validates RepairProposalCustody, retained source at
-            # the package-registered feedback target, real input mechanism,
-            # native metadata, and admission marker. Never accepts probes,
-            # bare lineage, or fabricated JSON.
-            def validate_repair_artifact(activation:, enrollment:, next_repair:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+            # context. Requires a process-local RetainedRepairUse observation
+            # proving the retained feedback method was actually invoked during
+            # this repair's dispatch, with matching input/reply/publication.
+            # Validates RepairProposalCustody, admission marker, retained
+            # source at the package-registered feedback target, and consistent
+            # selected_baseline references. Never accepts probes, bare lineage,
+            # fabricated JSON, or matching IDs alone.
+            def validate_repair_artifact(activation:, enrollment:, next_repair:, observation:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
               next_repair = {} unless next_repair.is_a?(Hash)
               return rejected(:invalid_next_repair) unless checksum?(next_repair[:generation_id]) &&
                                                            checksum?(next_repair[:parent_generation_id]) &&
@@ -390,9 +412,15 @@ module Legion
               parent_proof = authenticate_next_parent(next_repair: next_repair)
               return rejected(:use_parent_unavailable) unless parent_proof
 
+              # Require process-local observation evidence binding the actual
+              # retained method invocation to this proposal's input, reply and
+              # publication. Matching IDs or editable JSON alone are insufficient.
+              obs_evidence = observation.evidence(proposal: artifact, next_root: next_root)
+              return rejected(:use_observation_invalid) unless obs_evidence
+
               validate_repair_producer_evidence(artifact: artifact, activation: activation,
                                                 enrollment: enrollment, next_repair: next_repair,
-                                                parent_proof: parent_proof)
+                                                parent_proof: parent_proof, obs_evidence: obs_evidence)
             end
 
             # Authenticate the evaluation parent in the new trial root using
@@ -403,7 +431,7 @@ module Legion
               verifier.execution_evidence(kind: 'evaluation', id: next_repair[:parent_evaluation_id])
             end
 
-            def validate_repair_producer_evidence(artifact:, activation:, enrollment:, next_repair:, parent_proof:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+            def validate_repair_producer_evidence(artifact:, activation:, enrollment:, next_repair:, parent_proof:, obs_evidence:) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
               # Native metadata with real request evidence
               metadata = artifact[:native_metadata]
               return rejected(:use_native_metadata_missing) unless metadata.is_a?(Hash) &&
@@ -415,15 +443,17 @@ module Legion
               binding = artifact[:binding]
               return rejected(:use_binding_missing) unless binding.is_a?(Hash) && binding[:input_mechanism].is_a?(Hash)
 
-              mechanism = binding[:input_mechanism]
-              return rejected(:use_invocation_mechanism_missing) unless mechanism[:request_input].is_a?(Hash) &&
-                                                                        checksum?(mechanism.dig(:request_input, :output_sha256))
-              return rejected(:use_feedback_mechanism_missing) unless mechanism[:feedback_input].is_a?(Hash) &&
-                                                                      checksum?(mechanism.dig(:feedback_input, :sha256))
+              invocation = obs_evidence[:invocation]
+              input_check = validate_retained_input(binding: binding, invocation: invocation)
+              return input_check unless input_check[:success]
 
-              # Retained source at the package-registered feedback target
+              # Retained source at the package-registered feedback target —
+              # verified through the process-local observation, not the editable
+              # binding.source_digests alone.
               retained_sha = activation[:candidate_sha256]
               return rejected(:use_retained_source_unknown) unless checksum?(retained_sha)
+
+              return rejected(:use_retained_source_mismatch) unless invocation[:sha256] == retained_sha
 
               feedback = feedback_target(enrollment: enrollment)
               source_digests = (binding[:source_digests] || {}).transform_keys(&:to_s)
@@ -438,10 +468,25 @@ module Legion
               return admission_check unless admission_check[:success]
 
               validate_generation_identity(artifact: artifact, next_repair: next_repair,
-                                           metadata: metadata, retained_sha: retained_sha, feedback: feedback)
+                                           metadata: metadata, retained_sha: retained_sha,
+                                           feedback: feedback, invocation: invocation)
             end
 
-            # The binding's selected_baseline must reference the activated winner.
+            def validate_retained_input(binding:, invocation:)
+              mechanism = binding[:input_mechanism]
+              request = mechanism[:request_input]
+              return rejected(:use_invocation_mechanism_missing) unless request.is_a?(Hash) && checksum?(request[:sha256])
+              return rejected(:use_input_mismatch) unless checksum?(binding[:input_sha256]) &&
+                                                          invocation[:output_sha256] == binding[:input_sha256] &&
+                                                          (!request.key?(:output_sha256) || request[:output_sha256] == binding[:input_sha256])
+              return rejected(:use_feedback_mechanism_missing) unless mechanism[:feedback_input].is_a?(Hash) &&
+                                                                      checksum?(mechanism.dig(:feedback_input, :sha256))
+
+              { success: true }
+            end
+
+            # Both the binding and the parent proof must reference the activated
+            # winner. The OR was a bug — matching IDs alone must never prove use.
             def validate_selected_baseline_binding(binding:, parent_proof:, activation:)
               selected = binding[:selected_baseline]
               parent_selected = parent_proof[:selected_baseline]
@@ -450,7 +495,7 @@ module Legion
               ref = selected[:reference] || selected
               parent_ref = parent_selected[:reference] || parent_selected
               return rejected(:use_selected_baseline_mismatch) unless ref.is_a?(Hash) && parent_ref.is_a?(Hash)
-              return rejected(:use_selected_baseline_mismatch) unless ref[:generation_id] == activation[:generation_id] ||
+              return rejected(:use_selected_baseline_mismatch) unless ref[:generation_id] == activation[:generation_id] &&
                                                                       parent_ref[:generation_id] == activation[:generation_id]
 
               { success: true }
@@ -472,7 +517,7 @@ module Legion
               { success: true }
             end
 
-            def validate_generation_identity(artifact:, next_repair:, metadata:, retained_sha:, feedback:)
+            def validate_generation_identity(artifact:, next_repair:, metadata:, retained_sha:, feedback:, invocation:)
               generation_id = artifact[:generation_id]
               return rejected(:use_generation_mismatch) unless checksum?(generation_id) && generation_id == next_repair[:generation_id]
 
@@ -480,7 +525,8 @@ module Legion
               return rejected(:use_generation_mismatch) unless generation_id == expected
 
               { success: true, generation_id: generation_id, native_request_id: metadata[:request_id],
-                retained_source_digest: retained_sha, feedback_target: feedback }
+                retained_source_digest: retained_sha, feedback_target: feedback,
+                invocation_sha256: invocation[:sha256] }
             end
 
             # ── Feedback target from enrollment ────────────────────────

@@ -20,9 +20,9 @@ module Legion
 
           CONTRACT_VERSION = 1
 
-          def rejection(parent:, bindings:, **)
+          def rejection(parent:, bindings:, baseline_reference:, **)
             g0, g1 = bindings.values_at(:g0, :g1)
-            return :unbound_feedback_first_input unless matched?(baseline: g0, successor: g1, parent: parent)
+            return :unbound_feedback_first_input unless matched?(baseline: g0, successor: g1, parent: parent, baseline_reference: baseline_reference)
 
             before = json_load(g0[:comparison_input])
             after = json_load(g1[:comparison_input])
@@ -44,9 +44,9 @@ module Legion
           # identity moves whenever revision_feedback.rb changes between the
           # proposers, while the context selector and request builder
           # identities must not.
-          def matched?(baseline:, successor:, parent:)
+          def matched?(baseline:, successor:, parent:, baseline_reference:)
             selected = parent.dig(:request, :selected_baseline)
-            return false unless selected && bound?(binding: baseline, reference: nil) && bound?(binding: successor, reference: selected)
+            return false unless selected && bound?(binding: baseline, reference: baseline_reference) && bound?(binding: successor, reference: selected)
             return false unless baseline[:instructions_sha256] == successor[:instructions_sha256]
             return false if baseline.dig(:comparison_execution, :producer_pid) == successor.dig(:comparison_execution, :producer_pid)
 

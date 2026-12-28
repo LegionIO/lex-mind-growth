@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.98] - 2026-12-28
+
+### Fixed
+- Resolve comparison G0 from the authenticated immediate parent, including cold loading of archived generations without changing the active G1 selection.
+- Choose the comparison mechanism from the changed source role, not the first historical approval; preserve independently approved inherited feedback during transfer.
+- Authenticate retained selections in their original trial context. Bind subsequent-use confirmation to an observed method invocation, the delivered request, provider reply and published proposal in the next workspace.
+- Authenticate recovery status from the saved native record rather than caller-supplied terminal flags.
+- Use Intel runners for the ordinary hosted matrix while preserving every Ruby version and native isolation check.
+
 ## [0.3.97] - 2026-12-28
 
 ### Fixed

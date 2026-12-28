@@ -65,7 +65,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FeedbackFirstComparisonI
   end
 
   def rejection(baseline: admission(role: :g0), successor: admission(role: :g1))
-    described_class.new.rejection(parent: proof, bindings: { g0: baseline, g1: successor })
+    described_class.new.rejection(parent: proof, bindings: { g0: baseline, g1: successor }, baseline_reference: nil)
   end
 
   it 'versions the feedback-first comparator separately' do
@@ -74,6 +74,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FeedbackFirstComparisonI
 
   it 'accepts a pair that varies the feedback mechanism alone and conveys a previously missing obligation' do
     expect(rejection).to be_nil
+  end
+
+  it 'requires the actual retained-parent reference for a later-cycle feedback comparison' do
+    retained = selected.merge(generation_id: 'f' * 64, selection_id: '1' * 64, manifest_sha256: '2' * 64)
+    baseline = admission(role: :g0)
+    baseline[:comparison_execution][:loaded][:reference] = retained
+    comparison = described_class.new
+    expect(comparison.rejection(parent: proof, bindings: { g0: baseline, g1: admission(role: :g1) },
+                                baseline_reference: retained)).to be_nil
+    expect(comparison.rejection(parent: proof, bindings: { g0: admission(role: :g0), g1: admission(role: :g1) },
+                                baseline_reference: retained)).to eq(:unbound_feedback_first_input)
   end
 
   it 'rejects a feedback change that has no effect on the repair context' do
@@ -95,7 +106,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::FeedbackFirstComparisonI
   it 'confirms the original comparator rejects the same well-formed feedback-first pair' do
     g0 = admission(role: :g0)
     g1 = admission(role: :g1)
-    original = helpers::ComparisonInput.new.rejection(parent: proof, bindings: { g0: g0, g1: g1 })
+    original = helpers::ComparisonInput.new.rejection(parent: proof, bindings: { g0: g0, g1: g1 }, baseline_reference: nil)
     expect(original).to eq(:unbound_comparison_input)
   end
 end

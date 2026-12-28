@@ -150,7 +150,9 @@ module Legion
             context, feedback = contract_targets(feature_set: metadata[:feature_set])
             return unless context && feedback
             return unless metadata.dig(:authorities, context[:path], :kind) == 'verified'
-            return unless metadata.dig(:authorities, feedback[:path]) == { kind: 'baseline' }
+
+            authority = metadata.dig(:authorities, feedback[:path])
+            return unless authority == { kind: 'baseline' } || authority&.[](:kind) == 'verified'
 
             { source: snapshot[:sources].fetch(context[:path]),
               sha256: metadata[:source_digests].fetch(context[:path]),
@@ -158,8 +160,8 @@ module Legion
               b_path: feedback[:path], b_owner: feedback[:owner], b_method: feedback[:method] }
           end
 
-          # The contract's feature set names the verified context source (A) and
-          # the baseline feedback source (B); neither is pinned to one trial.
+          # Both roles come from the authenticated selected source set. Feedback
+          # can carry a verified gain retained from an earlier trial.
           def contract_targets(feature_set:)
             features = ApprovedSourceSet.features(feature_set: feature_set)
             [features.fetch('context'), features.fetch('feedback')]

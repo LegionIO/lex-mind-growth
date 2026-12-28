@@ -75,6 +75,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
     allow(helpers::CheckComparisonAttempt).to receive(:new).and_wrap_original do |original, *args, **kwargs|
       attempt = original.call(*args, **kwargs)
       allow(attempt).to receive(:authenticated_parent).with(reference: parent).and_return(proof)
+      allow(attempt).to receive(:proposer_baseline).with(parent: proof).and_return(reference: nil)
       attempt
     end
     baseline = instance_double(helpers::ComparisonBaseline)

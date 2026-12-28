@@ -35,12 +35,13 @@ module Legion
                       :feedback_source, :successor_source, :g0_source, :context_scope_sha256, :trial_scope_sha256,
                       :baseline_state, :parent, :subject_arm, :old_input_sha256, :new_input_sha256
 
-          def self.build(root:, worker_id:)
-            new(root: root, worker_id: worker_id).prepare
+          def self.build(root:, worker_id:, review_receipt: nil)
+            new(root: root, worker_id: worker_id, review_receipt: review_receipt).prepare
           end
 
-          def initialize(root:, worker_id:)
+          def initialize(root:, worker_id:, review_receipt: nil)
             @root = File.realpath(root)
+            @review_receipt = review_receipt
             @worker_id = worker_id
             @gem_root = File.realpath(File.expand_path('../../..', __dir__))
             @canary_source = File.read(File.join(@gem_root, CANARY))
@@ -381,7 +382,9 @@ module Legion
 
           def execution_stage(source:, passed:, snapshot: nil, pid: 10_001)
             evidence = execution_evidence(source: source, passed: passed, snapshot: snapshot, pid: pid)
-            evidence_stage(evidence: evidence, passed: passed)
+            stage = evidence_stage(evidence: evidence, passed: passed)
+            stage[:llm_review] = @review_receipt if passed && @review_receipt
+            stage
           end
 
           def evidence_stage(evidence:, passed:)

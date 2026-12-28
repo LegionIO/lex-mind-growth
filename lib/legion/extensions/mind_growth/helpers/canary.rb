@@ -8,7 +8,11 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
-Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.load_selected if Legion::Settings[:extensions]&.dig(:mind_growth, :enabled) == true
+if Legion::Settings[:extensions]&.dig(:mind_growth, :enabled) == true
+  adoption = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new
+  comparison_parent = Thread.current[:mind_growth_comparison_parent]
+  comparison_parent ? adoption.load_comparison_parent(reference: comparison_parent) : adoption.load_selected
+end
 require 'legion/extensions/mind_growth/helpers/canary_practice' unless Legion::Extensions::MindGrowth::Helpers.const_defined?(:CanaryPractice, false)
 require 'legion/extensions/mind_growth/helpers/scheduled_assessment'
 require 'legion/extensions/mind_growth/helpers/diagnostic'
