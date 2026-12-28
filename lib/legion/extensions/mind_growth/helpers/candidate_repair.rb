@@ -379,11 +379,12 @@ module Legion
 
           def capture_verification_input
             @retained_use = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.new
-            @retained_use.capture_input { observed_verification_input }
+            observer = Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation.new
+            @retained_use.capture_input(invocation: observer) { observed_verification_input(observer: observer) }
           end
 
-          def observed_verification_input
-            Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation.capture(scope: @parent[:scope]) do
+          def observed_verification_input(observer: nil)
+            Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation.capture(scope: @parent[:scope], observer: observer) do
               Legion::Extensions::MindGrowth::Helpers::Canary.new.verification_request_input(parent: @identity, scope: @policy[:scope])
             end
           end

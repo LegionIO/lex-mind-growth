@@ -444,19 +444,18 @@ module Legion
               return rejected(:use_binding_missing) unless binding.is_a?(Hash) && binding[:input_mechanism].is_a?(Hash)
 
               invocation = obs_evidence[:invocation]
-              input_check = validate_retained_input(binding: binding, invocation: invocation)
+              input_check = validate_retained_input(binding: binding, input_sha256: obs_evidence[:input_sha256])
               return input_check unless input_check[:success]
 
-              # Retained source at the package-registered feedback target —
-              # verified through the process-local observation, not the editable
-              # binding.source_digests alone.
+              # A retained dependency belongs to the selected source vector,
+              # even when the next repair edits a different registered feature.
               retained_sha = activation[:candidate_sha256]
               return rejected(:use_retained_source_unknown) unless checksum?(retained_sha)
 
               return rejected(:use_retained_source_mismatch) unless invocation[:sha256] == retained_sha
 
               feedback = feedback_target(enrollment: enrollment)
-              source_digests = (binding[:source_digests] || {}).transform_keys(&:to_s)
+              source_digests = (binding.dig(:selected_baseline, :source_digests) || {}).transform_keys(&:to_s)
               loaded_digest = source_digests[feedback]
               return rejected(:use_retained_source_missing) unless loaded_digest
               return rejected(:use_retained_source_mismatch) unless loaded_digest == retained_sha
@@ -472,12 +471,11 @@ module Legion
                                            feedback: feedback, invocation: invocation)
             end
 
-            def validate_retained_input(binding:, invocation:)
+            def validate_retained_input(binding:, input_sha256:)
               mechanism = binding[:input_mechanism]
               request = mechanism[:request_input]
               return rejected(:use_invocation_mechanism_missing) unless request.is_a?(Hash) && checksum?(request[:sha256])
-              return rejected(:use_input_mismatch) unless checksum?(binding[:input_sha256]) &&
-                                                          invocation[:output_sha256] == binding[:input_sha256] &&
+              return rejected(:use_input_mismatch) unless checksum?(input_sha256) && input_sha256 == binding[:input_sha256] &&
                                                           (!request.key?(:output_sha256) || request[:output_sha256] == binding[:input_sha256])
               return rejected(:use_feedback_mechanism_missing) unless mechanism[:feedback_input].is_a?(Hash) &&
                                                                       checksum?(mechanism.dig(:feedback_input, :sha256))

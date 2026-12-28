@@ -1601,6 +1601,14 @@ restart, rollback and terminal-slot release. Deterministic test transports are
 not evidence of a model-generated improvement. This profile is trial-only:
 without a separately frozen confirmation panel it cannot earn durable retention.
 
+Retained-use observation supports the sibling validator's Array result through
+the real public evidence consumer, not a whole-request String comparison.
+Credit requires a fresh call from the selected source and the exact outgoing
+packet, reply and proposal; saved or copied traces are insufficient. Retained
+dependencies are checked against the selected source vector even when the next
+repair edits another file. This capability does not change any frozen trial's
+confirmation or retention rule.
+
 ## Optional Swarm review
 
 One agent ID contributes one vote per proposal. Replaying the same ballot

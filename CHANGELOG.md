@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.102] - 2026-12-28
+
+### Fixed
+- Bind retained sibling-method use to the real Array return and the native public consumer's outgoing evidence instead of requiring every feature to return the whole request String.
+- Require a fresh process-local invocation and its exact consumed packet; copied traces, earlier calls, substituted requests and foreign public consumers cannot grant use credit.
+- Authenticate the full delivered request through the live observation and resolve retained dependencies from the selected source vector, independently of the next edit target.
+- Preserve legacy String-returning feedback observation and all frozen trial retention decisions.
+
 ## [0.3.101] - 2026-12-28
 
 ### Fixed

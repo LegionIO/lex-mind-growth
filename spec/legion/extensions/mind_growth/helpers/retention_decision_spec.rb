@@ -5,6 +5,8 @@ require 'digest/sha2'
 require 'fileutils'
 require 'legion/extensions/mind_growth/helpers/retention_decision'
 require 'legion/extensions/mind_growth/helpers/recovery_lineage'
+require 'legion/extensions/codegen/helpers/sibling_validation'
+require 'legion/extensions/mind_growth/helpers/sibling_repair_evidence'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
   let(:helpers) { Legion::Extensions::MindGrowth::Helpers }
@@ -56,7 +58,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
   let(:next_parent_id) { sha('next-evaluation') }
   let(:next_parent_proof) do
     { kind: 'evaluation', id: next_parent_id, record_sha256: sha('next-evaluation-record'),
-      selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } } }
+      selected_baseline: { reference:      { generation_id: selected_generation, worker_id: 'worker' },
+                           source_digests: { feedback_path => subject_sha } } }
   end
   let(:recovery) do
     { success: true, status: :recovered, terminal: true, reason: :original_behavior_restored,
@@ -370,7 +373,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
       { retained:   { activation: { candidate_sha256: subject_sha } },
         invocation: { sha256: invocation_sha256, owner: 'RevisionFeedback', method: 'feedback_input',
                       path: '/loaded/revision_feedback.rb', line: 10, output_sha256: sha('bound-input') },
-        pid:        Process.pid }
+        pid: Process.pid, input_sha256: sha('bound-input') }
     )
     obs
   end
@@ -386,13 +389,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
           request_input:  { output_sha256: sha('bound-input'), sha256: sha('request-source') },
           feedback_input: { sha256: sha('feedback-source'), direct_grade: parent[:id] }
         },
-        source_digests:    { feedback_path => subject_sha },
+        source_digests:    { 'target.rb' => sha('next-target-parent') },
         input_sha256:      sha('bound-input'),
-        selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } }
+        selected_baseline: { reference:      { generation_id: selected_generation, worker_id: 'worker' },
+                             source_digests: { feedback_path => subject_sha } }
       },
       admission_sha256: nil,
       candidate_sources: { 'target.rb' => 'edited' }, edits: [{ path: 'target.rb', before: 'a', after: 'b' }]
     }
+    defaults[:raw] = Legion::JSON.dump({ edits: defaults[:edits] })
+    defaults[:raw_sha256] = sha(defaults[:raw])
     record = defaults.merge(overrides)
     parent_id = record.dig(:binding, :parent, :id)
     marker = { binding: record[:binding].slice(:parent), call_id: 'a' * 24, started_at: Time.now.utc.iso8601 }
@@ -422,6 +428,62 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
       expect(result).to include(success: true, status: 'confirmed', retained_source_digest: subject_sha,
                                 invocation_sha256: subject_sha)
       expect(File).to exist(File.join(@root, 'retention-use-confirmed.json'))
+    end
+  end
+
+  context 'with a retained sibling validator' do
+    let(:feedback_path) { 'lib/legion/extensions/codegen/helpers/sibling_validation.rb' }
+    let(:source_path) { Legion::Extensions::Codegen::Helpers::SiblingValidation.instance_method(:defined_method_names).source_location.first }
+    let(:subject_sha) { Digest::SHA256.file(source_path).hexdigest }
+    let(:materials) { super().merge(feature_set: 'codegen_sibling_v1') }
+    let(:retained_context) do
+      value = super()
+      value[:growth][:local_adoption][:feature_set] = 'codegen_sibling_v1'
+      value
+    end
+
+    before { allow(helpers::ApprovedSourceSet).to receive(:features).and_call_original }
+
+    it 'confirms actual projected use while the next proposal edits another source' do
+      advance_retained!
+      feature = helpers::ApprovedSourceSet.features(feature_set: 'codegen_sibling_v1').fetch('feedback')
+      reference = { generation_id: selected_generation, worker_id: 'worker' }
+      loaded = { pid: Process.pid, feature_set: 'codegen_sibling_v1', reference: reference, generation_id: selected_generation,
+                 loaded_sources: { feedback_path => feature.slice(:owner, :method).merge(path: source_path, sha256: subject_sha) } }
+      allow(helpers::LocalAdoption).to receive(:loaded).and_return(loaded)
+      allow(helpers::RetainedRepairUse).to receive(:inherited_root).and_return(@root)
+      allow(helpers::RetainedRepairUse).to receive(:authenticate).with(root: @root).and_return(
+        feature: feature, snapshot: { reference: reference }, activation: { candidate_sha256: subject_sha }
+      )
+      facts = { code: 'Pool.lease_limit', siblings: [{ path: 'lib/pool.rb', source: "module Pool\n  attr_reader :lease_limit\n  def flush = true\nend\n" }] }
+      observation = helpers::RetainedRepairUse.new
+      invocation = helpers::SiblingRepairInvocation.new
+      packet = observation.capture_input(invocation: invocation) do
+        invocation.capture(facts: facts) do
+          projection = helpers::SiblingRepairEvidence.project(**facts)
+          input = Legion::JSON.dump({ evidence: projection.merge(sibling_client: facts[:code]) })
+          { success: true, input: input,
+            mechanism: { request_input:  { sha256: sha('request-source'), output_sha256: sha(input) },
+                         feedback_input: { sha256: sha('feedback-source') } } }
+        end
+      end
+
+      Dir.mktmpdir('next-sibling-trial-') do |directory|
+        next_root = File.realpath(directory)
+        binding = { parent: { kind: 'evaluation', id: next_parent_id },
+                    input_mechanism: packet.fetch(:mechanism), input_sha256: sha(packet.fetch(:input)),
+                    source_digests: { 'target.rb' => sha('next-target-parent') },
+                    selected_baseline: next_parent_proof.fetch(:selected_baseline) }
+        next_repair = write_repair_artifact!(next_root: next_root, overrides: { binding: binding })
+        proposal = Legion::JSON.load(File.binread(next_repair[:artifact_path]))
+        observation.observe_reply(reply: { metadata: proposal[:native_metadata], raw: proposal[:raw], data: { edits: proposal[:edits] } })
+        result = described_class.confirm_use(root: @root, enrollment: enrollment, next_repair: next_repair.merge(observation: observation))
+
+        expect(result).to include(success: true, status: 'confirmed', retained_source_digest: subject_sha, feedback_target: feedback_path)
+        receipt = Legion::JSON.load(File.binread(File.join(@root, 'retention-use-confirmed.json')))
+        expect(receipt).to include(next_root: next_root, next_repair_generation_id: proposal[:generation_id],
+                                   native_request_id: proposal.dig(:native_metadata, :request_id))
+      end
     end
   end
 
@@ -495,16 +557,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     end
   end
 
-  it 'rejects confirm_use when retained source is not in binding source_digests' do
+  it 'rejects a retained source missing from the selected vector even when the edit target claims its digest' do
     advance_retained!
     Dir.mktmpdir('next-trial-') do |directory|
       next_root = File.realpath(directory)
       bad = { parent:            { kind: 'evaluation', id: next_parent_id },
               input_mechanism:   { request_input:  { output_sha256: sha('bound-input'), sha256: sha('request-source') },
                                    feedback_input: { sha256: sha('feedback-source') } },
-              source_digests:    {},
+              source_digests:    { feedback_path => subject_sha },
               input_sha256:      sha('bound-input'),
-              selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' } } }
+              selected_baseline: { reference: { generation_id: selected_generation, worker_id: 'worker' }, source_digests: {} } }
       next_repair = write_repair_artifact!(next_root: next_root, overrides: { binding: bad })
       obs = build_observation(next_root: next_root, artifact: next_repair)
       next_repair[:observation] = obs

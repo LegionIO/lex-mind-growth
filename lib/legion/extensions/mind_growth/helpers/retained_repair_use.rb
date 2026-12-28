@@ -5,6 +5,7 @@ require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
+require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
 
 module Legion
   module Extensions
@@ -208,7 +209,7 @@ module Legion
             @pid = ::Process.pid
           end
 
-          def capture_input(&)
+          def capture_input(invocation: nil, &)
             return yield unless @root && @loaded&.dig(:pid) == @pid
 
             feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: @loaded[:feature_set]).fetch('feedback')
@@ -222,17 +223,17 @@ module Legion
                 invalid ||= !active.nil?
                 active = { owner: event.defined_class.name, method: event.method_id.to_s, path: event.path,
                            line: event.lineno, sha256: Digest::SHA256.file(event.path).hexdigest }
-              elsif active && event.return_value.is_a?(String) && active[:path] == event.path &&
-                    active[:sha256] == Digest::SHA256.file(event.path).hexdigest
-                active[:output_sha256] = Digest::SHA256.hexdigest(event.return_value)
-                calls << active
+              elsif active
+                returned = observed_return(call: active, event: event)
+                invalid ||= returned.nil?
+                calls << returned if returned
                 active = nil
               else
                 invalid = true
               end
             end
             input = trace.enable(target_thread: Thread.current, &)
-            record_input(input: input, call: calls.first) if !invalid && active.nil? && calls.one?
+            record_observed_input(input: input, observed: calls.first, invocation: invocation, feature: feature) if !invalid && active.nil? && calls.one?
             input
           end
 
@@ -255,7 +256,7 @@ module Legion
             return unless @call[:sha256] == retained[:activation][:candidate_sha256] &&
                           File.realpath(@call[:path]) == @call[:path] && Digest::SHA256.file(@call[:path]).hexdigest == @call[:sha256]
 
-            { retained: retained, invocation: @call, pid: @pid }
+            { retained: retained, invocation: @call, pid: @pid, input_sha256: Digest::SHA256.hexdigest(@input[:input]) }
           end
 
           def confirm(record:, next_root:, artifact_path:)
@@ -276,9 +277,30 @@ module Legion
 
           private
 
-          def record_input(input:, call:)
+          def observed_return(call:, event:)
+            return unless call[:path] == event.path && call[:sha256] == Digest::SHA256.file(event.path).hexdigest
+
+            value = event.return_value
+            string = value.is_a?(String)
+            return unless string || (value.is_a?(Array) && value.all?(String))
+
+            bytes = string ? value : json_dump(value)
+            { call: call.merge(output_sha256: Digest::SHA256.hexdigest(bytes)), string: string }
+          end
+
+          def record_observed_input(input:, observed:, invocation:, feature:)
+            call = observed.fetch(:call)
+            if invocation.is_a?(Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation)
+              projected = invocation.evidence(packet: input, feature: feature)
+            end
+            consumed = projected&.slice(*call.keys) == call
+            record_input(input: input, call: consumed ? projected : call, projected: consumed) if consumed || observed[:string]
+          end
+
+          def record_input(input:, call:, projected: false)
             return unless input.is_a?(Hash) && input[:success] == true && @pid == ::Process.pid
-            return unless input[:input].is_a?(String) && call[:output_sha256] == Digest::SHA256.hexdigest(input[:input])
+            return unless input[:input].is_a?(String)
+            return unless projected || call[:output_sha256] == Digest::SHA256.hexdigest(input[:input])
 
             @call = call.freeze
             @input = json_load(json_dump(input))

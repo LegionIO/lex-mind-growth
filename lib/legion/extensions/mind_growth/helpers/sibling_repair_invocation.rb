@@ -15,42 +15,61 @@ module Legion
 
           OWNERS = { defined_method_lines: 'Legion::Extensions::Codegen::Helpers::SiblingContext',
                      defined_method_names: 'Legion::Extensions::Codegen::Helpers::SiblingValidation' }.freeze
-          RESULTS = { sibling_api_contract: :sibling_api, cross_file_api_mismatches: :missing_methods }.freeze
+          RESULTS = {
+            sibling_api_contract:      { owner: OWNERS.fetch(:defined_method_lines), field: :sibling_api },
+            cross_file_api_mismatches: { owner: OWNERS.fetch(:defined_method_names), field: :missing_methods }
+          }.freeze
 
-          def self.capture(scope:, &)
+          def self.capture(scope:, observer: nil, &)
             return yield unless scope.is_a?(Hash) && scope.key?(:sibling_evidence)
 
-            new.capture(facts: scope[:sibling_evidence], &)
+            (observer || new).capture(facts: scope[:sibling_evidence], &)
           end
 
           def capture(facts:, &)
+            @packet = nil
+            @invalid = false
             return refused unless facts in { code: String, siblings: [{ path: String, source: String, **nil }], **nil }
 
             @source = facts[:siblings].first[:source]
+            @pid = ::Process.pid
+            @thread = Thread.current
             @calls = {}
             @observed = {}
             @order = OWNERS.keys.flat_map { |name| [[:call, name], [:return, name]] }
             observer = TracePoint.new(:call, :return) { |event| observe(event: event) }
             packet = observer.enable(target_thread: Thread.current, &)
             return packet unless packet[:success]
-            return refused if @invalid || @order.any? || @observed.keys.sort != RESULTS.values.sort
+
+            fields = RESULTS.values.map { |result| result.fetch(:field) }
+            return refused if @invalid || @order.any? || @observed.keys.sort != fields.sort
 
             document = json_load(packet.fetch(:input))
             evidence = document[:evidence]
-            return refused unless evidence.is_a?(Hash) && evidence.slice(*RESULTS.values) == @observed && evidence[:sibling_client] == facts[:code]
+            return refused unless evidence.is_a?(Hash) && evidence.slice(*fields) == @observed && evidence[:sibling_client] == facts[:code]
 
             projection = { schema_version: 1, facts_sha256: digest(facts), projection_sha256: digest(@observed) }
             updated = packet.merge(mechanism: packet.fetch(:mechanism).merge(@calls).merge(sibling_evidence: projection))
-            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(updated)
+            @packet = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(updated)
+          end
+
+          # Only the process-local observer can bind a real returned value to
+          # the exact packet that consumed it. Serialized traces are not proof.
+          def evidence(packet:, feature:, **)
+            return unless @packet && packet.equal?(@packet) && @pid == ::Process.pid && @thread == Thread.current
+
+            call = @calls[feature.fetch(:method).to_sym]
+            call if call && call[:owner] == feature[:owner]
           end
 
           private
 
           def observe(event:)
             name = event.method_id
-            if RESULTS.key?(name) && event.event == :return
-              key = RESULTS.fetch(name)
-              @invalid = true if @observed.key?(key)
+            result = RESULTS[name]
+            if result && event.event == :return
+              key = result.fetch(:field)
+              @invalid = true if event.defined_class.name != result[:owner] || @observed.key?(key)
               @observed[key] = event.return_value
             end
             return unless OWNERS.key?(name)
