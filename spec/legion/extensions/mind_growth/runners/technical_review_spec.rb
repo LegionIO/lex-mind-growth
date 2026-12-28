@@ -37,6 +37,33 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
     expect(monitor.review_outcomes(now: 110)).to include(invocation_count: 1, failure_count: 1, checks: [])
   end
 
+  it 'retains bounded task diagnostics with their exact cited failure instead of inventing new operations' do
+    rows = [1, 2].map do |id|
+      receipt(id: id).merge(outcome_code:   'validation_failed',
+                            task_reference: { task_id: id, attempt_id: "attempt-#{id}", scope_sha256: 'a' * 64 })
+    end
+    supply(outcomes: rows)
+    report = monitor.review_outcomes(now: 101)
+    expect(report[:checks]).to contain_exactly(
+      include(runner_class: source, function: 'grow', failures: 2, evidence_ids: rows.map { |row| row[:id] },
+              observations: rows.map { |row| row.slice(:id, :outcome_code, :task_reference) })
+    )
+    rows.first[:task_reference][:attempt_id].replace('reused')
+    expect(report[:checks].first[:observations].first.dig(:task_reference, :attempt_id)).to eq('attempt-1')
+  end
+
+  it 'does not forward arbitrary diagnostic payloads or merge conflicting task references' do
+    first = receipt(id: 1).merge(task_reference: { error: 'private diagnostic body' })
+    second = receipt(id: 2).merge(outcome_code:   'validation_failed',
+                                  task_reference: { task_id: 2, attempt_id: 'one', scope_sha256: 'b' * 64 })
+    conflicting = second.merge(task_reference: second[:task_reference].merge(task_id: 3))
+    supply(outcomes: [first, second, conflicting, receipt(id: 4)])
+    report = monitor.review_outcomes(now: 101)
+    expect(report).to include(invocation_count: 2, failure_count: 2)
+    expect(report[:checks]).to contain_exactly(include(evidence_ids: [first[:id], receipt(id: 4)[:id]]))
+    expect(Legion::JSON.dump(report)).not_to include('private diagnostic body', 'task_reference')
+  end
+
   it 'honors source order for recovery and new failures recorded in the same second' do
     failures = [receipt(id: 5), receipt(id: 4)]
     recovery = receipt(id: 7, success: true)

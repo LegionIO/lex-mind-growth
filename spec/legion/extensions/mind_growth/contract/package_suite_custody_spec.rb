@@ -2,6 +2,8 @@
 
 require 'digest/sha2'
 require 'json'
+require 'fileutils'
+require 'tmpdir'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 require 'legion/extensions/mind_growth/helpers/execution_record_custody'
 
@@ -49,14 +51,38 @@ RSpec.describe 'growth package suite custody' do
     expect(failures).to be_empty, failures.join('; ')
   end
 
-  it 'resolves every factory contract source to a real pinned companion checkout' do
-    factory = contracts.find { |c| c[:trial_id] == 'growth-factory-2ea672633ead4548' }
+  it 'resolves Factory sources while preserving the frozen baseline and refusing source drift' do
+    factory = contracts.find { |contract| contract[:trial_id] == 'growth-factory-2ea672633ead4548' }
     expect(factory).not_to be_nil, 'factory contract not registered'
     expect(File.directory?(factory[:gem_root])).to be(true)
-    factory[:manifest][:input_comparison][:source_files].each do |pin|
-      path = File.join(factory[:gem_root], pin[:path])
-      expect(File.file?(path)).to be(true), "missing #{pin[:path]} under #{factory[:gem_root]}"
-      expect(Digest::SHA256.file(path).hexdigest).to eq(pin[:sha256]), "#{pin[:path]} digest drift"
+    pins = factory[:manifest][:input_comparison][:source_files]
+    pins.each do |pin|
+      expect(File).to exist(File.join(factory[:gem_root], pin[:path]))
     end
+
+    manifest = File.binread(factory[:manifest_path])
+    features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: factory[:feature_set])
+    Dir.mktmpdir('frozen-factory-parent-') do |directory|
+      root = File.realpath(directory)
+      features.each do |role, feature|
+        parent = factory[:manifest].fetch(role.to_sym).fetch(:parent_file)
+        path = File.join(root, feature[:path])
+        FileUtils.mkdir_p(File.dirname(path))
+        FileUtils.cp(File.join(factory[:package_path], parent[:path]), path)
+      end
+      snapshot = factory.merge(gem_root: root)
+      expect(helper.send(:parent_matches?, contract: snapshot)).to be(true)
+      path = File.join(root, factory[:weakness][:path])
+      File.write(path, "#{File.binread(path)}\n# changed installed source\n")
+      validator = instance_double(Legion::Extensions::MindGrowth::Contract::Validation)
+      expect(validator).not_to receive(:baseline)
+      expect(validator).not_to receive(:repair)
+
+      result = helper.eligible_contract(contracts: [snapshot], root: root, validator: validator)
+      expect(result).to include(success: false, reason: :no_eligible_contract)
+      expect(result[:rejected]).to contain_exactly(include(trial_id: factory[:trial_id], reason: :stale_parent))
+      expect(Dir.glob(File.join(root, 'growth-contract-validation-*.json'))).to be_empty
+    end
+    expect(File.binread(factory[:manifest_path])).to eq(manifest)
   end
 end

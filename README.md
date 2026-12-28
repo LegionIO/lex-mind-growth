@@ -1586,6 +1586,12 @@ its own failed and protected checks against the pinned source before enrollment.
 The scheduler then creates, validates and freezes the package without a manually
 authored trial directory. Unsupported observations remain preparation work.
 
+With Core 1.9.82, Tasker 0.4.11, Learning 0.1.23 and Factory 0.1.14, technical
+checks retain bounded failure codes and opaque task references beside their
+cited receipt IDs. Independent diagnosis preserves that provenance. Raw errors,
+task bodies and latest pipeline snapshots are not substituted for task-bound
+evidence. A changed failure code alone never creates a distinct repair episode.
+
 Each package binds its editable methods, public obligations, independent good
 and wrong controls, selected source, route, limits and private transfer cases.
 Qualification uses Eval's inert canonical snapshot delivery and Exec's native

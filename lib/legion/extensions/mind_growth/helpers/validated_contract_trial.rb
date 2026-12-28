@@ -81,10 +81,10 @@ module Legion
           end
 
           def self.gate_contract(contract:, root:, validator:)
+            return { success: false, reason: :stale_parent } unless parent_matches?(contract: contract)
+
             receipt = ensure_validation_receipt(contract: contract, root: root, validator: validator)
             return { success: false, reason: receipt[:reason] } unless receipt[:success]
-
-            return { success: false, reason: :stale_parent } unless parent_matches?(contract: contract)
 
             { success: true, receipt: receipt[:receipt], receipt_existing: receipt[:existing] }
           end

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.104] - 2026-12-28
+
+### Added
+- Preserve bounded task diagnostics alongside the exact cited failures through technical review and independent contract diagnosis.
+- Exclude conflicting receipt metadata and omit arbitrary payloads; failure codes remain evidence about the same operation, not permission to reopen a spent trial.
+- Refuse a changed parent before executing historical controls; preserve frozen Factory source fixtures rather than requiring the evolving companion checkout to retain historical bytes.
+
 ## [0.3.103] - 2026-12-28
 
 ### Added

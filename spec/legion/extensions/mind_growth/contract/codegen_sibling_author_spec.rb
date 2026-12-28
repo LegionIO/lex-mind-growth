@@ -23,6 +23,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
       trigger = definition[:diagnostic_triggers].first.merge(failures: 2, evidence_ids: [])
       expect(preparation.diagnose(readers: { review_outcomes: { measured: true, checks: [trigger] } })).to be_nil
       trigger[:evidence_ids] = ['a' * 64, 'b' * 64]
+      trigger[:observations] = trigger[:evidence_ids].each_with_index.map do |id, index|
+        { id: id, outcome_code: 'generation_failed',
+          task_reference: { task_id: index + 1, attempt_id: "attempt-#{index}", scope_sha256: 'e' * 64 } }
+      end
       readers = { review_outcomes: { measured: true, checks: [trigger] } }
       result = preparation.diagnose(readers: readers)
       expect(result).to include(measured: true, reason: :observed), lambda {
@@ -38,6 +42,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
       expect(measured[:evidence].map { |row| row[:status] }).to contain_exactly('failed', 'passed', 'passed')
       expect(measured[:record_sha256]).to eq(finding[:evidence_ids].first)
       expect(measured[:trigger][:evidence_ids]).to eq(trigger[:evidence_ids])
+      expect(measured[:trigger][:observations]).to eq(trigger[:observations])
       restarted = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: File.realpath(dir))
       expect(restarted.diagnose(readers: readers)[:checks]).to eq(result[:checks])
       expect(File.binread(receipt)).to eq(before)
