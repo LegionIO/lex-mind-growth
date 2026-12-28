@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.97] - 2026-12-28
+
+### Fixed
+- Persist changed reader coverage and backlog counts even when every candidate remains held; keep unchanged snapshots and existing refusal history intact.
+- Normalize only outer whitespace in structured transfer bodies before applying the existing exact method-frame guard. Keep the original model response in the saved evidence.
+
 ## [0.3.96] - 2026-12-28
 
 ### Added

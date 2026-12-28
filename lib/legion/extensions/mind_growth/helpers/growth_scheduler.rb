@@ -143,7 +143,7 @@ module Legion
             deferred = ranked.select { |candidate| transient?(candidate[:id]) }
             state[:deferred] = deferred unless deferred.empty?
             unless state[:reserved]
-              write_state(state) if previous&.dig(:reserved) || history.size > (previous ? previous.fetch(:history, []).size : 0)
+              write_state(state) unless json_dump(state.except(:reserved_at)) == json_dump(previous&.except(:reserved_at))
               return no_eligible(state: state, ranked: ranked)
             end
 

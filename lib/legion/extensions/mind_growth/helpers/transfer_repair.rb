@@ -298,7 +298,7 @@ module Legion
             return unless reply[:valid] == true && reply[:data].is_a?(Hash) && reply[:data].keys == [:body]
 
             body = reply[:data][:body]
-            body if body.is_a?(String)
+            body.strip if body.is_a?(String)
           end
 
           def materialized_source(context:, request:, body:)

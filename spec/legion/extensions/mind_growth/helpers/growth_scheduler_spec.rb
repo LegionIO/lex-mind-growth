@@ -249,8 +249,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     expect(result[:status]).to eq(:no_eligible_weakness)
     expect(result[:reason]).to eq(:replayed_closed_weakness)
 
-    # No state file written
-    expect(File).not_to exist(File.join(@root, described_class::STATE_FILE))
+    saved = Legion::JSON.load(File.binread(File.join(@root, described_class::STATE_FILE)))
+    expect(saved[:reserved]).to be_nil
 
     # Held file is untouched
     held_bytes = File.binread(File.join(@root, 'successor-a-held.json'))
@@ -548,7 +548,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       expect(result[:reason]).to eq(:no_eligible_enrollable_weakness)
       expect(result[:awaiting_preparation].first[:id]).to eq(foreign_id)
       expect(result[:awaiting_preparation].first[:awaiting_preparation][:reason]).to eq(:no_contract_for_reserved_weakness)
-      expect(File).not_to exist(File.join(@root, described_class::STATE_FILE))
+      saved = Legion::JSON.load(File.binread(File.join(@root, described_class::STATE_FILE)))
+      expect(saved).to include(reserved: nil, candidates: 1)
     end
 
     it 'keeps the reservation shape unchanged when the top weakness is enrollable' do
@@ -723,6 +724,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       expect(result[:success]).to be(false)
       expect(result[:status]).to eq(:no_eligible_weakness)
       expect(result[:reason]).to eq(:empty_backlog)
+    end
+
+    it 'persists restored reader evidence while work remains held and preserves history across restart' do
+      clock = Time.at(1_700_000_000)
+      allow(Time).to receive(:now) { clock }
+      check = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[observed-one observed-two])
+      readers = { review_outcomes: outcomes(checks: [check]), review_workflow: workflow,
+                  review_changes: { success: false, measured: false, reason: :inactive_relationship, checks: [] } }
+      reserved = reconcile(readers: readers).fetch(:state).fetch(:reserved)
+      dispositions = { reserved[:id] => { status: :held, reason: :canonical_baseline_mismatch, reference: { id: 'saved-refusal' } } }
+      reconcile(readers: readers, dispositions: dispositions)
+      path = File.join(@root, described_class::STATE_FILE)
+      before = Legion::JSON.load(File.binread(path))
+      held_bytes = File.binread(File.join(@root, 'successor-a-held.json'))
+
+      lead = change_check(repository: 'LegionIO/LegionIO', number: 297, failed: 1, verified: false).merge(kind: 'open_issue')
+      readers[:review_changes] = changes(checks: [lead])
+      clock += 10
+      result = reconcile(readers: readers, dispositions: dispositions)
+      expect(result[:reason]).to eq(:no_eligible_enrollable_weakness)
+      after = Legion::JSON.load(File.binread(path))
+      expect(after).to include(reserved: nil, candidates: 2)
+      expect(after[:inputs][:review_changes]).to include(measured: true, status: 'measured', reason: 'observed', checks: 1)
+      expect(after[:history]).to eq(before[:history])
+      expect(after[:deferred]).to eq(before[:deferred])
+      expect(File.binread(File.join(@root, 'successor-a-held.json'))).to eq(held_bytes)
+
+      recorded = File.binread(path)
+      clock += 10
+      reconcile(readers: readers, dispositions: dispositions)
+      expect(File.binread(path)).to eq(recorded)
     end
   end
 

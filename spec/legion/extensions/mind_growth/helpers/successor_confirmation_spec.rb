@@ -266,9 +266,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation, '
 
     # Deterministic model boundary: TransferRepair LLM call returns fixed edit
     allow_any_instance_of(helpers::TransferRepair).to receive(:llm_structured) do |_repair, **_kwargs|
+      body = "    value.nil? ? false : !value.to_s.empty?\n"
       { valid:    true,
-        data:     { body: 'value.nil? ? false : !value.to_s.empty?' },
-        raw:      '{"body":"value.nil? ? false : !value.to_s.empty?"}',
+        data:     { body: body },
+        raw:      Legion::JSON.dump({ body: body }),
         metadata: { request_id:   "det-#{SecureRandom.hex(8)}",
                     routing:      { provider: 'deterministic', instance: 'local', model: 'unit' },
                     stop:         { reason: 'end_turn' },
