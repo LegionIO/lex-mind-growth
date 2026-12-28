@@ -26,11 +26,7 @@ module Legion
           # Match the complete role pair to a native child protocol. A method
           # name alone cannot make an unrelated owner transfer-compatible.
           def self.transfer_compatible?(feature_set:)
-            features = ApprovedSourceSet.features(feature_set: feature_set)
-            version = TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback'))
-            return feature_set == SiblingTransferEntry::FEATURE_SET if version == :codegen_sibling_v1
-
-            !version.nil? && feature_set != SiblingTransferEntry::FEATURE_SET
+            !TransferWorker.contract_version_for_feature_set(feature_set: feature_set).nil?
           rescue ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :debug, operation: :transfer_compatible)
             false
@@ -84,7 +80,8 @@ module Legion
               objective: objective, id: grade[:id], method: control[:method]
             )
             job = { practice: practice, input_bytes: target.dig(:limits, :input_bytes), task: task }
-            return job unless target.dig(:selected_baseline, :feature_set) == SiblingTransferEntry::FEATURE_SET
+            feature_set = target.dig(:selected_baseline, :feature_set)
+            return job unless TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
 
             # ComparisonBaseline reopened the pinned scope and independently graded
             # this client. Neither the scope nor the control catalogue crosses stdin.
@@ -123,7 +120,10 @@ module Legion
             return unless feature_set && self.class.transfer_compatible?(feature_set: feature_set)
 
             selected = target.dig(:selected_baseline, :feature_set)
-            return if selected != feature_set && [selected, feature_set].include?(SiblingTransferEntry::FEATURE_SET)
+            if selected != feature_set
+              versions = [selected, feature_set].map { |name| TransferWorker.contract_version_for_feature_set(feature_set: name) }
+              return if versions.include?(:codegen_sibling_v1)
+            end
 
             expected = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
             target if target.dig(:request, :path) == expected

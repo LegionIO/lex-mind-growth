@@ -10,6 +10,7 @@ require 'legion/extensions/mind_growth/helpers/contract_preparation'
 require 'legion/extensions/mind_growth/helpers/growth_scheduler'
 require 'legion/extensions/mind_growth/helpers/successor_worker'
 require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
+require_relative '../../../../support/nondefault_sibling_catalog'
 
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled sibling contract', :slow do
   let(:growth) { Legion::Extensions::MindGrowth }
@@ -226,10 +227,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     let(:distinct_proposals) { true }
     let(:route) { { provider: 'ollama', instance: 'sibling-alternate', model: 'fixed-model' } }
 
-    it 'scores all nine native C executions, cold-uses G2 twice and restores G1 without another proposal' do
+    let(:builder) { NondefaultSiblingCatalog::BUILDER }
+
+    before do
+      stub_const('Legion::Extensions::MindGrowth::Contract::TemplateCatalog::ENTRIES', NondefaultSiblingCatalog.entries)
+      allow(Process).to receive(:spawn).and_wrap_original do |method, *arguments, **options|
+        method.call(*NondefaultSiblingCatalog.worker_arguments(arguments: arguments), **options)
+      end
+    end
+
+    it 'cold-loads a nondefault compiled profile through nine C executions, G2 restart and rollback' do
       first = tick
-      expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed)
+      expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed), -> { first.slice(:status, :reason, :trace).inspect }
       contract = helpers::ContractPreparation.new(root: @root).registered_contracts.fetch(0)
+      expect(contract[:feature_set]).to eq(NondefaultSiblingCatalog::FEATURE_SET)
       trial_root = File.join(File.dirname(@root), "validated-#{contract[:weakness_id]}")
       completed = []
       32.times do

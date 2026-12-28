@@ -6,11 +6,10 @@ module Legion
   module Extensions
     module MindGrowth
       module Helpers
-        # Protocol constants for the codegen_sibling_v1 transfer contract.
+        # Protocol constants for native sibling evidence transfer.
         # The child entry below the $PROGRAM_NAME guard uses these definitions
         # and additionally loads Codegen modules in the isolated process.
         module SiblingTransferEntry
-          FEATURE_SET = 'codegen_sibling_v1'
           A_PATH = 'lib/legion/extensions/codegen/helpers/sibling_context.rb'
           A_OWNER = 'Legion::Extensions::Codegen::Helpers::SiblingContext'
           A_METHOD = 'defined_method_lines'

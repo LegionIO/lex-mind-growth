@@ -13,6 +13,7 @@ require 'legion/extensions/mind_growth/helpers/repair_proposal_custody'
 require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
 require 'legion/extensions/mind_growth/helpers/task_method_context'
 require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
 module Legion
   module Extensions
     module MindGrowth
@@ -433,7 +434,8 @@ module Legion
             return true unless canonical_parent?
 
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
-            value[:candidate_delivery] = 'inert_snapshot' if settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
+            feature_set = settings.dig(:local_adoption, :feature_set)
+            value[:candidate_delivery] = 'inert_snapshot' if TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
             @parent[:review_policy].is_a?(Hash) && @parent[:review_policy] == json_load(json_dump(value))
           end
 

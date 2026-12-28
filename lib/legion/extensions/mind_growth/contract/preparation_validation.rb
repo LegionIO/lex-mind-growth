@@ -5,6 +5,7 @@ require 'legion/json/helper'
 require 'legion/extensions/mind_growth/contract/author'
 require 'legion/extensions/mind_growth/contract/validation'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
   module Extensions
@@ -115,7 +116,8 @@ module Legion
             coverage = verify_expected_coverage(preparation: preparation, role: role, required_checks: inputs[:required_checks])
             return coverage unless coverage[:success]
 
-            bundle_root = if contract[:feature_set] == 'codegen_sibling_v1'
+            protocol = Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: contract[:feature_set])
+            bundle_root = if protocol == :codegen_sibling_v1
                             Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT
                           elsif contract[:manifest][:retained_parent]
                             Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(

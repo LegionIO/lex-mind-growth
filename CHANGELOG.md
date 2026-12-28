@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.105] - 2026-12-28
+
+### Fixed
+- Resolve sibling qualification, review, comparison and transfer from the complete registered role pair rather than a specific profile name.
+- Cold-load a nondefault compiled profile through the existing native nine-case comparison, G2 restart and rollback regression.
+- Preserve exact enrollment/source-set identity checks and reject unsupported method pairs; the historical contradictory Factory B scope remains unenrollable without rewriting its frozen inputs.
+
 ## [0.3.104] - 2026-12-28
 
 ### Added

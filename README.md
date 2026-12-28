@@ -1600,6 +1600,14 @@ timestamps, identities, cached output and an already-visible fact earn no causal
 credit. Transfer resolves the frozen enrollment rather than a derived B request
 ID, and supplies the real public source to the repairer.
 
+Qualification, review, comparison and transfer select the native protocol from
+the complete registered owner/method/path pair, not the profile's display name.
+The nondefault-profile regression loads its compiled catalog in each fresh
+worker and reaches nine C executions, G2 restart and rollback. An unknown pair
+is not a new protocol. The historical Factory B scope remains rejected: its
+declared method and pinned statement disagree, and its frozen files are not
+rewritten or repurposed into a new attempt.
+
 The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.48 and
 Exec 0.1.23 and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls exercise
 preparation, independent review, cold G0/G1, nine blinded C executions, cold G2,

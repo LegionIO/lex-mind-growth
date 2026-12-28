@@ -5,6 +5,7 @@ require 'json'
 require 'fileutils'
 require 'tmpdir'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+require 'legion/extensions/mind_growth/helpers/successor_enrollment'
 require 'legion/extensions/mind_growth/helpers/execution_record_custody'
 
 RSpec.describe 'growth package suite custody' do
@@ -72,6 +73,12 @@ RSpec.describe 'growth package suite custody' do
       end
       snapshot = factory.merge(gem_root: root)
       expect(helper.send(:parent_matches?, contract: snapshot)).to be(true)
+      expect do
+        Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(
+          contract: snapshot, configured: { enabled: true, autonomous_build: true }, root: root
+        )
+      end.to raise_error(ArgumentError)
+      expect(Dir.glob(File.join(root, 'repair-*.json'))).to be_empty
       path = File.join(root, factory[:weakness][:path])
       File.write(path, "#{File.binread(path)}\n# changed installed source\n")
       validator = instance_double(Legion::Extensions::MindGrowth::Contract::Validation)

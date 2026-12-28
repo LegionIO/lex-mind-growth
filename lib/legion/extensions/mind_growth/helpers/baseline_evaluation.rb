@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/helpers/native_baseline_snapshot'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
   module Extensions
@@ -121,7 +122,8 @@ module Legion
                 child_settings: { extensions: { mind_growth: { local_adoption: { enabled: false } } } }
               )
             end
-            runner = if source_snapshot && settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
+            feature_set = settings.dig(:local_adoption, :feature_set)
+            runner = if source_snapshot && TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
                        Legion::Extensions::Eval::Helpers::SpecRunner.for_inert_snapshot(source_snapshot: source_snapshot)
                      else
                        Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: source_snapshot)

@@ -6,6 +6,7 @@ require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/extensions/eval/helpers/source_snapshot'
 require 'legion/extensions/exec/helpers/isolated_ruby'
+require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/sibling_transfer_entry'
 
 module Legion
@@ -44,6 +45,13 @@ module Legion
                                           feedback.values_at(:path, :owner, :method) == [sibling::B_PATH, sibling::B_OWNER, sibling::B_METHOD]
 
             nil
+          end
+
+          def self.contract_version_for_feature_set(feature_set:)
+            return if feature_set.nil?
+
+            features = ApprovedSourceSet.features(feature_set: feature_set)
+            contract_version(context: features.fetch('context'), feedback: features.fetch('feedback'))
           end
 
           def initialize(practice:, task:, input_bytes:, protected_paths: nil, **)

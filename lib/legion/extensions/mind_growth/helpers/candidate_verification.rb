@@ -9,6 +9,7 @@ require 'legion/extensions/mind_growth/helpers/baseline_evaluation'
 require 'legion/extensions/mind_growth/helpers/repair_verification'
 require 'legion/extensions/mind_growth/helpers/canonical_verification'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_verification'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
   module Extensions
@@ -605,7 +606,8 @@ module Legion
           def review_policy
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
                       review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }
-            value[:candidate_delivery] = 'inert_snapshot' if settings.dig(:local_adoption, :feature_set) == 'codegen_sibling_v1'
+            feature_set = settings.dig(:local_adoption, :feature_set)
+            value[:candidate_delivery] = 'inert_snapshot' if TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
             json_load(json_dump(value))
           end
 
