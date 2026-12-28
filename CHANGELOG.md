@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.90] - 2026-12-27
+
+### Fixed
+- **Factory contract package suite custody (live blocker):** the `growth-factory-2ea672633ead4548` package mappings failed the execution-custody suite schema, so the Factory trial's baseline evaluation record could never pass `execution_evidence` custody and the repair dispatch silently held on `:invalid_parent_verification` every tick. Repaired: all `opaque_example_id` row values recomputed with the custody formula `sha256(json_dump([spec_sha256, native_rspec_id]))` (6 A rows, 5 B rows were wrong) and the missing `case_manifest_sha256` pin added to both A and B mappings (present in the v2/v3 packages). Manifest `mapping_file` pins updated; `Author.verify_digests` passes.
+- Permanent regression: every registered contract package role must satisfy the custody suite schema (mapping pin, suite identity incl. case-manifest pin, opaque row ids) — `package_suite_custody_spec.rb`.
+
 ## [0.3.89] - 2026-12-27
 
 ### Fixed
