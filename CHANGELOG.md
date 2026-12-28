@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.89] - 2026-12-27
+
+### Fixed
+- **Child bundle environment:** the contract validation child (baseline reproduction, control repair, causal probe) runs the contract gem's own bundle (`BUNDLE_GEMFILE=<contract root>/Gemfile`). The daemon's own bundle environment (`BUNDLE_FROZEN`, `BUNDLE_LOCKFILE`, `BUNDLE_PATH`, `BUNDLE_WITHOUT`) previously leaked into the child and broke its resolution against the different lock — observed live as a spurious `fault_not_reproduced` for the cross-gem Factory contract while the same gate reproduced the fault under a non-frozen parent environment. The child now inherits a clean bundle environment.
+- **Cross-gem repository pin:** `validate_target!` required the scope canary to pin `repository: 'LegionIO/lex-mind-growth'`, so a cross-gem contract (scope pins `LegionIO/lex-factory`) raised `context scope does not pin the active repository target` during `derive_job` and escaped as a `task.failed`. The expected repository now comes from the feature set (`ApprovedSourceSet.repository(feature_set:)` — mind_growth sets → `LegionIO/lex-mind-growth`, `factory_context_v1` → `LegionIO/lex-factory`); v1/v2/v3 behavior is unchanged.
+- **Gate diagnostics:** a failed validation gate (not-reproduced baseline, failed controls) now carries the child's diagnostics through `eligible_contract` into the `awaiting_preparation` log line (truncated to 400 chars) and the trace step, so a live awaiting state is diagnosable from the daemon log without state-file changes.
+- Permanent regressions: repository map for all four feature sets; cross-gem canary accepted / mismatched repository rejected; diagnostics passthrough through the gate; child env probe asserting `BUNDLE_FROZEN` is absent in the spec child.
+
 ## [0.3.88] - 2026-12-27
 
 ### Fixed

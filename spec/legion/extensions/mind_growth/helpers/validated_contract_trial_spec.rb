@@ -294,4 +294,84 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       expect(contracts.map { |c| c[:trial_id] }).to include('growth-v2-709fbb0e391b39d4')
     end
   end
+
+  # --- 0.3.89 cross-gem target pinning and child bundle environment ---
+
+  describe 'feature-set repository pinning' do
+    it 'pins each feature set to the repository that owns its files' do
+      source = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet
+      expect(source.repository(feature_set: 'mind_growth_context_v1')).to eq('LegionIO/lex-mind-growth')
+      expect(source.repository(feature_set: 'mind_growth_context_v2')).to eq('LegionIO/lex-mind-growth')
+      expect(source.repository(feature_set: 'mind_growth_context_v3')).to eq('LegionIO/lex-mind-growth')
+      expect(source.repository(feature_set: 'factory_context_v1')).to eq('LegionIO/lex-factory')
+    end
+
+    it 'accepts a cross-gem scope pinned to its own repository and rejects a mismatched one' do
+      Dir.mktmpdir('xgem-suite-') do |tmp|
+        tmp = File.realpath(tmp)
+        source = "def run_pipeline\n  1\nend\n"
+        suite = File.join(tmp, 'mapping.json')
+        File.binwrite(suite, Legion::JSON.dump(source_sha256: Digest::SHA256.hexdigest(source),
+                                               spec_sha256: 'a' * 64, prelude_sha256: 'b' * 64))
+        canary = { source: 'operator', repository: 'LegionIO/lex-factory', base_revision: 'f' * 40,
+                   objective: 'fix', files: [{ path:   'lib/legion/extensions/factory/runners/factory.rb',
+                                               sha256: Digest::SHA256.hexdigest(source) }] }
+        request = { path: 'lib/legion/extensions/factory/runners/factory.rb',
+                    spec_sha256: 'a' * 64, prelude_sha256: 'b' * 64, suite_path: suite }
+
+        expect do
+          helper.send(:validate_target!, role: 'context', request: request, canary: canary,
+                                       source: source, repository: 'LegionIO/lex-factory')
+        end.not_to raise_error
+        expect do
+          helper.send(:validate_target!, role: 'context', request: request, canary: canary,
+                                       source: source, repository: 'LegionIO/lex-mind-growth')
+        end
+          .to raise_error(ArgumentError, /does not pin the active repository target/)
+      end
+    end
+
+    it 'carries child diagnostics through the gate failure' do
+      Dir.mktmpdir('diag-gate-') do |root|
+        root = File.realpath(root)
+        validator = instance_double(Legion::Extensions::MindGrowth::Contract::Validation)
+        allow(validator).to receive(:baseline).and_return(status: :not_reproduced, checks: {}, exit_code: 0,
+                                                          diagnostics: 'bundle exec: frozen mode failure')
+
+        result = helper.ensure_validation_receipt(contract: v2_contract, root: root, validator: validator)
+        expect(result[:success]).to be(false)
+        expect(result[:reason]).to eq(:fault_not_reproduced)
+        expect(result[:diagnostics]).to eq('bundle exec: frozen mode failure')
+      end
+    end
+
+    it 'does not leak the daemon bundle environment into the spec child' do
+      Dir.mktmpdir('env-probe-') do |tmp|
+        tmp = File.realpath(tmp)
+        probe_out = File.join(tmp, 'probe.txt')
+        spec_src = <<~RUBY
+          RSpec.describe 'env probe' do
+            it 'records the child bundle environment' do
+              File.write(ENV.fetch('GROWTH_ENV_PROBE_OUT'), ENV['BUNDLE_FROZEN'] || 'unset')
+            end
+          end
+        RUBY
+        validator = Legion::Extensions::MindGrowth::Contract::Validation.new
+        saved_frozen = ENV.fetch('BUNDLE_FROZEN', nil)
+        saved_probe = ENV.fetch('GROWTH_ENV_PROBE_OUT', nil)
+        ENV['BUNDLE_FROZEN'] = 'true'
+        ENV['GROWTH_ENV_PROBE_OUT'] = probe_out
+        begin
+          validator.send(:run_case_spec, spec: spec_src, candidate_bytes: "# noop\n", gem_root: gem_root,
+                               env_name: 'GROWTH_CANDIDATE_A', expect_weakness_fail: false)
+        ensure
+          ENV['BUNDLE_FROZEN'] = saved_frozen
+          ENV['GROWTH_ENV_PROBE_OUT'] = saved_probe
+        end
+
+        expect(File.file?(probe_out)).to be(true)
+        expect(File.read(probe_out).strip).to eq('unset')
+      end
+    end
+  end
 end

@@ -336,7 +336,8 @@ module Legion
                                rejected: selection[:rejected] || [] }
             unless selection[:success]
               return awaiting_preparation(trace: trace, state: state,
-                                          reason: selection.dig(:rejected, 0, :reason) || :reserved_contract_not_eligible)
+                                          reason: selection.dig(:rejected, 0, :reason) || :reserved_contract_not_eligible,
+                                          diagnostics: selection.dig(:rejected, 0, :diagnostics))
             end
 
             contract = selection.fetch(:contract)
@@ -649,14 +650,16 @@ module Legion
           # The reserved weakness has no executable contract yet. Record why
           # the highest-ranked item is awaiting preparation; the dispatch
           # stays bound to the reservation and no substitute runs.
-          def awaiting_preparation(trace:, state:, reason:)
+          def awaiting_preparation(trace:, state:, reason:, diagnostics: nil)
             reserved = state.is_a?(Hash) ? state[:reserved] : nil
             weakness_id = reserved.is_a?(Hash) ? reserved[:id] : nil
             trace[:steps] << { step: :awaiting_preparation, success: false, reason: reason,
                                weakness_id: weakness_id,
-                               reservation_id: dispatch_reservation_id(state: state) }
+                               reservation_id: dispatch_reservation_id(state: state),
+                               diagnostics: diagnostics }
+            detail = diagnostics.is_a?(String) ? " diagnostics=#{diagnostics[0, 400]}" : ''
             log.info 'operation=run_validated_contract status=awaiting_preparation ' \
-                     "reason=#{reason} weakness=#{weakness_id}"
+                     "reason=#{reason} weakness=#{weakness_id}#{detail}"
             nil
           end
 

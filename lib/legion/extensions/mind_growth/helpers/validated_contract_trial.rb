@@ -70,7 +70,8 @@ module Legion
               gate = gate_contract(contract: contract, root: root, validator: validator)
               return gate.merge(contract: contract) if gate[:success]
 
-              rejected << { trial_id: contract[:trial_id], weakness_id: contract[:weakness_id], reason: gate[:reason] }
+              rejected << { trial_id: contract[:trial_id], weakness_id: contract[:weakness_id], reason: gate[:reason],
+                            diagnostics: gate[:diagnostics] }
             end
 
             { success: false, reason: :no_eligible_contract, rejected: rejected }
@@ -96,7 +97,7 @@ module Legion
             return { success: true, receipt: existing, existing: true } if existing
 
             produced = produce_validation_receipt(contract: contract, validator: validator)
-            return { success: false, reason: produced[:reason] } unless produced[:success]
+            return { success: false, reason: produced[:reason], diagnostics: produced[:diagnostics] } unless produced[:success]
 
             begin
               File.open(path, 'wx', 0o600) { |file| file.write(json_dump(produced[:receipt])) }
@@ -127,15 +128,15 @@ module Legion
             return { success: false, reason: :invalid_package_controls } unless controls
 
             baseline = validator.baseline(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root])
-            return { success: false, reason: :fault_not_reproduced } unless baseline[:status] == :reproduced
+            return { success: false, reason: :fault_not_reproduced, diagnostics: baseline[:diagnostics] } unless baseline[:status] == :reproduced
 
             known_good = validator.repair(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root],
                                           scope: scope, control: controls[:known_good])
-            return { success: false, reason: :known_good_control_failed } unless known_good[:status] == :repaired
+            return { success: false, reason: :known_good_control_failed, diagnostics: known_good[:diagnostics] } unless known_good[:status] == :repaired
 
             wrong = validator.repair(a_spec: a_spec, parent_bytes: parent_bytes, gem_root: contract[:gem_root],
                                      scope: scope, control: controls[:wrong])
-            return { success: false, reason: :wrong_control_not_rejected } unless wrong[:status] == :rejected
+            return { success: false, reason: :wrong_control_not_rejected, diagnostics: wrong[:diagnostics] } unless wrong[:status] == :rejected
 
             receipt = { schema_version:        RECEIPT_SCHEMA_VERSION,
                         trial_id:              contract[:trial_id],
@@ -383,7 +384,8 @@ module Legion
                                        package: contract[:package_path])
             canary = json_load(File.binread(request[:scope_path]))
             source = File.binread(File.join(contract[:gem_root], feature[:path]))
-            validate_target!(role: role, request: request, canary: canary, source: source, control: control)
+            validate_target!(role: role, request: request, canary: canary, source: source,
+                             repository: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.repository(feature_set: contract[:feature_set]))
 
             scope = repair_scope(feature: feature, canary: canary, source: source)
             points = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new.descriptors(
@@ -435,9 +437,9 @@ module Legion
             file.merge(path: path)
           end
 
-          def self.validate_target!(role:, request:, canary:, source:, **)
+          def self.validate_target!(role:, request:, canary:, source:, repository:, **)
             sha = Digest::SHA256.hexdigest(source)
-            unless (canary in { source: 'operator', repository: 'LegionIO/lex-mind-growth',
+            unless (canary in { source: 'operator', repository: ^repository,
                                 base_revision: /\A[a-f0-9]{40}\z/, objective: String }) &&
                    !canary[:objective].strip.empty? && canary[:files] == [{ path: request[:path], sha256: sha }] &&
                    !canary.key?(:asset)

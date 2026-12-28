@@ -86,7 +86,11 @@ module Legion
               env = { 'GROWTH_CANDIDATE_A'    => File.join(workspace, 'candidate_a.rb'),
                       'GROWTH_CAUSAL_FIXTURE' => File.join(workspace, 'causal_fixture.json'),
                       'GROWTH_CAUSAL_OUT'     => out_path,
-                      'BUNDLE_GEMFILE'        => File.join(gem_root, 'Gemfile') }
+                      'BUNDLE_GEMFILE'        => File.join(gem_root, 'Gemfile'),
+                      'BUNDLE_FROZEN'         => nil,
+                      'BUNDLE_LOCKFILE'       => nil,
+                      'BUNDLE_PATH'           => nil,
+                      'BUNDLE_WITHOUT'        => nil }
               cmd = ['bundle', 'exec', 'ruby', File.realpath(probe)]
               stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
               raise IOError, "causal probe failed (#{status&.exitstatus}): #{stdout}" unless status&.success? && File.file?(out_path)
@@ -138,8 +142,15 @@ module Legion
               File.binwrite(File.join(workspace, '.rspec'), '')
               json_path = File.join(workspace, 'results.json')
 
-              env = { env_name         => File.join(workspace, candidate_file),
-                      'BUNDLE_GEMFILE' => File.join(gem_root, 'Gemfile') }
+              # The child runs the contract gem's own bundle: the daemon's
+              # bundle environment (BUNDLE_FROZEN and friends) must not leak
+              # in, or the child's resolution breaks against a different lock.
+              env = { env_name          => File.join(workspace, candidate_file),
+                      'BUNDLE_GEMFILE'  => File.join(gem_root, 'Gemfile'),
+                      'BUNDLE_FROZEN'   => nil,
+                      'BUNDLE_LOCKFILE' => nil,
+                      'BUNDLE_PATH'     => nil,
+                      'BUNDLE_WITHOUT'  => nil }
               cmd = ['bundle', 'exec', 'rspec', spec_path, '--format', 'json', '--out', json_path, '--no-color']
               stdout, status = Open3.capture2e(env, *cmd, chdir: workspace)
               parsed = File.file?(json_path) ? json_load(File.binread(json_path)) : {}

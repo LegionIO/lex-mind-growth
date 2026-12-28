@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module MindGrowth
-      VERSION = '0.3.88'
+      VERSION = '0.3.89'
     end
   end
 end

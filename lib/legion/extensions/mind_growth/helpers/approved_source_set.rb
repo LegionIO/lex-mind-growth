@@ -43,6 +43,15 @@ module Legion
           FEATURE_SET_SOURCE_ROOTS = {
             'factory_context_v1' => File.join(*Array.new(7, '..'), 'extensions-code', 'lex-factory')
           }.freeze
+
+          # The target repository is identity material for the scope pin: the
+          # canary must pin the repository that owns the feature set's files.
+          FEATURE_SET_REPOSITORIES = {
+            'mind_growth_context_v1' => 'LegionIO/lex-mind-growth',
+            'mind_growth_context_v2' => 'LegionIO/lex-mind-growth',
+            'mind_growth_context_v3' => 'LegionIO/lex-mind-growth',
+            'factory_context_v1'     => 'LegionIO/lex-factory'
+          }.freeze
           STATE_FIELDS = %i[authorities feature_set reference source_digests source_set_sha256 sources].freeze
 
           def self.features(feature_set:) = deep_freeze(FEATURES.fetch(feature_set) { raise Rejected, 'unknown feature set' })
@@ -56,6 +65,8 @@ module Legion
           rescue Errno::ENOENT, Errno::ENOTDIR => e
             raise Rejected, "unresolvable source root for #{feature_set}: #{e.message}"
           end
+
+          def self.repository(feature_set:) = FEATURE_SET_REPOSITORIES.fetch(feature_set) { raise Rejected, 'unknown feature set' }
 
           def self.canonical(value)
             case value
