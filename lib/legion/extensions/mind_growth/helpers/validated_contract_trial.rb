@@ -117,7 +117,7 @@ module Legion
             control = contract[:manifest].fetch(contract[:role].to_sym)
             return { success: false, reason: :control_source_unavailable } unless validation_inputs_available?(contract: contract)
 
-            spec_path = File.join(contract[:gem_root], VALIDATION_SPEC)
+            spec_path = File.join(GEM_ROOT, VALIDATION_SPEC)
 
             parent_bytes = File.binread(File.join(contract[:gem_root], weakness[:path]))
             a_spec = File.binread(File.join(package, control[:spec_file][:path]))
@@ -167,7 +167,7 @@ module Legion
             return false unless spec_input.is_a?(Hash) && scope_input.is_a?(Hash)
 
             [File.join(contract[:gem_root], weakness[:path]),
-             File.join(contract[:gem_root], VALIDATION_SPEC),
+             File.join(GEM_ROOT, VALIDATION_SPEC),
              File.join(package, 'manifest.json'),
              File.join(package, spec_input[:path]),
              File.join(package, scope_input[:path])].all? { |path| File.file?(path) }

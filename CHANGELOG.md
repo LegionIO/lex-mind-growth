@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.88] - 2026-12-27
+
+### Fixed
+- **Cross-gem shared validation spec:** the shared control-probe spec (`VALIDATION_SPEC`) is a growth-gem-internal source and is now resolved and pinned against the growth `GEM_ROOT` instead of the contract's `gem_root`. For a cross-gem contract (`factory_context_v1`, gem_root = lex-factory checkout) the old path pointed at a nonexistent lex-factory file, so the gate returned `control_source_unavailable` even though every contract-owned input (parent, package manifest/spec/scope/controls) existed. v1/v2/v3 contracts (gem_root = growth gem) resolve the identical path, so their pins are unchanged.
+- Permanent regression: a contract with a foreign (cross-gem) source root passes input availability when its parent file exists there and the shared validation spec resolves from the growth gem root.
+
 ## [0.3.87] - 2026-12-27
 
 ### Fixed

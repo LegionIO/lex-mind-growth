@@ -253,6 +253,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
         expect(result[:reason]).to eq(:control_source_unavailable)
       end
     end
+
+    it 'resolves the shared validation spec against the growth gem root for cross-gem contracts' do
+      Dir.mktmpdir('cross-gem-parent-') do |tmp|
+        parent_dir = File.join(tmp, 'lib', 'legion', 'extensions', 'mind_growth', 'runners')
+        FileUtils.mkdir_p(parent_dir)
+        governance = File.join(gem_root, 'lib', 'legion', 'extensions', 'mind_growth', 'runners', 'governance.rb')
+        File.binwrite(File.join(parent_dir, 'governance.rb'), File.binread(governance))
+        cross = v2_contract.merge(gem_root: File.realpath(tmp))
+        expect(helper.send(:validation_inputs_available?, contract: cross)).to be(true)
+      end
+    end
   end
 
   describe 'contract source root resolution' do
