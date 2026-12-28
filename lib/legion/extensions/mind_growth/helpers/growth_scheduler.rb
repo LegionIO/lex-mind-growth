@@ -18,6 +18,16 @@ module Legion
         # closed weaknesses are never re-selected, and a replay, restart or
         # duplicate delivery returns the recorded state instead of starting a
         # new attempt.
+        #
+        # A weakness no registered feature set covers is unsupported: the
+        # framework cannot enroll it, so it is recorded as awaiting
+        # preparation with the reason, and the slot yields to the next
+        # enrollable weakness. A state file written before the yield may
+        # pin the slot on such a weakness; the scheduler progresses it
+        # exactly once, marked by the recorded awaiting_preparation. The
+        # three readers are recorded separately: an unavailable reader
+        # (not connected, no data source) is a different fact from a
+        # connected reader that measured an empty backlog.
         class GrowthScheduler
           include Legion::JSON::Helper
           extend Legion::JSON::Helper
@@ -27,6 +37,14 @@ module Legion
           SCHEMA_VERSION = 1
           RANK_CRITERIA = %i[reproduction jobs harm repair_cost weakness_id].freeze
           FEATURE_SET = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::FEATURE_SET
+
+          # A reader result carrying one of these reasons could not be
+          # connected, or its data source is inactive: it is UNAVAILABLE.
+          # Any other unmeasured result is a connected reader that measured
+          # an empty backlog.
+          UNAVAILABLE_REASONS = %i[unavailable disabled learning_unavailable synapse_unavailable
+                                   eval_unavailable tenant_mismatch inactive_relationship
+                                   invalid_report].freeze
 
           def self.reconcile(job:, root:, held:, readers:)
             new(job: job, root: root, held: held, readers: readers).reconcile
@@ -53,7 +71,7 @@ module Legion
             observed = observed_fragments
             ranked = rank_candidates(observed)
             state = build_state(ranked: ranked, candidates: observed)
-            return no_eligible(state: state) if ranked.empty?
+            return no_eligible(state: state, ranked: ranked) if ranked.empty? || state[:reserved].nil?
 
             written = write_state(state)
             return resolve_existing(read_state) unless written
@@ -70,12 +88,18 @@ module Legion
           private
 
           # A reservation that already exists is the recorded answer. Return
-          # it on replay, restart or duplicate delivery; never rewrite it.
+          # it on replay, restart or duplicate delivery — unless the reserved
+          # weakness is unsupported and the state predates the yield logic,
+          # in which case the scheduler progresses it exactly once.
           def resolve_existing(state)
-            return recorded(state) if state_matches_hold?(state)
+            unless state_matches_hold?(state)
+              log.warn 'operation=growth_scheduler decision=hold reason=scheduler_state_mismatch'
+              return { success: false, status: :held, reason: :scheduler_state_mismatch, state: state }
+            end
 
-            log.warn 'operation=growth_scheduler decision=hold reason=scheduler_state_mismatch'
-            { success: false, status: :held, reason: :scheduler_state_mismatch, state: state }
+            return progress_unsupported_reservation(state) if unsupported_reservation?(state)
+
+            recorded(state)
           end
 
           def recorded(state)
@@ -88,18 +112,60 @@ module Legion
               state[:hold][:reference] == @held[:reference]
           end
 
-          def no_eligible(state:)
-            measured_any = state[:inputs].values.any? { |input| input[:measured] == true }
+          # A pre-yield state file may pin the slot on a reserved weakness
+          # no registered feature set covers. The scheduler progresses that
+          # recorded reservation exactly once: the reason the item is
+          # awaiting preparation is recorded and the slot yields to ready
+          # work when there is any. The recorded awaiting_preparation marks
+          # the state as progressed; replays return it unchanged.
+          def unsupported_reservation?(state)
+            reserved = state[:reserved]
+            return false unless reserved.is_a?(Hash) && !reserved.key?(:awaiting_preparation)
+
+            weakness = reserved[:weakness]
+            weakness.is_a?(Hash) && !contract_covered?(weakness)
+          end
+
+          def progress_unsupported_reservation(state)
+            observed = observed_fragments
+            ranked = rank_candidates(observed)
+            yielded = ranked.any? { |candidate| contract_covered?(candidate) }
+
+            progressed = if yielded
+                           build_state(ranked: ranked, candidates: observed)
+                         else
+                           weakness = state.dig(:reserved, :weakness)
+                           rank = state.dig(:reserved, :rank) || 1
+                           record = awaiting_record(weakness, rank: rank)
+                           state.merge(reserved: state[:reserved].merge(awaiting_preparation: [record]),
+                                       inputs:   reader_inputs)
+                         end
+
+            return { success: false, status: :held, reason: :scheduler_state_unavailable, state: state } unless write_progressed_state(progressed)
+
+            log.info "operation=growth_scheduler status=progressed weakness=#{progressed.dig(:reserved, :id)} " \
+                     "yielded=#{yielded ? 'ready_work' : 'none'}"
+            { success: true, status: :progressed, state: progressed }
+          end
+
+          def no_eligible(state:, ranked:)
+            measured_all = state[:inputs].values.all? { |input| input[:measured] == true }
             reason = if state[:excluded_observed].any? && state[:candidates].zero?
                        :replayed_closed_weakness
                      elsif state[:candidates].zero?
-                       measured_any ? :empty_backlog : :missing_evidence
-                     else
+                       measured_all ? :empty_backlog : :missing_evidence
+                     elsif ranked.empty?
                        :no_confirmed_unrecovered_weakness
+                     else
+                       :no_eligible_enrollable_weakness
                      end
+            awaiting = awaiting_records(ranked, nil)
             log.debug "operation=growth_scheduler status=no_eligible_weakness reason=#{reason} " \
-                      "considered=#{state[:candidates]} excluded=#{state[:excluded_observed].size}"
-            { success: false, status: :no_eligible_weakness, reason: reason, report: state }
+                      "considered=#{state[:candidates]} excluded=#{state[:excluded_observed].size} " \
+                      "awaiting=#{awaiting.size}"
+            result = { success: false, status: :no_eligible_weakness, reason: reason, report: state }
+            result[:awaiting_preparation] = awaiting unless awaiting.empty?
+            result
           end
 
           # Confirmed, unrecovered problems first. Order by strength of
@@ -318,6 +384,31 @@ module Legion
             Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: resolved_feature_set)
           end
 
+          # A weakness is enrollable only when some registered feature set
+          # covers its owner#method — the framework can stage and contract
+          # a registered source path, never an unregistered one.
+          def contract_covered?(candidate)
+            identity = candidate[:identity]
+            return false unless identity.is_a?(Array) && identity[0] == 'operation'
+
+            contract_coverage.include?([identity[1], identity[2]])
+          end
+
+          def contract_coverage
+            @contract_coverage ||= Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::FEATURES
+                                   .values.flat_map { |features| features.values.map { |f| [f[:owner], f[:method]] } }
+          end
+
+          def unsupported_reason(candidate)
+            identity = candidate[:identity]
+            repo = identity.is_a?(Array) ? identity[3] : nil
+            if repo.is_a?(String) && !repo.empty? && repo != enrolled_repository
+              :cross_gem_target_not_enrollable
+            else
+              :no_contract_for_reserved_weakness
+            end
+          end
+
           # Derive the feature set from the contract package matching the
           # job's trial_id. A registered package directory carries its own
           # manifest with a feature_set field; the v1 constant is the
@@ -355,15 +446,46 @@ module Legion
           def reserved_block(ranked)
             return nil if ranked.empty?
 
-            selected = ranked.first
+            selected_index = ranked.index { |candidate| contract_covered?(candidate) }
+            return nil if selected_index.nil?
+
+            selected = ranked[selected_index]
             reservation_id = GrowthScheduler.reservation_id(reference: @held[:reference], weakness_id: selected[:id])
-            { id: selected[:id], label: selected[:label], contract: :preparation, weakness: selected, rank: 1,
-              reservation_id: reservation_id, parent: @held[:reference], workspace: @root,
-              tie_break: tie_break(ranked), missing_values: missing_values(ranked),
-              alternatives: ranked[1, 2].map do |other|
-                { id: other[:id], label: other[:label], readers: other[:readers],
-                  awaiting_preparation: { reason: :reserved_slot_occupied, blocked_by: selected[:id] } }
-              end }
+            block = { id: selected[:id], label: selected[:label], contract: :preparation, weakness: selected,
+                      rank: selected_index + 1,
+                      reservation_id: reservation_id, parent: @held[:reference], workspace: @root,
+                      tie_break: tie_break(ranked), missing_values: missing_values(ranked),
+                      alternatives: alternatives_for(ranked, selected_index, selected) }
+            awaiting = awaiting_records(ranked, selected_index)
+            block[:awaiting_preparation] = awaiting unless awaiting.empty?
+            block
+          end
+
+          def alternatives_for(ranked, selected_index, selected)
+            alternatives = []
+            ranked.each_with_index do |candidate, index|
+              next if index == selected_index
+              next unless contract_covered?(candidate)
+              break if alternatives.size == 2
+
+              alternatives << { id: candidate[:id], label: candidate[:label], readers: candidate[:readers],
+                                awaiting_preparation: { reason: :reserved_slot_occupied, blocked_by: selected[:id] } }
+            end
+            alternatives
+          end
+
+          def awaiting_records(ranked, selected_index)
+            ranked.each_with_index.filter_map do |candidate, index|
+              next if index == selected_index
+              next if contract_covered?(candidate)
+
+              awaiting_record(candidate, rank: index + 1)
+            end
+          end
+
+          def awaiting_record(candidate, rank:)
+            { id: candidate[:id], label: candidate[:label], readers: candidate[:readers], rank: rank,
+              awaiting_preparation: { reason: unsupported_reason(candidate) } }
           end
 
           # Weaknesses that were observed but belong to a closed or registered
@@ -408,9 +530,18 @@ module Legion
 
           def reader_input(reader)
             result = @readers[reader]
-            return { measured: false, reason: :unavailable, checks: 0 } unless result.is_a?(Hash)
+            return { measured: false, status: :unavailable, reason: :unavailable, checks: 0 } unless result.is_a?(Hash)
 
-            { measured: result[:measured] == true, reason: result[:reason], checks: Array(result[:checks]).size }
+            measured = result[:measured] == true
+            reason = result[:reason]
+            status = if measured
+                       :measured
+                     elsif UNAVAILABLE_REASONS.include?(reason)
+                       :unavailable
+                     else
+                       :measured_empty
+                     end
+            { measured: measured, status: status, reason: reason, checks: Array(result[:checks]).size }
           end
 
           def read_state
@@ -431,6 +562,15 @@ module Legion
             true
           rescue Errno::EEXIST => e
             handle_exception(e, level: :warn, operation: :write_growth_scheduler)
+            false
+          end
+
+          def write_progressed_state(state)
+            path = File.join(@root, STATE_FILE)
+            File.open(path, 'w', 0o600) { |file| file.write(json_dump(state)) }
+            true
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :write_growth_scheduler_progression)
             false
           end
         end

@@ -19,6 +19,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
                                         repair:  { enabled: true } } }
   end
 
+  # Registered owner#method pairs from other feature sets (v2/v3) that
+  # are enrollable but not excluded in the default v1 job.
+  let(:gov_owner) { 'Legion::Extensions::MindGrowth::Runners::Governance' }
+  let(:gov_method) { 'governance_stats' }
+  let(:ps_owner) { 'Legion::Extensions::MindGrowth::Helpers::ProposalStore' }
+  let(:ps_method) { 'stats' }
+  let(:vri_owner) { 'Legion::Extensions::MindGrowth::Helpers::VerificationRequestInput' }
+  let(:vri_method) { 'prepare_verification_input' }
+
   around do |example|
     Dir.mktmpdir('growth-scheduler-spec') do |directory|
       @root = File.realpath(directory)
@@ -75,21 +84,24 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     scheduler.reconcile(job: job_override, root: root, held: held_override, readers: readers)
   end
 
+  def weakness_id_for(owner, function, repository = '')
+    Digest::SHA256.hexdigest(Legion::JSON.dump(['operation', owner, function, repository]))[0, 16]
+  end
+
   # --- ranking reproducibility ---
 
   it 'ranks distinct failures reproducibly regardless of input order' do
-    op_x = technical_check(runner_class: 'Mod::OpX', function: 'run', failures: 4, ids: %w[a1 a2 a3 a4])
-    op_y = technical_check(runner_class: 'Mod::OpY', function: 'go', failures: 2, ids: %w[b1 b2])
-    op_z = workflow_check(runner_class: 'Mod::OpZ', function: 'do_it', failures: 3, task_ids: [1, 2, 3])
-    repo = change_check(repository: 'org/repo', number: 10, failed: 2)
+    op_x = technical_check(runner_class: gov_owner, function: gov_method, failures: 4, ids: %w[a1 a2 a3 a4])
+    op_y = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[b1 b2])
+    op_z = workflow_check(runner_class: vri_owner, function: vri_method, failures: 3, task_ids: [1, 2, 3])
 
     forward = { review_outcomes: outcomes(checks: [op_x, op_y]),
                 review_workflow: workflow(checks: [op_z]),
-                review_changes:  changes(checks: [repo]) }
+                review_changes:  changes }
 
     reversed = { review_outcomes: outcomes(checks: [op_y, op_x]),
                  review_workflow: workflow(checks: [op_z]),
-                 review_changes:  changes(checks: [repo]) }
+                 review_changes:  changes }
 
     result_a = reconcile(readers: forward)
     expect(result_a[:success]).to be(true)
@@ -111,8 +123,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
 
   it 'orders by reproduction desc, then jobs desc, then stable weakness ID' do
     # Same reproduction and jobs — tiebreak on stable ID
-    op_a = technical_check(runner_class: 'Mod::Alpha', function: 'run', failures: 3, ids: %w[x1 x2 x3])
-    op_b = technical_check(runner_class: 'Mod::Beta', function: 'run', failures: 3, ids: %w[y1 y2 y3])
+    op_a = technical_check(runner_class: gov_owner, function: gov_method, failures: 3, ids: %w[x1 x2 x3])
+    op_b = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[y1 y2 y3])
 
     result = reconcile(readers: { review_outcomes: outcomes(checks: [op_a, op_b]),
                                   review_workflow: workflow, review_changes: changes })
@@ -124,20 +136,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
   end
 
   it 'prefers higher reproduction strength' do
-    strong = technical_check(runner_class: 'Mod::Strong', function: 'run', failures: 5, ids: %w[s1 s2 s3 s4 s5])
-    weak = technical_check(runner_class: 'Mod::Weak', function: 'run', failures: 2, ids: %w[w1 w2])
+    strong = technical_check(runner_class: gov_owner, function: gov_method, failures: 5, ids: %w[s1 s2 s3 s4 s5])
+    weak = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[w1 w2])
 
     result = reconcile(readers: { review_outcomes: outcomes(checks: [weak, strong]),
                                   review_workflow: workflow, review_changes: changes })
-    expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Strong#run')
+    expect(result[:state][:reserved][:weakness][:label]).to eq("#{gov_owner}##{gov_method}")
     expect(result[:state][:reserved][:tie_break]).to eq(:reproduction)
   end
 
   # --- cross-reader duplicate collapse ---
 
   it 'collapses a duplicate across technical and workflow readers into one candidate' do
-    tech = technical_check(runner_class: 'Mod::Shared', function: 'run', failures: 3, ids: %w[t1 t2 t3])
-    wf = workflow_check(runner_class: 'Mod::Shared', function: 'run', failures: 5, task_ids: [1, 2, 3, 4, 5])
+    tech = technical_check(runner_class: gov_owner, function: gov_method, failures: 3, ids: %w[t1 t2 t3])
+    wf = workflow_check(runner_class: gov_owner, function: gov_method, failures: 5, task_ids: [1, 2, 3, 4, 5])
 
     result = reconcile(readers: { review_outcomes: outcomes(checks: [tech]),
                                   review_workflow: workflow(checks: [wf]),
@@ -169,12 +181,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     recovered = technical_check(runner_class: 'Mod::Done', function: 'run', failures: 3, ids: %w[d1 d2 d3])
     recovered[:recovery_id] = 'z' * 64
     recovered[:description] = 'done'
-    open_check = technical_check(runner_class: 'Mod::Open', function: 'go', failures: 2, ids: %w[o1 o2])
+    open_check = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[o1 o2])
 
     result = reconcile(readers: { review_outcomes: outcomes(checks: [open_check], recoveries: [recovered]),
                                   review_workflow: workflow, review_changes: changes })
     expect(result[:success]).to be(true)
-    expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Open#go')
+    expect(result[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
   end
 
   # --- closed / registered exclusion ---
@@ -184,12 +196,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       runner_class: context_feature[:owner], function: context_feature[:method],
       failures: 10, ids: Array.new(10) { |i| "c#{i}" }
     )
-    distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+    distinct = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[d1 d2])
 
     result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
                                   review_workflow: workflow, review_changes: changes })
     expect(result[:success]).to be(true)
-    expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+    expect(result[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
     expect(result[:state][:excluded_observed].size).to eq(1)
     expect(result[:state][:excluded_observed].first[:label]).to include(context_feature[:method])
   end
@@ -197,7 +209,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
   # --- slot freed exactly once / restart ---
 
   it 'frees the slot exactly once and returns the recorded state across restart' do
-    op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+    op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
     readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
 
     first = reconcile(readers: readers)
@@ -250,7 +262,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
 
   it 'ranks and reserves even when the hold has no reference' do
     no_ref_held = { success: false, status: :held, reason: :invalid_successor_episode }
-    op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+    op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
     readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
 
     result = reconcile(readers: readers, held_override: no_ref_held)
@@ -267,7 +279,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
               closed_identity: nil, inputs: {}, candidates: 0, excluded_observed: [], reserved: nil, reserved_at: 0 }
     File.binwrite(File.join(@root, described_class::STATE_FILE), Legion::JSON.dump(stale))
 
-    op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+    op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
     readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
 
     result = reconcile(readers: readers)
@@ -286,7 +298,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
   # --- unknown cost ---
 
   it 'records unknown repair cost as a missing value' do
-    op = technical_check(runner_class: 'Mod::Cost', function: 'run', failures: 3, ids: %w[c1 c2 c3])
+    op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[c1 c2 c3])
     readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
 
     result = reconcile(readers: readers)
@@ -301,7 +313,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     state_path = File.join(@root, described_class::STATE_FILE)
     File.binwrite(state_path, garbage)
 
-    op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+    op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
     readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
 
     result = reconcile(readers: readers)
@@ -393,11 +405,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
         runner_class: context_feature[:owner], function: context_feature[:method],
         failures: 10, ids: Array.new(10) { |i| "c#{i}" }
       )
-      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+      distinct = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[d1 d2])
       result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_local, distinct]),
                                     review_workflow: workflow, review_changes: changes })
       expect(result[:success]).to be(true)
-      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
       expect(result[:state][:closed_identity][:repositories]).to eq([''])
     end
   end
@@ -423,13 +435,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
         runner_class: v3_feature[:owner], function: v3_feature[:method],
         failures: 10, ids: Array.new(10) { |i| "v#{i}" }
       )
-      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+      distinct = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[d1 d2])
 
       result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
                                     review_workflow: workflow, review_changes: changes },
                          job_override: v3_job)
       expect(result[:success]).to be(true)
-      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
       expect(result[:state][:excluded_observed]).not_to be_empty
       expect(result[:state][:excluded_observed].first[:label]).to include(v3_feature[:method])
     end
@@ -439,12 +451,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
         runner_class: context_feature[:owner], function: context_feature[:method],
         failures: 10, ids: Array.new(10) { |i| "c#{i}" }
       )
-      distinct = technical_check(runner_class: 'Mod::Distinct', function: 'run', failures: 2, ids: %w[d1 d2])
+      distinct = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[d1 d2])
 
       result = reconcile(readers: { review_outcomes: outcomes(checks: [closed_check, distinct]),
                                     review_workflow: workflow, review_changes: changes })
       expect(result[:success]).to be(true)
-      expect(result[:state][:reserved][:weakness][:label]).to eq('Mod::Distinct#run')
+      expect(result[:state][:reserved][:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
       expect(result[:state][:excluded_observed].first[:label]).to include(context_feature[:method])
     end
 
@@ -453,12 +465,236 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
                                                                 trial_id: 'growth-nonexistent', run_id: 'x' },
                                                     repair: { enabled: true } } }
       # The fallback FEATURE_SET (v1) is valid, so an unknown trial_id still works
-      op = technical_check(runner_class: 'Mod::Fresh', function: 'run', failures: 3, ids: %w[f1 f2 f3])
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
       result = reconcile(readers: { review_outcomes: outcomes(checks: [op]),
                                     review_workflow: workflow, review_changes: changes },
                          job_override: bad_job)
       expect(result[:success]).to be(true)
       expect(result[:status]).to eq(:reserved)
+    end
+  end
+
+  # --- unsupported reservation yield ---
+
+  describe 'unsupported reservation yield' do
+    let(:foreign_owner) { 'Legion::Extensions::External::Runners::External' }
+    let(:foreign_method) { 'run_job' }
+
+    def foreign_id(repository = '')
+      weakness_id_for(foreign_owner, foreign_method, repository)
+    end
+
+    it 'yields the slot to the next enrollable weakness and records the awaiting reason' do
+      unsupported = technical_check(runner_class: foreign_owner, function: foreign_method,
+                                    failures: 5, ids: %w[f1 f2 f3 f4 f5])
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[r1 r2])
+      ready2 = technical_check(runner_class: gov_owner, function: gov_method, failures: 1, ids: %w[g1])
+
+      readers = { review_outcomes: outcomes(checks: [unsupported, ready, ready2]),
+                  review_workflow: workflow, review_changes: changes }
+      result = reconcile(readers: readers)
+
+      expect(result[:success]).to be(true)
+      expect(result[:status]).to eq(:reserved)
+      reserved = result[:state][:reserved]
+      expect(reserved[:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
+      expect(reserved[:rank]).to eq(2)
+
+      # Alternatives: supported items after the selected, capped at 2
+      expect(reserved[:alternatives].size).to eq(1)
+      expect(reserved[:alternatives].first[:id]).to eq(weakness_id_for(gov_owner, gov_method))
+      expect(reserved[:alternatives].first[:awaiting_preparation][:reason]).to eq(:reserved_slot_occupied)
+
+      # Awaiting preparation: the skipped unsupported item
+      awaiting = reserved[:awaiting_preparation]
+      expect(awaiting.size).to eq(1)
+      expect(awaiting.first[:id]).to eq(foreign_id)
+      expect(awaiting.first[:rank]).to eq(1)
+      expect(awaiting.first[:awaiting_preparation][:reason]).to eq(:no_contract_for_reserved_weakness)
+    end
+
+    it 'records a cross-gem reason for a foreign-repository target and is create-once' do
+      cross = workflow_check(runner_class: foreign_owner, function: foreign_method,
+                             failures: 5, task_ids: (1..5).to_a, repository: 'LegionIO/lex-external')
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[r1 r2])
+
+      readers = { review_outcomes: outcomes(checks: [ready]),
+                  review_workflow: workflow(checks: [cross]), review_changes: changes }
+      first = reconcile(readers: readers)
+      expect(first[:success]).to be(true)
+      reserved = first[:state][:reserved]
+      expect(reserved[:weakness][:label]).to include("#{ps_owner}##{ps_method}")
+      expect(reserved[:awaiting_preparation].first[:awaiting_preparation][:reason]).to eq(:cross_gem_target_not_enrollable)
+
+      # Create-once: a replay returns the recorded state unchanged
+      state_path = File.join(@root, described_class::STATE_FILE)
+      bytes = File.binread(state_path)
+      second = reconcile(readers: readers)
+      expect(second[:status]).to eq(:recorded)
+      expect(File.binread(state_path)).to eq(bytes)
+    end
+
+    it 'reports no_eligible_weakness when the only ranked weaknesses are unsupported' do
+      unsupported = technical_check(runner_class: foreign_owner, function: foreign_method,
+                                    failures: 5, ids: %w[f1 f2 f3 f4 f5])
+      readers = { review_outcomes: outcomes(checks: [unsupported]),
+                  review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:status]).to eq(:no_eligible_weakness)
+      expect(result[:reason]).to eq(:no_eligible_enrollable_weakness)
+      expect(result[:awaiting_preparation].first[:id]).to eq(foreign_id)
+      expect(result[:awaiting_preparation].first[:awaiting_preparation][:reason]).to eq(:no_contract_for_reserved_weakness)
+      expect(File).not_to exist(File.join(@root, described_class::STATE_FILE))
+    end
+
+    it 'keeps the reservation shape unchanged when the top weakness is enrollable' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[c1 c2 c3])
+      state = reconcile(readers: { review_outcomes: outcomes(checks: [op]),
+                                   review_workflow: workflow, review_changes: changes })[:state]
+      reserved = state[:reserved]
+      expect(reserved[:rank]).to eq(1)
+      expect(reserved).not_to have_key(:awaiting_preparation)
+      expect(reserved[:alternatives]).to eq([])
+    end
+  end
+
+  # --- progression of pre-yield pinned state ---
+
+  describe 'progression of a pre-yield pinned state' do
+    let(:foreign_owner) { 'Legion::Extensions::External::Runners::External' }
+    let(:foreign_method) { 'run_job' }
+
+    let(:foreign_weakness) do
+      fid = weakness_id_for(foreign_owner, foreign_method)
+      { identity: ['operation', foreign_owner, foreign_method, ''], id: fid,
+        label: "#{foreign_owner}##{foreign_method}",
+        confirmed: true, recovered: false, reproduction: 15, jobs: 4, harm: 15, cost: nil,
+        readers: [:review_outcomes],
+        evidence: { review_outcomes: { runner_class: foreign_owner, function: foreign_method,
+                                       failures: 15, evidence_ids: %w[e1 e2] } } }
+    end
+
+    let(:pinned_state) do
+      fid = foreign_weakness[:id]
+      { schema_version: 1,
+        hold: { reason: :continuation_rejected, reference: reference },
+        closed_identity: nil, inputs: {}, candidates: 1, excluded_observed: [],
+        reserved: { id: fid, label: foreign_weakness[:label], contract: :preparation,
+                    weakness: foreign_weakness, rank: 1,
+                    reservation_id: described_class.reservation_id(reference: reference, weakness_id: fid),
+                    parent: reference, workspace: @root, tie_break: nil,
+                    missing_values: [:repair_cost], alternatives: [] },
+        reserved_at: 1_700_000_000 }
+    end
+
+    before do
+      File.binwrite(File.join(@root, described_class::STATE_FILE), Legion::JSON.dump(pinned_state))
+    end
+
+    it 'progresses the pinned reservation once, yielding to ready work' do
+      unsupported = technical_check(runner_class: foreign_owner, function: foreign_method,
+                                    failures: 5, ids: %w[f1 f2 f3 f4 f5])
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 2, ids: %w[r1 r2])
+
+      readers = { review_outcomes: outcomes(checks: [unsupported, ready]),
+                  review_workflow: workflow, review_changes: changes }
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(true)
+      expect(result[:status]).to eq(:progressed)
+
+      reserved = result[:state][:reserved]
+      expect(reserved[:weakness][:label]).to eq("#{ps_owner}##{ps_method}")
+      expect(reserved[:awaiting_preparation].first[:id]).to eq(foreign_weakness[:id])
+
+      # The progression is one-time: a replay returns the recorded state unchanged
+      state_path = File.join(@root, described_class::STATE_FILE)
+      bytes = File.binread(state_path)
+      replay = reconcile(readers: readers)
+      expect(replay[:status]).to eq(:recorded)
+      expect(File.binread(state_path)).to eq(bytes)
+    end
+
+    it 'keeps the slot on a pinned reservation when no ready work exists' do
+      unsupported = technical_check(runner_class: foreign_owner, function: foreign_method,
+                                    failures: 5, ids: %w[f1 f2 f3 f4 f5])
+      readers = { review_outcomes: outcomes(checks: [unsupported]),
+                  review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(true)
+      expect(result[:status]).to eq(:progressed)
+
+      reserved = result[:state][:reserved]
+      expect(reserved[:id]).to eq(foreign_weakness[:id])
+      awaiting = reserved[:awaiting_preparation]
+      expect(awaiting.first[:awaiting_preparation][:reason]).to eq(:no_contract_for_reserved_weakness)
+
+      # Idempotent: a replay returns the progressed state unchanged
+      replay = reconcile(readers: readers)
+      expect(replay[:status]).to eq(:recorded)
+    end
+  end
+
+  # --- reader coverage ---
+
+  describe 'reader coverage' do
+    it 'separates an unavailable reader from a measured-empty backlog in the recorded inputs' do
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 1, ids: %w[r1])
+      readers = {
+        review_outcomes: outcomes(checks: [ready]),
+        review_workflow: nil,
+        review_changes:  { success: false, measured: false, reason: :inactive_relationship, checks: [] }
+      }
+
+      state = reconcile(readers: readers)[:state]
+      expect(state[:inputs][:review_outcomes]).to include(status: :measured, measured: true)
+      expect(state[:inputs][:review_workflow]).to include(status: :unavailable, measured: false, reason: :unavailable)
+      expect(state[:inputs][:review_changes]).to include(status: :unavailable, measured: false, reason: :inactive_relationship)
+    end
+
+    it 'records a connected reader that measured an insufficient backlog as measured-empty' do
+      ready = technical_check(runner_class: ps_owner, function: ps_method, failures: 1, ids: %w[r1])
+      readers = {
+        review_outcomes: outcomes(checks: [ready]),
+        review_workflow: workflow,
+        review_changes:  changes
+      }
+
+      state = reconcile(readers: readers)[:state]
+      expect(state[:inputs][:review_workflow][:status]).to eq(:measured_empty)
+      expect(state[:inputs][:review_changes][:status]).to eq(:measured_empty)
+    end
+
+    it 'does not report an empty backlog while a reader is unavailable' do
+      measured_empty = { success: true, measured: true, reason: :observed, invocation_count: 3,
+                         failure_count: 0, checks: [], recoveries: [] }
+      readers = { review_outcomes: measured_empty,
+                  review_workflow: nil,
+                  review_changes:  changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:status]).to eq(:no_eligible_weakness)
+      expect(result[:reason]).to eq(:missing_evidence)
+    end
+
+    it 'reports an empty backlog only when every reader measured' do
+      measured_empty_outcomes = { success: true, measured: true, reason: :observed, invocation_count: 3,
+                                  failure_count: 0, checks: [], recoveries: [] }
+      measured_empty_workflow = { success: true, measured: true, reason: :observed, checks: [], recoveries: [] }
+      measured_empty_changes = { success: true, measured: true, reason: :observed, checks: [], recoveries: [],
+                                 references: [], eligibility: [], reference_status: :observed,
+                                 historical_checks: [], research: {} }
+      readers = { review_outcomes: measured_empty_outcomes,
+                  review_workflow: measured_empty_workflow,
+                  review_changes:  measured_empty_changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:status]).to eq(:no_eligible_weakness)
+      expect(result[:reason]).to eq(:empty_backlog)
     end
   end
 end

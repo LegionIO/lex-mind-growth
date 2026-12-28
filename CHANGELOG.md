@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.85] - 2026-12-27
+
+### Fixed
+- **Unsupported-reservation yield:** the scheduler no longer pins the single slot indefinitely on an unenrollable weakness (e.g. a cross-gem `Factory#run_pipeline` target). A weakness whose `owner#method` is not registered in any feature set of `ApprovedSourceSet::FEATURES` is recorded as awaiting preparation with the reason (`:no_contract_for_reserved_weakness` or `:cross_gem_target_not_enrollable`), and the slot yields to the next enrollable weakness. When no enrollable weakness exists, `no_eligible_weakness` with reason `:no_eligible_enrollable_weakness` is reported without writing state (the next reconcile recomputes after any new feature-set registration).
+- **Pre-yield state progression:** a state file written before the yield logic (0.3.84 or earlier) that pins the slot on an unsupported reservation is progressed exactly once: the `awaiting_preparation` record is added to the reserved block, the slot yields to ready work if any, and subsequent replays return the progressed state unchanged. The progression is code-driven (not a manual state edit) and idempotent via the recorded `awaiting_preparation` marker.
+- **Reader coverage:** each reader input now records a `status` field (`:measured`, `:unavailable`, or `:measured_empty`) distinguishing a connected reader that measured an empty backlog from a reader that is not connected or has no data source. The `no_eligible_weakness` reason `:empty_backlog` is reported only when all three readers measured; partial measurement reports `:missing_evidence`.
+- Permanent regressions: (a) unsupported reservation yield + awaiting reason + cross-gem reason + create-once; (b) all-unsupported → no state file + no_eligible_enrollable_weakness; (c) pre-yield pinned state progression (yield to ready work + keep-slot variants); (d) reader status distinction (unavailable vs measured-empty vs measured); (e) empty-backlog requires all readers measured; (f) supported-top reservation shape unchanged (no awaiting_preparation key). 32 examples, 0 failures.
+
 ## [0.3.84] - 2026-12-27
 
 ### Fixed
