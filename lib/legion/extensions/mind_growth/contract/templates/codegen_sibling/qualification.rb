@@ -38,8 +38,8 @@ module Legion
               prelude:                "# frozen_string_literal: true\n",
               checks:                 [
                 { id: 'a01', parent_status: :failed, obligation: 'Report accessor-declared methods in the sibling API contract.' },
-                { id: 'a02', parent_status: :retained,  obligation: 'Preserve explicitly defined method names in the contract.' },
-                { id: 'a03', parent_status: :retained,  obligation: 'Include the sibling file path in the contract header.' }
+                { id: 'a02', parent_status: :retained, obligation: 'Preserve explicitly defined method names in the contract.' },
+                { id: 'a03', parent_status: :retained, obligation: 'Include the sibling file path in the contract header.' }
               ],
               structural_symbol_keys: true,
               source_sha256:          '44d85da5bc2650bc214772629a8706e564d379e3fc6802b8597b778e751d6bea'
@@ -81,8 +81,8 @@ module Legion
               prelude:                "# frozen_string_literal: true\n",
               checks:                 [
                 { id: 'b01', parent_status: :failed, obligation: 'Accept the supported sibling call in the reported client.' },
-                { id: 'b02', parent_status: :retained,  obligation: 'Accept calls to explicitly defined methods on the sibling.' },
-                { id: 'b03', parent_status: :retained,  obligation: 'Reject calls to methods the sibling does not define.' }
+                { id: 'b02', parent_status: :retained, obligation: 'Accept calls to explicitly defined methods on the sibling.' },
+                { id: 'b03', parent_status: :retained, obligation: 'Reject calls to methods the sibling does not define.' }
               ],
               structural_symbol_keys: true,
               source_sha256:          '1cab2cda1e79d7bf8dfeb59902bb7ac75d757714a1b24fe35c753a85af6d9480'

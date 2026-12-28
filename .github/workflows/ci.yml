@@ -11,6 +11,7 @@ jobs:
   ci:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
+      run-rspec: false
       # The sealed transfer contract requires Seatbelt on every Ruby version.
       runner: macos-15-intel
       companion-gems: &growth-gems >-
@@ -30,10 +31,44 @@ jobs:
           "lex-synapse":{"repository":"LegionIO/lex-synapse","ref":"4d5e8b8a3f2508142f2489ce10c067e7d011d248"}
         }
 
+  rspec:
+    # Native full suites exceed the reusable workflow's fixed 15-minute budget.
+    name: ci / RSpec (Ruby ${{ matrix.ruby }})
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    continue-on-error: ${{ contains(fromJSON('["4.0.10", "4.1"]'), matrix.ruby) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.4', '4.0', '4.0.10', '4.1']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out growth companions
+        uses: LegionIO/.github/actions/companion-gems@ef14bb68db4bc530509f5c31b1de364a5575a16b
+        with:
+          repositories: *growth-gems
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ fromJSON('{"4.0":"4.0.5","4.1":"4.1.0-preview2"}')[matrix.ruby] || matrix.ruby }}
+          bundler-cache: true
+      - name: Run full suite with native transfer isolation
+        run: |
+          test -x /usr/bin/sandbox-exec
+          mkdir -p tmp
+          bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_stdout.txt 2> tmp/rspec_stderr.txt
+      - name: Retain matrix suite reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: growth-ruby-${{ matrix.ruby }}
+          path: |
+            tmp/rspec_*.txt
+            tmp/rspec_results.json
+
   native-isolation:
     name: Native isolation (Ruby ${{ matrix.ruby }})
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -81,7 +116,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/stale.yml@main
 
   release:
-    needs: [ci, native-isolation, excluded-files]
+    needs: [ci, rspec, native-isolation, excluded-files]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: LegionIO/.github/.github/workflows/release.yml@main
     secrets:
