@@ -12,6 +12,7 @@
 - Keep completed recovery drills immutable and connect terminal recovery to confirmation, retention and durable next-action dispositions without rerunning first proposals.
 - Materialize the feedback comparison scope and exact readonly dependency required by native enrollment, rather than leaving prepared packages unenrollable.
 - Pass confirmation-specific sealed controls and transfer aliases through the actual evaluator; preserve baseline failure diagnostics and incomplete-panel status.
+- Allow the complete native isolation suite, including confirmation panels, to finish on slower Intel runners without reducing coverage or per-execution limits.
 
 ## [0.3.95] - 2026-12-27
 
