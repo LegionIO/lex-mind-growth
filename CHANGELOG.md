@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.91] - 2026-12-27
+
+### Fixed
+- **Package-superseded trial invalidation (live deadlock):** when the contract package changes under a running trial, the old artifacts pinned the superseded package and deadlocked the dispatch: the create-once receipt write hit `Errno::EEXIST`, the conflict path re-validated the stale file (invalid against the new manifest) and returned `validation_receipt_conflict` forever, and the trial binding (package_sha256 mismatch) would have been a permanent `trial_binding_mismatch`. Now: a stale receipt is invalidated create-once style (renamed `.stale.<ts>`, preserved) and the fresh receipt is written; a trial bound to a superseded package has its trial root invalidated the same way and is rebound fresh. Structural binding corruption (non-package) still fails with `trial_binding_mismatch` without invalidation. Permanent regressions: stale receipt invalidation, superseded trial rebind, corrupted binding no-invalidation (`validated_contract_package_invalidation_spec.rb`).
+
 ## [0.3.90] - 2026-12-27
 
 ### Fixed

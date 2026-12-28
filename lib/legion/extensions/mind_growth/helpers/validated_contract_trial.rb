@@ -104,9 +104,13 @@ module Legion
             rescue Errno::EEXIST => e
               new.handle_exception(e, level: :debug, operation: :write_validation_receipt)
               raced = read_receipt(path: path, contract: contract)
-              return { success: false, reason: :validation_receipt_conflict } unless raced
+              return { success: true, receipt: raced, existing: true } if raced
 
-              return { success: true, receipt: raced, existing: true }
+              # The existing receipt is stale against the current contract
+              # (the package changed under a frozen-fixture trial): invalidate
+              # it create-once style and write the fresh receipt.
+              File.rename(path, "#{path}.stale.#{Time.now.to_i}")
+              File.open(path, 'wx', 0o600) { |file| file.write(json_dump(produced[:receipt])) }
             end
 
             { success: true, receipt: produced[:receipt], existing: false }
@@ -255,14 +259,22 @@ module Legion
 
             if File.file?(path)
               binding = json_load(File.binread(path))
-              valid = binding.is_a?(Hash) && binding[:schema_version] == TRIAL_BINDING_SCHEMA_VERSION &&
-                      binding[:binding_id].is_a?(String) &&
-                      Digest::SHA256.hexdigest(json_dump(binding.except(:binding_id))) == binding[:binding_id] &&
-                      binding[:weakness_id] == contract[:weakness_id] &&
-                      binding[:package_sha256] == Digest::SHA256.hexdigest(File.binread(contract[:manifest_path]))
-              return { success: false, reason: :trial_binding_mismatch, path: trial_root } unless valid
+              structural = binding.is_a?(Hash) && binding[:schema_version] == TRIAL_BINDING_SCHEMA_VERSION &&
+                           binding[:binding_id].is_a?(String) &&
+                           Digest::SHA256.hexdigest(json_dump(binding.except(:binding_id))) == binding[:binding_id] &&
+                           binding[:weakness_id] == contract[:weakness_id]
+              return { success: false, reason: :trial_binding_mismatch, path: trial_root } unless structural
 
-              return { success: true, path: trial_root, binding: binding, existing: true }
+              if binding[:package_sha256] == Digest::SHA256.hexdigest(File.binread(contract[:manifest_path]))
+                return { success: true, path: trial_root, binding: binding, existing: true }
+              end
+
+              # The contract package changed under a bound trial: the bound
+              # trial measured a superseded package, so its artifacts cannot
+              # be valid for the new package. Invalidate the whole trial root
+              # create-once style and fall through to a fresh binding.
+              File.rename(trial_root, "#{trial_root}.stale.#{Time.now.to_i}")
+              FileUtils.mkdir_p(trial_root, mode: 0o700)
             end
 
             binding = { schema_version: TRIAL_BINDING_SCHEMA_VERSION,
