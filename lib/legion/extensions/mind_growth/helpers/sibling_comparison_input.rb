@@ -40,6 +40,15 @@ module Legion
             return :unbound_comparison_input unless before && after
             return :noncausal_comparison_input if before == after
 
+            delta_rejection(before: before, after: after, facts: facts)
+          rescue Legion::JSON::ParseError, KeyError, TypeError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :compare_sibling_evidence)
+            :unbound_comparison_input
+          end
+
+          private
+
+          def delta_rejection(before:, after:, facts:)
             new_lines = after.dig(:evidence, :sibling_api).lines(chomp: true) - before.dig(:evidence, :sibling_api).lines(chomp: true)
             return :comparison_obligations_changed unless new_lines.one? && self.class.declaration_delta?(
               before: before, after: after, declaration: new_lines.first
@@ -50,12 +59,7 @@ module Legion
             return :noncausal_comparison_input unless facts.fetch(:siblings).first.fetch(:source).lines.map(&:strip).include?(new_lines.first)
 
             nil
-          rescue Legion::JSON::ParseError, KeyError, TypeError, ArgumentError => e
-            handle_exception(e, level: :warn, operation: :compare_sibling_evidence)
-            :unbound_comparison_input
           end
-
-          private
 
           def matched?(first:, second:)
             return false unless first.is_a?(Hash) && second.is_a?(Hash) && first[:instructions_sha256] == second[:instructions_sha256]

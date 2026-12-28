@@ -96,6 +96,8 @@ module Legion
               }
             end
 
+            public :build_case
+
             def build_checks(case_id:, failures:, protected_groups:, check_ids:, regression_ids:)
               checks = []
               fail_id = "#{case_id}.a"

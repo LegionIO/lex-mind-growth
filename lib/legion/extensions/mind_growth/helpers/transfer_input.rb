@@ -37,10 +37,10 @@ module Legion
             @attempt = CheckComparisonAttempt.new
           end
 
-          def build(source:, implementation_sha256:, case_id:, baseline:, control:, parent:)
+          def build(source:, implementation_sha256:, case_id:, baseline:, control:, parent:, current:)
             return held unless source.is_a?(String) && !source.empty? && Digest::SHA256.hexdigest(source) == implementation_sha256
 
-            job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: true)
+            job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: current)
             return held unless job
 
             TransferWorker.new(**job).invoke(source: source, implementation_sha256: implementation_sha256) || held

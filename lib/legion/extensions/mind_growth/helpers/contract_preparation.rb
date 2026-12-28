@@ -6,6 +6,7 @@ require 'open3'
 require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/contract/template_catalog'
+require 'legion/extensions/mind_growth/contract/failure_separation'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
@@ -53,7 +54,7 @@ module Legion
           # A monitored pipeline failure is a reason to inspect dependencies,
           # not proof that a dependency failed. Reproduce the template's own
           # public contract on its exact installed parent before ranking it.
-          def diagnose(readers:, **)
+          def diagnose(readers:, contracts: [], retained_parents: [], **)
             outcomes = readers[:review_outcomes]
             return unless outcomes.is_a?(Hash) && outcomes[:measured] == true
 
@@ -62,7 +63,7 @@ module Legion
               trigger = diagnostic_trigger(outcomes: outcomes, definition: definition)
               next unless trigger
 
-              diagnose_template(entry: entry, definition: definition, trigger: trigger)
+              diagnose_template(entry: entry, definition: definition, trigger: trigger, contracts: contracts, retained_parents: retained_parents)
             end
             return if records.empty?
 
@@ -130,7 +131,39 @@ module Legion
             contracts.uniq { |contract| contract[:weakness_id] }
           end
 
+          def verified_episode_identity(row:)
+            return unless row.is_a?(Hash)
+
+            episode = row[:failure_episode]
+            return unless episode.is_a?(Hash) && episode.keys.sort == %i[fingerprint key template_id]
+            return unless episode[:fingerprint].is_a?(String) && episode[:fingerprint].match?(/\A[0-9a-f]{64}\z/)
+
+            entry = catalog.find { |candidate| candidate[:id] == episode[:template_id] }
+            return unless entry && entry.fetch(:builder).const_get(:DEFINITION, false)[:failure_episode] == episode[:key]
+
+            feature = entry.fetch(:features).fetch('context')
+            identity = ['operation', feature.fetch(:owner), feature.fetch(:method), entry.fetch(:repository), episode[:key]]
+            return unless row.values_at(:runner_class, :function, :repository) == identity[1, 3]
+
+            id = Digest::SHA256.hexdigest(json_dump(identity))[0, 16]
+            record = read_record(path: File.join(@root, 'contract-diagnostics', "#{id}-#{episode[:fingerprint]}.json"))
+            return unless reproduced_episode?(record: record, entry: entry, row: row)
+
+            identity
+          end
+
           private
+
+          def reproduced_episode?(record:, entry:, row:)
+            return false unless record && record[:status] == 'reproduced' && record[:failure_episode] == row.dig(:failure_episode, :key) &&
+                                record[:template_source_sha256] == template_digest(entry: entry) &&
+                                record[:observation] == row.except(:evidence_ids) && row[:evidence_ids] == [record[:record_sha256]]
+
+            proofs = record[:separation]
+            proofs.is_a?(Array) && proofs.any? && proofs.all? do |proof|
+              proof[:status] == 'distinct' && proof.dig(:binding, :source_sha256) == record[:source_sha256]
+            end
+          end
 
           def diagnostic_trigger(outcomes:, definition:)
             triggers = Array(definition[:diagnostic_triggers])
@@ -143,40 +176,139 @@ module Legion
             end
           end
 
-          def diagnose_template(entry:, definition:, trigger:)
-            feature = entry.fetch(:features).fetch('context')
-            source_root = ApprovedSourceSet.source_root(feature_set: entry[:feature_set], fallback: @gem_root)
-            source = File.join(source_root, feature.fetch(:path))
-            recipe = definition.fetch(:roles).fetch(:context)
-            return unless File.file?(source) && File.realpath(source) == source
+          def diagnose_template(entry:, definition:, trigger:, contracts:, retained_parents:)
+            source = diagnostic_source(entry: entry, definition: definition, retained_parents: retained_parents)
+            return unless source
 
-            bytes = File.binread(source)
-            return unless Digest::SHA256.hexdigest(bytes) == recipe[:source_sha256]
-
-            id = Legion::Extensions::MindGrowth::Contract::Author.weakness_id(
-              owner: feature[:owner], method: feature[:method], repository: entry[:repository]
-            )
-            verifier_path = Legion::Extensions::MindGrowth::Contract::Validation.instance_method(:baseline).source_location.first
-            inputs = { schema_version: SCHEMA_VERSION, weakness_id: id, template_id: entry[:id],
-                       template_source_sha256: template_digest(entry: entry), source_sha256: recipe[:source_sha256],
-                       verifier_sha256: Digest::SHA256.file(verifier_path).hexdigest }
+            feature, bytes, source_sha256, recipe = source.values_at(:feature, :bytes, :source_sha256, :recipe)
+            id, episode, priors, inputs = diagnostic_binding(entry: entry, definition: definition, source: source, contracts: contracts)
             directory = private_directory(name: 'contract-diagnostics')
             fingerprint = digest(value: inputs)
             prior = read_record(path: File.join(directory, "#{id}-#{fingerprint}.json"))
             return prior if prior
 
-            result = Legion::Extensions::MindGrowth::Contract::Validation.new.baseline(
-              a_spec: recipe.fetch(:spec), parent_bytes: bytes, gem_root: @gem_root
-            )
+            result, separation = diagnostic_baseline(feature: feature, bytes: bytes, recipe: recipe, priors: priors, episode: episode)
             evidence = result.fetch(:evidence).map { |row| row.slice(:rspec_id, :status, :exception_class) }
             confirmed = diagnostic_reproduced?(recipe: recipe, result: result, evidence: evidence)
+            confirmed &&= separation.any? && separation.all? { |row| row[:status] == :distinct } if episode
             observation = { runner_class: feature[:owner], function: feature[:method], repository: entry[:repository],
-                            failures: evidence.count { |row| row[:status] == :failed }, source_sha256: recipe[:source_sha256] }
+                            failures: evidence.count { |row| row[:status] == :failed }, source_sha256: source_sha256 }
+            observation[:failure_episode] = { key: episode, template_id: entry[:id], fingerprint: fingerprint } if episode
             value = inputs.merge(status: confirmed ? :reproduced : :not_reproduced, trigger: trigger, evidence: evidence,
                                  observation: observation, exit_code: result[:exit_code], pending_count: result[:pending_count],
                                  errors_outside_examples: result[:errors_outside_examples],
                                  diagnostics: result.slice(:diagnostics, :evidence))
+            value[:separation] = separation if episode
             persist_record(directory: directory, fingerprint: fingerprint, value: value)
+          end
+
+          def diagnostic_binding(entry:, definition:, source:, contracts:)
+            feature = source.fetch(:feature)
+            parent = source.fetch(:parent)
+            episode = definition[:failure_episode]
+            raise ArgumentError, 'invalid compiled failure episode' if episode && !(episode.is_a?(String) && episode.match?(/\A[a-z][a-z0-9_-]{2,127}\z/))
+
+            identity = ['operation', feature[:owner], feature[:method], entry[:repository]]
+            identity << episode if episode
+            id = Digest::SHA256.hexdigest(json_dump(identity))[0, 16]
+            verifier_path = Legion::Extensions::MindGrowth::Contract::Validation.instance_method(:baseline).source_location.first
+            inputs = { schema_version: SCHEMA_VERSION, weakness_id: id, template_id: entry[:id],
+                       template_source_sha256: template_digest(entry: entry), source_sha256: source.fetch(:source_sha256),
+                       verifier_sha256: Digest::SHA256.file(verifier_path).hexdigest }
+            inputs[:retained_parent] = parent[:descriptor] if parent[:descriptor]
+            priors = episode_prior_recipes(entry: entry, contracts: contracts, weakness_id: id) if episode
+            if episode
+              separation_path = Legion::Extensions::MindGrowth::Contract::FailureSeparation.instance_method(:compare).source_location.first
+              inputs.merge!(failure_episode: episode, prior_recipes_sha256: digest(value: priors),
+                            separation_verifier_sha256: Digest::SHA256.file(separation_path).hexdigest)
+            end
+            [id, episode, priors, inputs]
+          end
+
+          def diagnostic_source(entry:, definition:, retained_parents:)
+            feature = entry.fetch(:features).fetch('context')
+            installed_root = ApprovedSourceSet.source_root(feature_set: entry[:feature_set], fallback: @gem_root)
+            parent = preparation_parent(entry: entry, retained_parents: retained_parents)
+            return unless parent
+
+            source = File.join(parent.fetch(:root, installed_root), feature.fetch(:path))
+            recipe = definition.fetch(:roles).fetch(:context)
+            return unless File.file?(source) && File.realpath(source) == source
+
+            bytes = File.binread(source)
+            source_sha256 = Digest::SHA256.hexdigest(bytes)
+            return unless parent[:descriptor] || source_sha256 == recipe[:source_sha256]
+
+            builder = entry.fetch(:builder)
+            recipe = builder.recipe_for_parent(role: :context, parent: bytes) if builder.respond_to?(:recipe_for_parent)
+            { feature: feature, parent: parent, bytes: bytes, source_sha256: source_sha256, recipe: recipe }
+          end
+
+          def diagnostic_baseline(feature:, bytes:, recipe:, priors:, episode:)
+            unless episode
+              result = Legion::Extensions::MindGrowth::Contract::Validation.new.baseline(
+                a_spec: recipe.fetch(:spec), parent_bytes: bytes, gem_root: @gem_root
+              )
+              return [result, nil]
+            end
+
+            proof = Legion::Extensions::MindGrowth::Contract::FailureSeparation.new(gem_root: @gem_root)
+            separation = Array(priors).map do |prior|
+              proof.compare(role: :context, feature: feature, parent: bytes, candidate: recipe, prior: prior)
+            end
+            result = separation.first&.dig(:observations, :candidate_baseline)
+            [result || { evidence: [], pending_count: 0, errors_outside_examples: 0 }, separation]
+          end
+
+          def episode_prior_recipes(entry:, contracts:, weakness_id:)
+            feature = entry.fetch(:features).fetch('context')
+            matches = catalog.reject { |candidate| candidate[:id] == entry[:id] }.select do |candidate|
+              candidate[:repository] == entry[:repository] && candidate.fetch(:features).fetch('context') == feature
+            end
+            recipes = matches.map { |candidate| candidate.fetch(:builder).const_get(:DEFINITION, false).fetch(:roles).fetch(:context) }
+            contracts.each do |contract|
+              next if contract[:weakness_id] == weakness_id
+              next unless contract.fetch(:weakness).values_at(:owner, :method) == feature.values_at(:owner, :method)
+              next unless ApprovedSourceSet.repository(feature_set: contract.fetch(:feature_set)) == entry[:repository]
+
+              recipes << historical_episode_recipe(contract: contract)
+            end
+            recipes.uniq do |recipe|
+              digest(value: { spec: recipe[:spec], original: recipe[:original], code: recipe.dig(:controls, :known_good),
+                              checks: recipe.fetch(:checks).map { |row| row.slice(:id, :parent_status) },
+                              structural_symbol_keys: recipe[:structural_symbol_keys] })
+            end
+          rescue Legion::Extensions::MindGrowth::Contract::Author::Incomplete, ArgumentError, KeyError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_prior_failure_controls)
+            nil
+          end
+
+          def historical_episode_recipe(contract:)
+            author = Legion::Extensions::MindGrowth::Contract::Author
+            checked = author.verify_digests(root: contract.fetch(:package_path))
+            raise ArgumentError, 'prior failure package is not intact' unless checked[:success] && checked[:manifest] == contract[:manifest]
+
+            section = contract.fetch(:manifest).fetch(:context)
+            read_file = lambda do |key|
+              File.binread(author.package_file(root: contract.fetch(:package_path), path: section.fetch(key).fetch(:path)))
+            end
+            scope = json_load(read_file.call(:scope_file))
+            controls = json_load(read_file.call(:controls_file))
+            good = controls[:known_good] || controls.fetch(:good)
+            scorer = contract.fetch(:manifest).fetch(:scorer).fetch(:a)
+            mapping = json_load(read_file.call(:mapping_file)).fetch(:required_checks).to_h { |row| [row.fetch(:check_id), row.fetch(:native_rspec_id)] }
+            checks = section.fetch(:checks).map do |id|
+              status = if scorer.fetch(:weakness_check_ids).include?(id)
+                         :failed
+                       elsif scorer.fetch(:guard_check_ids).include?(id)
+                         :retained
+                       else
+                         raise ArgumentError, 'prior failure check lacks a frozen partition'
+                       end
+              { id: id, parent_status: status, native_rspec_id: mapping.fetch(id) }
+            end
+            { spec: read_file.call(:spec_file), original: good.fetch(:original), controls: { known_good: good.fetch(:code) },
+              checks: checks, objective: scope.fetch(:objective), structural_symbol_keys: section.fetch(:structural_symbol_keys) }
           end
 
           def diagnostic_reproduced?(recipe:, result:, evidence:)
@@ -188,7 +320,7 @@ module Legion
 
             actual = evidence.to_h { |row| [row[:rspec_id], row] }
             checks.each_with_index.all? do |check, index|
-              row = actual["./spec/generated_spec.rb[1:#{index + 1}]"]
+              row = actual[check.fetch(:native_rspec_id, "./spec/generated_spec.rb[1:#{index + 1}]")]
               case check[:parent_status]
               when :failed then row && row[:status] == :failed && row[:exception_class] == 'RSpec::Expectations::ExpectationNotMetError'
               when :retained then row && row[:status] == :passed
@@ -232,24 +364,31 @@ module Legion
           end
 
           def eligible_observation?(weakness:)
-            weakness.is_a?(Hash) && weakness[:id].is_a?(String) && IDENTIFIER.match?(weakness[:id]) &&
-              weakness[:confirmed] == true && weakness[:recovered] == false && weakness[:evidence].is_a?(Hash) &&
-              !weakness[:evidence].empty? && weakness[:id] == Digest::SHA256.hexdigest(json_dump(weakness[:identity]))[0, 16]
+            return false unless weakness.is_a?(Hash) && weakness[:id].is_a?(String) && IDENTIFIER.match?(weakness[:id]) &&
+                                weakness[:confirmed] == true && weakness[:recovered] == false && weakness[:evidence].is_a?(Hash) &&
+                                !weakness[:evidence].empty? && weakness[:identity].is_a?(Array) &&
+                                weakness[:id] == Digest::SHA256.hexdigest(json_dump(weakness[:identity]))[0, 16]
+            return true unless weakness[:identity].first == 'operation'
+            return true if weakness[:identity].size == 4
+
+            weakness[:identity].size == 5 && verified_episode_identity(row: weakness.dig(:evidence, :review_diagnostics)) == weakness[:identity]
           end
 
           def matching_template(weakness:)
-            kind, owner, method, repository = weakness[:identity]
+            kind, owner, method, repository, episode = weakness[:identity]
             return unless kind == 'operation'
 
             matches = catalog.select do |entry|
               context = entry.fetch(:features).fetch('context')
-              context[:owner] == owner && context[:method] == method && [entry.fetch(:repository), ''].include?(repository)
+              context[:owner] == owner && context[:method] == method && [entry.fetch(:repository), ''].include?(repository) &&
+                entry.fetch(:builder).const_get(:DEFINITION, false)[:failure_episode] == episode
             end
             matches.first if matches.one?
           end
 
           def known_operation?(weakness:, contracts:)
             kind, owner, method, repository = weakness[:identity]
+            return false if weakness[:identity].size == 5
             return false unless kind == 'operation'
 
             contracts.any? do |contract|
@@ -376,18 +515,13 @@ module Legion
 
           def freeze_package(entry:, material:, weakness:, revision:, fingerprint:)
             manifest = json_load(json_dump(material.fetch(:manifest)))
-            raise ArgumentError, 'template feature set mismatch' unless manifest[:feature_set] == entry[:feature_set]
-            raise ArgumentError, 'template preparation identity mismatch' unless manifest.dig(:preparation, :template_id) == entry[:id]
-
             expected_trial = "growth-prepared-#{weakness[:id]}-#{fingerprint[0, 16]}"
-            raise ArgumentError, 'template trial identity mismatch' unless manifest[:trial_id] == expected_trial
-            raise ArgumentError, 'proposer cannot author a contract' unless manifest[:proposer_policy] ==
-                                                                            { may_author: false, may_alter: false, may_select: false }
+            verify_template_manifest!(manifest: manifest, entry: entry, trial_id: expected_trial)
 
             feature = entry.fetch(:features).fetch('context')
             manifest[:weakness] = manifest.fetch(:weakness).merge(feature.slice(:owner, :method, :path), id: weakness[:id],
                                                                  base_revision: revision, evidence: { observation_sha256: digest(value: weakness) })
-            manifest[:trial_id] = "growth-prepared-#{weakness[:id]}-#{fingerprint[0, 16]}"
+            manifest[:weakness][:failure_episode] = weakness.dig(:evidence, :review_diagnostics, :failure_episode) if weakness[:identity].size == 5
             parent = private_directory(name: PACKAGE_DIRECTORY)
             package = File.join(parent, manifest[:trial_id])
             FileUtils.mkdir_p(package, mode: 0o700)
@@ -409,6 +543,14 @@ module Legion
             end
             write_once(path: File.join(package, 'manifest.json'), bytes: "#{json_dump(manifest)}\n")
             package
+          end
+
+          def verify_template_manifest!(manifest:, entry:, trial_id:)
+            raise ArgumentError, 'template feature set mismatch' unless manifest[:feature_set] == entry[:feature_set]
+            raise ArgumentError, 'template preparation identity mismatch' unless manifest.dig(:preparation, :template_id) == entry[:id]
+            raise ArgumentError, 'template trial identity mismatch' unless manifest[:trial_id] == trial_id
+            raise ArgumentError, 'proposer cannot author a contract' unless manifest[:proposer_policy] ==
+                                                                            { may_author: false, may_alter: false, may_select: false }
           end
 
           def registered_contract(record:)
@@ -451,7 +593,14 @@ module Legion
             raise ArgumentError, 'template must be installed Ruby code' unless path && File.file?(path)
 
             definition = entry.fetch(:builder).const_get(:DEFINITION, false)
-            digest(value: { source: Digest::SHA256.file(path).hexdigest, definition: definition })
+            inputs = { source: Digest::SHA256.file(path).hexdigest, definition: definition }
+            if entry.fetch(:builder).respond_to?(:recipe_for_parent)
+              recipe_path = entry.fetch(:builder).method(:recipe_for_parent).source_location&.first
+              raise ArgumentError, 'parent-bound recipe must be installed Ruby code' unless recipe_path && File.file?(recipe_path)
+
+              inputs[:parent_recipe_source] = Digest::SHA256.file(recipe_path).hexdigest
+            end
+            digest(value: inputs)
           end
 
           def private_directory(name:)

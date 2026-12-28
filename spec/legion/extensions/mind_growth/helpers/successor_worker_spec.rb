@@ -68,4 +68,35 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorWorker do
     expect(result).to include(success: false, status: :held, reason: :successor_worker_failed)
     expect(result).not_to have_key(:worker)
   end
+
+  context 'with a confirmation inference request' do
+    let(:growth) do
+      super().merge(
+        canary_limits:      { output_tokens: 2048 },
+        local_verification: {
+          successor: { repair: { enabled: true, provider: nil, instance: nil, model: nil, seed: nil, temperature: nil, top_p: nil } }
+        }
+      )
+    end
+
+    it 'refuses to route confirmation without authenticated completed recovery' do
+      request = {
+        messages: [{ role: 'user', content: 'public transfer input' }], system: 'transfer confirmation',
+        schema: { name: 'mind_growth_edits' }, intent: { capability: 'reasoning' },
+        tools: [], tool_choice: { mode: 'none' }, debate: false, maximum_attempts: 1, include_metadata: true, max_tokens: 2048,
+        caller: { source: 'lex-mind-growth', extension: 'lex-mind-growth', operation: 'local_verification_transfer_repair',
+                  requested_by: { identity: 'mind_growth', type: 'service', credential: 'internal' } }
+      }
+      parent, child = UNIXSocket.pair
+      described_class::Channel.new(socket: child).write(dispatch: request)
+      wire = described_class::Channel.new(socket: parent)
+      worker = described_class.new(root: @root)
+      expect(Legion::LLM).not_to receive(:structured)
+      expect { worker.send(:exchange, wire: wire, task: { role: 'g1', selection: selection }) }
+        .to raise_error(IOError, 'Unenrolled Growth dispatch')
+    ensure
+      parent&.close
+      child&.close
+    end
+  end
 end

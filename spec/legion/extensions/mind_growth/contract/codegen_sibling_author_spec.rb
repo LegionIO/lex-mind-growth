@@ -36,11 +36,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
       context = definition[:features].fetch('context')
       expect(finding).to include(runner_class: context[:owner], function: context[:method], failures: 1)
       expect(finding[:evidence_ids] & trigger[:evidence_ids]).to be_empty
-      receipt = Dir.glob(File.join(dir, 'contract-diagnostics', '*.json')).fetch(0)
+      receipt = Dir.glob(File.join(dir, 'contract-diagnostics', '*.json')).find do |path|
+        Legion::JSON.load(File.binread(path))[:record_sha256] == finding[:evidence_ids].first
+      end
+      expect(receipt).not_to be_nil
       before = File.binread(receipt)
       measured = Legion::JSON.load(before)
       expect(measured[:evidence].map { |row| row[:status] }).to contain_exactly('failed', 'passed', 'passed')
-      expect(measured[:record_sha256]).to eq(finding[:evidence_ids].first)
       expect(measured[:trigger][:evidence_ids]).to eq(trigger[:evidence_ids])
       expect(measured[:trigger][:observations]).to eq(trigger[:observations])
       restarted = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: File.realpath(dir))

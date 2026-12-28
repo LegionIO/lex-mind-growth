@@ -433,6 +433,13 @@ module Legion
 
             owner = runner_class.delete_prefix('::')
             identity = ['operation', owner, function, repository.to_s]
+            if row.key?(:failure_episode)
+              return unless reader == :review_diagnostics && @root
+
+              require 'legion/extensions/mind_growth/helpers/contract_preparation'
+              identity = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: @root).verified_episode_identity(row: row)
+              return unless identity
+            end
             label = repository.to_s.empty? ? "#{owner}##{function}" : "#{owner}##{function} (#{repository})"
             {
               identity:     identity,

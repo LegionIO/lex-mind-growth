@@ -6,6 +6,8 @@ require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
+require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
+require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
   module Extensions
@@ -59,6 +61,11 @@ module Legion
             return held(:selected_source_changed) unless metadata && custody.successor_source?(loaded: loaded, metadata: metadata)
             return held(:selected_source_changed) unless loaded_matches?(loaded: loaded, metadata: metadata)
 
+            if policy.key?(:input_comparison)
+              version = TransferWorker.contract_version_for_feature_set(feature_set: metadata[:feature_set])
+              return held(:unsupported_successor_comparison) unless version == :codegen_sibling_v1
+            end
+
             request = successor_request(policy: policy, loaded: loaded, metadata: metadata)
             return held(:invalid_successor_request) unless request
 
@@ -87,16 +94,18 @@ module Legion
           private
 
           def valid_successor_policy?(policy:)
-            return false unless policy.is_a?(Hash) && policy.keys.sort == %i[canary cases repair request]
+            return false unless policy.is_a?(Hash) && (policy.keys - [:input_comparison]).sort == %i[canary cases repair request]
+            return false if policy.key?(:input_comparison) && policy[:input_comparison] != { mechanism: SiblingLiteralComparisonInput::MECHANISM }
 
-            canary = policy[:canary]
-            request = policy[:request]
-            repair = policy[:repair]
+            canary_policy?(canary: policy[:canary]) && policy[:request].is_a?(Hash) &&
+              repair_policy?(repair: policy[:repair]) && policy[:cases].is_a?(Array)
+          end
+
+          def canary_policy?(canary:)
             canary.is_a?(Hash) && canary[:source] == 'operator' && canary[:repository].is_a?(String) &&
               canary[:base_revision].is_a?(String) && canary[:objective].is_a?(String) &&
               canary[:files].is_a?(Array) && canary[:files].size == 1 && canary[:files].first.is_a?(Hash) &&
-              canary[:comparison] == 'static_public_interface' && request.is_a?(Hash) && repair_policy?(repair: repair) &&
-              policy[:cases].is_a?(Array)
+              canary[:comparison] == 'static_public_interface'
           end
 
           def repair_policy?(repair:)

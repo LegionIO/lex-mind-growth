@@ -40,8 +40,9 @@ module Legion
                      schema: { type: 'object', additionalProperties: false, required: ['body'],
                                properties: { body: { type: 'string', minLength: 1 } } } }.freeze
 
-          def initialize(root:, private_root: nil, public_root: nil, arm_prefix: nil, arm_aliases: nil)
+          def initialize(root:, private_root: nil, public_root: nil, arm_prefix: nil, arm_aliases: nil, router: nil)
             @root = root
+            @router = router || Thread.current[:mind_growth_successor_channel]
             @bytes = Legion::Extensions::Eval.settings[:comparison][:record_bytes]
             @input = TransferInput.new(root: root)
             @editor = Legion::Extensions::Codegen::Client.new
@@ -219,7 +220,9 @@ module Legion
 
           def public_input(request:, context:)
             params = request.slice(:case_id, :baseline, :control, :parent)
-            built = @input.build(**params, **context.slice(:source, :implementation_sha256))
+            # Authenticated confirmation aliases reuse the frozen selection after
+            # rollback. Ordinary comparison inputs still require the live selection.
+            built = @input.build(**params, **context.slice(:source, :implementation_sha256), current: @arm_aliases.nil?)
             return unless built in { success: true, input: String, mechanism: Hash }
             return unless built[:input].bytesize.between?(1, context[:baseline][:common_pins][:limits][:input_bytes])
 
@@ -238,7 +241,7 @@ module Legion
             reply = Legion::Settings.with_overlay(
               llm: { structured_output: { retry_on_parse_failure: false, max_retries: 0 } }
             ) do
-              llm_structured(
+              (@router || self).llm_structured(
                 messages:         [{ role: :user, content: built[:input] }],
                 system:           INSTRUCTIONS,
                 schema:           SCHEMA,

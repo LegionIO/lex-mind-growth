@@ -1579,18 +1579,26 @@ not approve a repair or permit a flat child grade to masquerade as canonical.
 
 ## Autonomous native sibling contracts
 
-The compiled `codegen_sibling_v1` template diagnoses an omitted sibling API
-declaration and a separate false rejection in Codegen's API validator. A cited
-pipeline failure only wakes diagnosis: the template must independently reproduce
-its own failed and protected checks against the pinned source before enrollment.
-The scheduler then creates, validates and freezes the package without a manually
-authored trial directory. Unsupported observations remain preparation work.
+The compiled Codegen contracts diagnose an omitted sibling API declaration or a
+heredoc falsely presented as callable API, together with a distinct validator
+defect. A cited pipeline failure only wakes diagnosis: the selected template
+must independently reproduce its own failed and protected checks against the
+pinned source before enrollment. The scheduler then creates, validates and
+freezes the package without a manually authored trial directory. Unsupported
+observations remain preparation work.
 
 With Core 1.9.82, Tasker 0.4.11, Learning 0.1.23 and Factory 0.1.14, technical
 checks retain bounded failure codes and opaque task references beside their
 cited receipt IDs. Independent diagnosis preserves that provenance. Raw errors,
 task bodies and latest pipeline snapshots are not substituted for task-bound
 evidence. A changed failure code alone never creates a distinct repair episode.
+
+A closed operation stays closed for its original failure. Another episode on
+the same operation requires an immutable, root-bound diagnostic receipt and
+native controls distinguishing it from prior failures. A different name, code,
+source digest or observation is not sufficient. With an authenticated retained
+parent, preparation preserves the prior repaired behavior as additional
+candidate qualification checks; an unsupported parent cannot be enrolled.
 
 Each package binds its editable methods, public obligations, independent good
 and wrong controls, selected source, route, limits and private transfer cases.
@@ -1608,12 +1616,36 @@ is not a new protocol. The historical Factory B scope remains rejected: its
 declared method and pinned statement disagree, and its frozen files are not
 rewritten or repurposed into a new attempt.
 
-The current template pins Codegen 0.2.25 source bytes and uses Eval 0.3.48 and
-Exec 0.1.23 and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls exercise
-preparation, independent review, cold G0/G1, nine blinded C executions, cold G2,
-restart, rollback and terminal-slot release. Deterministic test transports are
-not evidence of a model-generated improvement. This profile is trial-only:
-without a separately frozen confirmation panel it cannot earn durable retention.
+The templates pin Codegen 0.2.25 source bytes and use Eval 0.3.49, Exec 0.1.23
+and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls
+exercise preparation, independent review, cold G0/G1, nine blinded C executions,
+cold G2, restart, rollback and terminal-slot release. Deterministic test
+transports are not evidence of a model-generated improvement.
+The literal confirmation path requires Eval's call-aware safety check so
+nonexecuting operation names do not prevent the frozen behavioral measurement.
+
+The original accessor profile remains trial-only: its frozen package has no
+confirmation panel and cannot earn durable retention. The separate
+`codegen-sibling-heredoc-v1` template precommits three transfer cases and twenty
+disjoint confirmation cases. Confirmation requires a net lead of at least two
+over each control, no protected losses and compliance with its frozen assistance
+and cost limits. A retained decision still earns no gain credit until the next
+repair actually consumes the selected winner.
+Confirmation reopens the authenticated G1 selection pinned by its native plan;
+rollback's new selection ID does not change that frozen comparison. Ordinary
+comparison inputs still require the live selected parent. A failed confirmation
+advance remains a refusal even when no final panel result has been written.
+Cold confirmation uses the existing one-dispatch worker channel. The daemon
+authenticates completed recovery and its rollback generation/manifest before
+forwarding the pinned inference request; the cold process receives no provider
+configuration.
+
+Its `sibling_literal_exclusion_v1` comparison requires removal of one falsely
+callable declaration from the actual B request, with all other fields unchanged.
+It independently checks the restricted static source/client relationship,
+rejects a duplicate claim elsewhere in the request, and requires restoring A
+to restore the false declaration. The historical accessor comparison is
+unchanged; arbitrary deletions or different assignment text do not qualify.
 
 Retained-use observation supports the sibling validator's Array result through
 the real public evidence consumer, not a whole-request String comparison.

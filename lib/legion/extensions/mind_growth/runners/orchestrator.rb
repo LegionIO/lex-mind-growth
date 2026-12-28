@@ -317,11 +317,11 @@ module Legion
 
           def schedule_prepared_growth(trace:, job:, root:, held:, readers:)
             preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root)
-            diagnostics = preparation.diagnose(readers: readers)
-            readers = readers.merge(review_diagnostics: diagnostics) if diagnostics
             contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts + preparation.registered_contracts
             dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
             retained_parents = dispositions.values.filter_map { |row| row[:retained_parent] }.uniq
+            diagnostics = preparation.diagnose(readers: readers, contracts: contracts, retained_parents: retained_parents)
+            readers = readers.merge(review_diagnostics: diagnostics) if diagnostics
             operation_targets = preparation.operation_targets(contracts: contracts)
             candidates = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.observations(
               job: job, root: root, held: held, readers: readers, operation_targets: operation_targets

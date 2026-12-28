@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.106] - 2026-12-28
+
+### Added
+- Admit independently reproduced failure episodes on an already known operation only through authenticated diagnostic receipts and discriminating native controls; preserve all prior closures and attempts.
+- Add a separately frozen heredoc API contract with causal request comparison, three transfer cases and twenty disjoint confirmation cases; preserve the original accessor trial's verdict and retention limits.
+- Prepare from authenticated retained parents while carrying prior repaired behaviors into candidate qualification.
+
+### Fixed
+- Carry the narrowly versioned input comparison through successor enrollment and cold invocation without changing the historical accessor protocol.
+- Surface failed confirmation advances with bounded case and execution-stage diagnostics instead of repeating an in-progress status; preserve private verifier output and do not issue a retention decision.
+- Run confirmation from its authenticated frozen G1 selection after rollback creates a new selection ID; ordinary comparison inputs still require the current selected parent.
+- Forward cold confirmation inference through the daemon's existing single-use channel, gated by authenticated completed recovery and the exact rollback selection; keep provider configuration out of cold workers.
+- Give complete CI RSpec matrices and native-isolation jobs a 45-minute budget without weakening Ruby coverage, sandbox checks or required-job semantics.
+
 ## [0.3.105] - 2026-12-28
 
 ### Fixed

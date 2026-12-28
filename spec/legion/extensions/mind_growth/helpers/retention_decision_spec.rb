@@ -202,6 +202,28 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
   end
 
+  [
+    { success: false, status: :unassessed, reason: :confirmation_incomplete },
+    { success: false, status: :unavailable, reason: :comparison_record_missing }
+  ].each do |panel|
+    it "preserves a failed confirmation advance when the result is #{panel[:reason]}" do
+      write_recovery!
+      allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+        instance_double(helpers::SuccessorConfirmation,
+                        advance: { success: false, status: :unavailable, reason: :comparison_baseline_unavailable, case_id: 'panel-1',
+                                   baseline: { status: :held, reason: :comparison_baseline_unavailable, stage: :parent,
+                                               native_evaluation: { stderr: 'private verifier output' } } },
+                        read:    panel)
+      )
+      result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
+      expect(result).to include(success: false, status: :rejected, reason: :comparison_baseline_unavailable)
+      expect(result[:confirmation]).to eq(status: :unavailable, reason: :comparison_baseline_unavailable, case_id: 'panel-1',
+                                          baseline: { status: :held, reason: :comparison_baseline_unavailable, stage: :parent })
+      expect(File).not_to exist(File.join(@root, 'trial-verdict.json'))
+      expect(File).not_to exist(File.join(@root, 'retention-decision.json'))
+    end
+  end
+
   it 'freezes only after all slots complete: first pending → restart → scored without premature verdict' do
     write_recovery!
     tick = 0

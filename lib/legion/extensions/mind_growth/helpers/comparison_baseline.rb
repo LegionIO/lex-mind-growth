@@ -33,12 +33,14 @@ module Legion
 
           def prepare(control:)
             @native_failure = nil
-            return held unless valid_control?(control: control)
+            return held.merge(stage: :control) unless valid_control?(control: control)
 
             control = json_load(json_dump(control))
             parent = authenticated_parent
+            return held.merge(stage: :parent) unless parent
+
             documents = documents(control: control)
-            return held unless parent && documents
+            return held.merge(stage: :documents) unless documents
 
             key = slot(case_id: control[:case_id])
             store = @store_class.new(root: store_root, bytes: @limits[:record_bytes])
@@ -46,11 +48,11 @@ module Legion
               store.read(name: "baseline-#{key}.json") ||
                 measure(store: store, key: key, control: control, documents: documents)
             end
-            return held.merge(native_evaluation: @native_failure) unless record
+            return held.merge(stage: :execution, native_evaluation: @native_failure) unless record
 
             reference = { kind: 'comparison_baseline', id: record[:id], case_id: control[:case_id], parent: @parent.dup }
             proof = restore(reference: reference, control: control)
-            return held unless proof
+            return held.merge(stage: :restore) unless proof
 
             proof.slice(:prior_positive_check_ids, :raw_source_sha256, :reset_sha256, :common_pins)
                  .merge(success: true, reference: reference)

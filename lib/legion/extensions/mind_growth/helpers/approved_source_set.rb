@@ -63,7 +63,8 @@ module Legion
           def self.template_entry(feature_set:)
             require 'legion/extensions/mind_growth/contract/template_catalog'
             matches = Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries.select { |entry| entry[:feature_set] == feature_set }
-            raise Rejected, 'ambiguous template feature set' if matches.size > 1
+            identities = matches.map { |entry| entry.values_at(:repository, :features) }.uniq
+            raise Rejected, 'ambiguous template feature set' if identities.size > 1
 
             matches.first
           end

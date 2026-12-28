@@ -9,6 +9,7 @@ require 'legion/settings'
 require 'legion/json/helper'
 require 'legion/llm/helper'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
+require 'legion/extensions/mind_growth/helpers/recovery_evidence_reader'
 
 module Legion
   module Extensions
@@ -294,7 +295,7 @@ module Legion
                      else
                        task.dig(:job, :local_verification, :repair) || settings.dig(:local_verification, :successor, :repair)
                      end
-            raise IOError, 'Unenrolled Growth dispatch' unless dispatch_allowed?(request: request, policy: policy)
+            raise IOError, 'Unenrolled Growth dispatch' unless dispatch_allowed?(request: request, policy: policy, task: task)
 
             # JSON preserves symbol keys, but enum values cross the pipe as strings.
             request[:messages].first[:role] = :user
@@ -308,10 +309,10 @@ module Legion
             wire.read
           end
 
-          def dispatch_allowed?(request:, policy:)
+          def dispatch_allowed?(request:, policy:, task:)
             return false unless successor_worker_dispatch_policy?(policy: policy)
             return false unless successor_worker_dispatch_request?(request: request)
-            return false unless successor_worker_dispatch_caller?(request: request)
+            return false unless successor_worker_dispatch_caller?(request: request, task: task)
 
             pins = %i[model provider instance seed temperature top_p]
             request[:max_tokens] == settings.dig(:canary_limits, :output_tokens) &&
@@ -334,13 +335,21 @@ module Legion
             request[:maximum_attempts] == 1 && request[:include_metadata] == true
           end
 
-          def successor_worker_dispatch_caller?(request:)
+          def successor_worker_dispatch_caller?(request:, task:)
             caller = request[:caller]
-            caller.is_a?(Hash) && caller[:source] == 'lex-mind-growth' &&
-              caller[:extension] == 'lex-mind-growth' && caller[:operation] == 'local_verification_repair' &&
-              caller.dig(:requested_by, :identity) == 'mind_growth' &&
-              caller.dig(:requested_by, :type).to_s == 'service' &&
-              caller.dig(:requested_by, :credential).to_s == 'internal'
+            return false unless caller.is_a?(Hash) && caller[:source] == 'lex-mind-growth' &&
+                                caller[:extension] == 'lex-mind-growth' && caller.dig(:requested_by, :identity) == 'mind_growth' &&
+                                caller.dig(:requested_by, :type).to_s == 'service' &&
+                                caller.dig(:requested_by, :credential).to_s == 'internal'
+            return true if caller[:operation] == 'local_verification_repair'
+            return false unless caller[:operation] == 'local_verification_transfer_repair' && task in { role: 'g1', selection: Hash }
+            return false if task[:episode]
+
+            evidence = Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader.authenticate(
+              root: @root, artifact: File.join(@root, 'successor-recovery.json')
+            )
+            evidence && evidence.dig(:rollback, :generation_id) == task.dig(:selection, :generation_id) &&
+              evidence.dig(:rollback, :selected_manifest_sha256) == task.dig(:selection, :reference, :manifest_sha256)
           end
 
           def held(reason:) = { success: false, status: :held, reason: reason, approved: false, qualified: false }

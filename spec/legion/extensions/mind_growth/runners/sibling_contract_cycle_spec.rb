@@ -10,6 +10,9 @@ require 'legion/extensions/mind_growth/helpers/contract_preparation'
 require 'legion/extensions/mind_growth/helpers/growth_scheduler'
 require 'legion/extensions/mind_growth/helpers/successor_worker'
 require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
+require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_literals'
+require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
+require_relative '../../../../support/sibling_literal_case_controls'
 require_relative '../../../../support/nondefault_sibling_catalog'
 
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled sibling contract', :slow do
@@ -69,6 +72,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
   end
 
   before do
+    entries = growth::Contract::TemplateCatalog.entries.select { |entry| entry[:id] == growth::Contract::Templates::CodegenSibling::DEFINITION[:id] }
+    stub_const('Legion::Extensions::MindGrowth::Contract::TemplateCatalog::ENTRIES', entries)
     # Only upstream reports and the final inference transport are fixtures.
     # The trigger does not name the diagnosed operation, template or trial.
     stub_const('Legion::Extensions::MindGrowth::Helpers::LocalAdoption::LOADED', Concurrent::AtomicReference.new)
@@ -281,6 +286,105 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       expect(followup.dig(:scheduler, :status)).to eq(:no_eligible_weakness)
       expect(requests.size).to eq(3)
       expect(transfers.size).to eq(9)
+    end
+  end
+
+  context 'with a distinct literal failure after the accessor attempt closed' do
+    let(:builder) { growth::Contract::Templates::CodegenSiblingLiterals }
+
+    before do
+      preparation = helpers::ContractPreparation.new(root: @root)
+      readers = { review_outcomes: trigger }
+      readers[:review_diagnostics] = preparation.diagnose(readers: readers)
+      job = manager.dig(:local_verification, :enrollment, :job)
+      candidates = helpers::GrowthScheduler.observations(job: job, root: @root, held: hold, readers: readers)
+      legacy = candidates.find { |candidate| candidate[:identity].size == 4 && candidate[:identity][1] == definition.dig(:features, 'context', :owner) }
+      expect(legacy).not_to be_nil
+      prepared = preparation.reconcile(candidates: [legacy], contracts: [], route: route, limits: manager.fetch(:canary_limits))
+      expect(prepared.fetch(:records).first).to include(status: :ready)
+      @legacy_contract = prepared.fetch(:contracts).fetch(0)
+      @legacy_manifest = File.binread(@legacy_contract.fetch(:manifest_path))
+      helpers::GrowthScheduler.reconcile(job: job, root: @root, held: hold, readers: readers, registered_ids: [legacy[:id]])
+      closed = { legacy[:id] => { status: :closed, reason: :continuation_rejected, reference: { kind: 'repair', id: 'b' * 64 } } }
+      helpers::GrowthScheduler.reconcile(job: job, root: @root, held: hold, readers: readers,
+                                         registered_ids: [legacy[:id]], dispositions: closed)
+      entry = definition.slice(:id, :feature_set, :repository, :features).merge(builder: builder)
+      stub_const('Legion::Extensions::MindGrowth::Contract::TemplateCatalog::ENTRIES', growth::Contract::TemplateCatalog.entries + [entry])
+    end
+
+    def repair_reply(arguments:)
+      requests << arguments
+      raise 'spent generation was dispatched again' if requests.size > 3
+
+      role = requests.one? ? :context : :feedback
+      recipe = definition.fetch(:roles).fetch(role)
+      feature = definition.fetch(:features).fetch(role.to_s)
+      document = Legion::JSON.load(arguments.fetch(:messages).first.fetch(:content))
+      selector = document.dig(:evidence, :editable_statements, 0)
+      expect(selector).to include(path: feature[:path], text: recipe[:original])
+      expect(arguments).to include(**route, maximum_attempts: 1, max_tokens: limit)
+      replacement = recipe.fetch(:controls).fetch(:known_good)
+      if role == :feedback && document.dig(:evidence, :sibling_api).include?(definition.dig(:causal, :expected_fact, :declaration))
+        replacement = replacement.sub('([A-Z]\w*)', '(NOTE)')
+      end
+      reply(data: { edits: [{ path: feature[:path], before: selector[:text], after: replacement }] },
+            id:   "unscored-literal-repair-#{requests.size}")
+    end
+
+    def transfer_reply(arguments:)
+      transfers << arguments
+      raise 'spent transfer was dispatched again' if transfers.size > 69
+
+      document = Legion::JSON.load(arguments.fetch(:messages).first.fetch(:content))
+      code = document.fetch(:code)
+      cases = definition.fetch(:cases) + definition.fetch(:confirmation_cases)
+      control = cases.find { |row| row.dig(:files, :source_file, :bytes) == code }
+      raise 'unrecognized public literal transfer source' unless control
+
+      body = SiblingLiteralCaseControls.body(case_id: control.fetch(:case_id),
+                                             correct: !document.fetch(:evidence).fetch(:missing_methods).empty?)
+      expect(arguments).to include(**route, maximum_attempts: 1, max_tokens: limit)
+      reply(data: { body: body }, id: "unscored-literal-transfer-#{transfers.size}")
+    end
+
+    it 'cold-loads the negative observation, qualifies both proposals and confirms the native winner without reopening history' do
+      first = tick
+      expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed), -> { first.inspect }
+      contract = helpers::ContractPreparation.new(root: @root).registered_contracts.find do |entry|
+        entry.dig(:manifest, :preparation, :template_id) == definition[:id]
+      end
+      expect(contract).not_to be_nil
+      trial_root = File.join(File.dirname(@root), "validated-#{contract[:weakness_id]}")
+      results = []
+      100.times do
+        result = tick
+        results << result
+        retention = result[:retention]
+        break if retention.is_a?(Hash) && (retention[:decision] || retention[:success] == false)
+      end
+      expect(results.last.dig(:retention, :decision)).to eq('retained'), -> { results.last.slice(:status, :reason, :retention).inspect }
+      expect(requests.size).to eq(3)
+      expect(transfers.size).to eq(69)
+      expect(reviews.size).to eq(3)
+      before, after = requests.drop(1).map { |request| Legion::JSON.load(request[:messages].first[:content]) }
+      expect(helpers::SiblingLiteralComparisonInput.declaration_delta?(
+               before: before, after: after, declaration: definition.dig(:causal, :expected_fact, :declaration)
+             )).to be(true)
+      native = Legion::Extensions::Eval::Helpers::ComparisonStore.read_only(root: File.join(trial_root, 'comparison'), bytes: 4_194_304)
+      expect(native.read(name: 'decision.json').dig(:payload, :status)).to eq('win')
+      recovery = Legion::JSON.load(File.binread(File.join(trial_root, 'successor-recovery.json')))
+      expect(recovery).to include(terminal: true, status: 'recovered', reason: 'original_behavior_restored')
+      pids = %i[activation restart restoration].map { |key| recovery.fetch(key).fetch(:pid) }
+      expect(pids.uniq.size).to eq(3)
+      expect(pids).not_to include(Process.pid)
+      expect(recovery.dig(:activation, :behavior)).to eq(recovery.dig(:restart, :behavior))
+      expect(recovery.dig(:restoration, :behavior)).to eq(recovery.dig(:original, :behavior))
+      expect(recovery.dig(:activation, :behavior)).not_to eq(recovery.dig(:original, :behavior))
+      expect(helpers::RetentionDecision.gain_reported?(root: trial_root)).to include(reported: false, reason: :use_not_confirmed)
+      expect(File.binread(@legacy_contract.fetch(:manifest_path))).to eq(@legacy_manifest)
+      scheduler = Legion::JSON.load(File.binread(File.join(@root, 'growth-scheduler.json')))
+      closure = scheduler.fetch(:history).find { |row| row[:weakness_id] == @legacy_contract[:weakness_id] }
+      expect(closure.fetch(:disposition)).to include(status: 'closed', reason: 'continuation_rejected')
     end
   end
 end

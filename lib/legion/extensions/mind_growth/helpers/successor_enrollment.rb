@@ -434,6 +434,7 @@ module Legion
             context[:request][:selected_baseline] = descriptor.fetch(:reference) if descriptor
             feedback = target(role: :feedback, control: manifest.fetch(:feedback))
             feedback[:cases] = sealed_cases(rows: manifest.fetch(:cases))
+            feedback[:input_comparison] = manifest.fetch(:input_comparison).slice(:mechanism) if manifest.dig(:input_comparison, :mechanism)
             verify_dependencies!(request: context[:request], feedback: feedback)
             enrolled_settings(defaults: defaults, configured: configured, context: context, feedback: feedback)
           rescue KeyError, IOError, SystemCallError => e

@@ -2,6 +2,7 @@
 
 require 'legion/extensions/mind_growth/contract/templates/pinned_materials'
 require 'legion/extensions/mind_growth/contract/templates/codegen_sibling'
+require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_literals'
 
 module Legion
   module Extensions
@@ -18,7 +19,8 @@ module Legion
           # registered here only when their DEFINITION is complete: all
           # source pins, grounding, causal evidence, and transfer cases
           # must be real sha256 strings, never placeholders.
-          BUILDERS = [Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling].freeze
+          BUILDERS = [Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling,
+                      Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingLiterals].freeze
 
           ENTRIES = begin
             entries = BUILDERS.map do |builder|

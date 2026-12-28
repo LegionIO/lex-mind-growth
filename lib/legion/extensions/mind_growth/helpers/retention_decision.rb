@@ -55,20 +55,10 @@ module Legion
               end
               return { success: true, status: :already_recorded, **existing } if existing
 
-              # Drive one confirmation slot per tick; return :pending when
-              # advance itself reports pending or the read shows incomplete
-              # progress (not a terminal failed slot).
-              require 'legion/extensions/mind_growth/helpers/successor_confirmation'
-              confirmation = Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.new(root: root_path)
-              advanced = confirmation.advance(parent: parent, enrollment: enrollment)
-              return { success: true, status: :pending, reason: :confirmation_in_progress } if advanced.is_a?(Hash) && advanced[:status].to_s == 'pending'
+              confirmation = confirmation_verdict(root: root_path, parent: parent, enrollment: enrollment)
+              return confirmation unless confirmation[:verdict]
 
-              panel = confirmation.read(parent: parent, enrollment: enrollment)
-              return { success: true, status: :pending, reason: :confirmation_in_progress } unless terminal_panel?(panel)
-
-              # Freeze verdict from terminal native evidence
-              verdict = freeze_or_read_verdict(root: root_path, parent: parent, enrollment: enrollment)
-              return rejected(:verdict_unavailable) unless verdict
+              verdict = confirmation[:verdict]
 
               materials = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.retention_materials(enrollment: enrollment)
               decision, reason = decide(verdict: verdict, rule: materials.fetch(:rule))
@@ -251,6 +241,28 @@ module Legion
                 activation: activation.slice(:generation_id, :selection_id, :manifest_sha256, :verification_id),
                 confirm_use_contract: build_confirm_use_contract(activation: activation, verdict: verdict, enrollment: enrollment)
               }
+            end
+
+            # Advance one slot; only complete native evidence can freeze a verdict.
+            def confirmation_verdict(root:, parent:, enrollment:)
+              require 'legion/extensions/mind_growth/helpers/successor_confirmation'
+              confirmation = Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.new(root: root)
+              advanced = confirmation.advance(parent: parent, enrollment: enrollment)
+              return { success: true, status: :pending, reason: :confirmation_in_progress } if advanced.is_a?(Hash) && advanced[:status].to_s == 'pending'
+
+              panel = confirmation.read(parent: parent, enrollment: enrollment)
+              terminal = terminal_panel?(panel)
+              verdict = freeze_or_read_verdict(root: root, parent: parent, enrollment: enrollment) if terminal
+              return { success: true, verdict: verdict } if verdict
+
+              if advanced.is_a?(Hash) && advanced[:success] == false
+                diagnostic = advanced.slice(:status, :reason, :case_id)
+                diagnostic[:baseline] = advanced[:baseline].slice(:status, :reason, :stage) if advanced[:baseline].is_a?(Hash)
+                return rejected(advanced[:reason] || :confirmation_unavailable).merge(confirmation: diagnostic)
+              end
+              return rejected(:verdict_unavailable) if terminal
+
+              { success: true, status: :pending, reason: :confirmation_in_progress }
             end
 
             # :scored and :unavailable are always terminal.

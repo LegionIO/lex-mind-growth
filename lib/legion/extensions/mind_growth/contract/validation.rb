@@ -67,7 +67,7 @@ module Legion
             documents = reports.transform_values { |report| json_load(report.fetch(:input)) }
             before, after, restored = documents.values_at(:base, :applied, :restored)
             if fact_path == %i[evidence sibling_api]
-              appears, preserved = sibling_delta(before: before, after: after, declaration: expected_fact)
+              appears, preserved = sibling_delta(before: before, after: after, declaration: expected_fact, fixture: fixture)
             else
               appears, preserved = fact_delta(before: before, after: after, fact_path: fact_path, expected_fact: expected_fact)
             end
@@ -87,7 +87,17 @@ module Legion
             [appears, container.is_a?(Hash) && without_fact == before]
           end
 
-          def sibling_delta(before:, after:, declaration:)
+          def sibling_delta(before:, after:, declaration:, fixture:)
+            if declaration.is_a?(Hash)
+              require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
+
+              comparator = Legion::Extensions::MindGrowth::Helpers::SiblingLiteralComparisonInput
+              valid = declaration.keys.sort == %i[declaration mechanism] && declaration[:mechanism] == comparator::MECHANISM &&
+                      comparator.declaration_delta?(before: before, after: after, declaration: declaration[:declaration]) &&
+                      comparator.unavailable_literal_call?(declaration: declaration[:declaration], facts: json_load(fixture))
+              return [valid, valid]
+            end
+
             require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
 
             valid = Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput.declaration_delta?(
