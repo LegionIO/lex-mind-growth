@@ -24,7 +24,7 @@ jobs:
           "lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"69f8e8e20a75ec472e5ff09ce8447099c99199e1"},
           "lex-agentic-self":{"repository":"LegionIO/lex-agentic-self","ref":"56d9cb892f33ef4d6e18b2c245fae713af411379"},
           "lex-codegen":{"repository":"LegionIO/lex-codegen","ref":"5bf23716a2c6c1df7168ac5e53fbcd59221c614f"},
-          "lex-eval":{"repository":"LegionIO/lex-eval","ref":"17a8758338e5c6bee6c6dda61cf2b33ba1bd136c"},
+          "lex-eval":{"repository":"LegionIO/lex-eval","ref":"89cb08827c8a3fdf1dc7eac9d1c1022df8298b02"},
           "lex-exec":{"repository":"LegionIO/lex-exec","ref":"1373d63cc0cb0699b1ffbb1efb51af3f47f56deb"},
           "lex-factory":{"repository":"LegionIO/lex-factory","ref":"002a518c7127f21db98a585515cfc7813276504b"},
           "lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"},
