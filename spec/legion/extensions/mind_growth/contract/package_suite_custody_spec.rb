@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'json'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 require 'legion/extensions/mind_growth/helpers/execution_record_custody'
@@ -46,5 +47,16 @@ RSpec.describe 'growth package suite custody' do
       end
     end
     expect(failures).to be_empty, failures.join('; ')
+  end
+
+  it 'resolves every factory contract source to a real pinned companion checkout' do
+    factory = contracts.find { |c| c[:trial_id] == 'growth-factory-2ea672633ead4548' }
+    expect(factory).not_to be_nil, 'factory contract not registered'
+    expect(File.directory?(factory[:gem_root])).to be(true)
+    factory[:manifest][:input_comparison][:source_files].each do |pin|
+      path = File.join(factory[:gem_root], pin[:path])
+      expect(File.file?(path)).to be(true), "missing #{pin[:path]} under #{factory[:gem_root]}"
+      expect(Digest::SHA256.file(path).hexdigest).to eq(pin[:sha256]), "#{pin[:path]} digest drift"
+    end
   end
 end

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'fileutils'
+require 'tmpdir'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
@@ -278,8 +280,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
       expect(mind_root).to eq('/fallback')
     end
 
-    it 'raises Rejected for an unknown source root' do
-      expect { described_class.source_root(feature_set: 'factory_context_v1', fallback: nil) }.not_to raise_error
+    it 'raises Rejected when no companion checkout or installed gem provides the source root' do
+      Dir.mktmpdir('no-factory-') do |tmp|
+        stub_const("#{described_class}::PROJECT_ROOT", tmp)
+        expect { described_class.source_root(feature_set: 'factory_context_v1', fallback: nil) }
+          .to raise_error(described_class::Rejected, /unresolvable source root/)
+      end
+    end
+
+    it 'raises Rejected when the checkout directory exists without a gemspec' do
+      Dir.mktmpdir('no-gemspec-') do |tmp|
+        ci_deps = File.join(tmp, '.ci-dependencies', 'lex-factory')
+        FileUtils.mkdir_p(ci_deps)
+        stub_const("#{described_class}::PROJECT_ROOT", tmp)
+        expect { described_class.source_root(feature_set: 'factory_context_v1', fallback: nil) }
+          .to raise_error(described_class::Rejected, /unresolvable source root/)
+      end
+    end
+
+    it 'verifies every registered feature file under the resolved companion root' do
+      factory_root = described_class.source_root(feature_set: 'factory_context_v1', fallback: nil)
+      described_class.features(feature_set: 'factory_context_v1').each_value do |feature|
+        full = File.join(factory_root, feature[:path])
+        expect(File.file?(full)).to be(true), "missing registered source #{feature[:path]}"
+      end
+      expect(File.file?(File.join(factory_root, 'lex-factory.gemspec'))).to be(true)
     end
   end
 end

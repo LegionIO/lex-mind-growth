@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.94] - 2026-12-27
+
+### Fixed
+- Resolve Factory's registered source outside the development workspace. Exercise the cross-gem controls in CI with pinned Factory, Eval and Exec revisions and real native transfer isolation.
+
 ## [0.3.93] - 2026-12-27
 
 ### Fixed

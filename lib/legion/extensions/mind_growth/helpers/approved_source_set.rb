@@ -36,13 +36,7 @@ module Legion
                             owner: 'Legion::Extensions::Factory::Helpers::QualityGate', method: 'measure' }
           } }.freeze
 
-          # Cross-gem feature sets stage their sources from the checkout of the
-          # gem that owns the files, not the mind_growth root carrying the
-          # controls. The relative root is resolved lazily so requiring this
-          # file never depends on a sibling checkout existing.
-          FEATURE_SET_SOURCE_ROOTS = {
-            'factory_context_v1' => File.join(*Array.new(7, '..'), 'extensions-code', 'lex-factory')
-          }.freeze
+          PROJECT_ROOT = File.realpath('../../../../..', __dir__).freeze
 
           # The target repository is identity material for the scope pin: the
           # canary must pin the repository that owns the feature set's files.
@@ -58,13 +52,31 @@ module Legion
           def self.canonical_digest(value:) = Digest::SHA256.hexdigest(json_dump(canonical(value)))
 
           def self.source_root(feature_set:, fallback:)
-            relative = FEATURE_SET_SOURCE_ROOTS[feature_set]
-            return fallback if relative.nil?
+            name = File.basename(repository(feature_set: feature_set))
+            return fallback if name == 'lex-mind-growth'
 
-            File.realpath(File.expand_path(relative, __dir__))
-          rescue Errno::ENOENT, Errno::ENOTDIR => e
+            installed = Gem.loaded_specs[name]
+            root = installed ? File.realpath(installed.full_gem_path) : checkout_root(name: name)
+            features(feature_set: feature_set).each_value do |feature|
+              path = File.join(root, feature.fetch(:path))
+              raise Rejected, "unresolvable source root for #{feature_set}: #{path}" unless File.file?(path) && File.realpath(path) == path
+            end
+            root
+          rescue SystemCallError => e
             raise Rejected, "unresolvable source root for #{feature_set}: #{e.message}"
           end
+
+          # Like the Gemfile, keep staged CI sources isolated from workspace siblings.
+          # Installed gems use RubyGems' identity instead of an in-tree gemspec.
+          def self.checkout_root(name:)
+            companions = File.join(PROJECT_ROOT, '.ci-dependencies')
+            root = File.directory?(companions) ? File.join(companions, name) : File.expand_path("../../extensions-code/#{name}", PROJECT_ROOT)
+            gemspec = File.join(root, "#{name}.gemspec")
+            raise Rejected, "unresolvable source root for #{name}: #{root}" unless File.file?(gemspec) && File.realpath(gemspec) == gemspec
+
+            root
+          end
+          private_class_method :checkout_root
 
           def self.repository(feature_set:) = FEATURE_SET_REPOSITORIES.fetch(feature_set) { raise Rejected, 'unknown feature set' }
 
