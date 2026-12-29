@@ -14,13 +14,25 @@ module NondefaultSiblingCatalog
     value.const_set(:DEFINITION, definition.merge(id: 'sibling-protocol-fixture', feature_set: FEATURE_SET).freeze)
   end.freeze
 
-  def self.entries
-    Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries.map do |entry|
-      next entry unless entry[:feature_set] == 'codegen_sibling_v1'
+  VISIBILITY_BUILDER = Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingVisibility.dup.tap do |value|
+    definition = value.const_get(:DEFINITION, false)
+    value.send(:remove_const, :DEFINITION)
+    value.const_set(:DEFINITION, definition.merge(id: 'sibling-visibility-protocol-fixture', feature_set: FEATURE_SET).freeze)
+  end.freeze
 
-      entry.merge(id: 'sibling-protocol-fixture', feature_set: FEATURE_SET, builder: BUILDER).freeze
-    end.freeze
+  def self.entries
+    [entry(builder: BUILDER)].freeze
   end
+
+  def self.visibility_entries
+    [entry(builder: BUILDER), entry(builder: VISIBILITY_BUILDER)].freeze
+  end
+
+  def self.entry(builder:)
+    definition = builder.const_get(:DEFINITION, false)
+    definition.slice(:id, :feature_set, :repository, :features).merge(builder: builder).freeze
+  end
+  private_class_method :entry
 
   def self.worker_arguments(arguments:)
     index = arguments.index { |value| value.is_a?(String) && value.end_with?('/helpers/successor_worker.rb') }
@@ -40,7 +52,7 @@ end
 # Only this permanent regression loads a different trusted compiled catalog.
 if $PROGRAM_NAME.end_with?('/helpers/successor_worker.rb')
   catalog = Legion::Extensions::MindGrowth::Contract::TemplateCatalog
-  entries = NondefaultSiblingCatalog.entries
+  entries = NondefaultSiblingCatalog.visibility_entries
   catalog.send(:remove_const, :ENTRIES)
   catalog.const_set(:ENTRIES, entries)
   Process.singleton_class.prepend(NondefaultSiblingCatalog::ColdLaunch)

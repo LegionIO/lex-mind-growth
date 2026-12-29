@@ -211,7 +211,11 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
         policy = fixture.repair.merge(route).merge(scope: repair_scope)
         next_settings = {
           enabled: true, autonomous_build: true, base_path: next_root, canary: scope, canary_limits: fixture.limits,
-          local_adoption: fixture.manager_settings.fetch(:local_adoption).merge(retained_parent: descriptor),
+          local_adoption: fixture.manager_settings.fetch(:local_adoption).merge(
+            retained_parent: descriptor,
+            source_scopes:   { context:  fixture.manager_settings.dig(:local_adoption, :source_scopes, :context),
+                               feedback: request[:scope_sha256] }
+          ),
           local_verification: { enabled: true, input_action: 'dispatch', request: request, repair: policy, enrollment: next_enrollment, successor: nil }
         }
         host_settings = next_settings.except(:canary, :local_verification).merge(local_verification: { enrollment: nil, successor: nil })
@@ -272,10 +276,7 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
             raise 'replay rewrote the original invocation PID' unless published.dig(:binding, :input_mechanism, :prepare_verification_input, :pid) == pids.last
             raise 'artifact replay loaded the proposer into its controller' if helpers::LocalAdoption.loaded&.dig(:loaded)
 
-            independent = primary_review(root: next_root, job: next_settings, contract: contract)
-            raise 'primary review replaced the saved repair' unless independent[:generation_id] == published[:generation_id]
-            raise 'primary review ran in a producer worker' if pids.include?(independent[:primary_pid])
-
+            # ── Cold load of retained parent (before independent approval) ──
             require 'legion/extensions/mind_growth/helpers/canary'
             loaded = helpers::LocalAdoption.loaded
             unless loaded&.dig(:loaded) && loaded[:worker_store_path] == prior_root && loaded[:reference] == descriptor[:reference]
@@ -307,6 +308,22 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
             raise 'discarded retained output earned use evidence' if discarded.evidence(proposal: published, next_root: next_root)
 
             raise 'baseline archive changed during retained use' unless File.binread(fixture.baseline_manifest_path) == baseline_manifest
+
+            # ── Independent review and native adoption of approved child ──
+            independent = primary_review(root: next_root, job: next_settings, contract: contract)
+            raise 'primary review replaced the saved repair' unless independent[:generation_id] == published[:generation_id]
+            raise 'primary review ran in a producer worker' if pids.include?(independent[:primary_pid])
+            raise 'approved repair was not adopted' unless independent[:success] && independent.dig(:adoption, :success)
+
+            child_ref = independent.dig(:adoption, :reference)
+            raise 'selected child is the retained parent' if child_ref == loaded[:reference]
+            raise 'child parent linkage broken' unless independent.dig(:transition, :parent_reference) == loaded[:reference]
+            raise 'fresh job scope not used' unless independent[:scope_sha256] == next_settings.dig(:local_adoption, :source_scopes, :feedback)
+            raise 'handoff not restart_required' unless independent.dig(:handoff, :status).to_s == 'restart_required'
+            raise 'independent review loaded retained code' if independent[:proposer_loaded]
+            raise 'host-process loaded receipt changed after child adoption' unless helpers::LocalAdoption.loaded == loaded
+
+            raise 'baseline archive changed during approval' unless File.binread(fixture.baseline_manifest_path) == baseline_manifest
 
             summary = { use: use[:status], provider_calls: calls.size, delivered_revision: delivered[:revision_mark],
                         baseline_counts: proof[:counts], measurement_pid: measurement_pid, producer_pid: pids.last,

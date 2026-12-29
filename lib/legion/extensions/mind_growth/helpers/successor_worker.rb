@@ -10,6 +10,7 @@ require 'legion/json/helper'
 require 'legion/llm/helper'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
 require 'legion/extensions/mind_growth/helpers/recovery_evidence_reader'
+require 'legion/extensions/mind_growth/helpers/candidate_repair'
 
 module Legion
   module Extensions
@@ -79,7 +80,7 @@ module Legion
 
           def resume(selection:, **)
             return held(reason: :successor_restart_mismatch) if @channel
-            return held(reason: :invalid_successor_selection) unless selection.is_a?(Hash) && selection[:status].to_s == 'restart_required' &&
+            return held(reason: :invalid_successor_selection) unless selection.is_a?(Hash) && %w[active restart_required].include?(selection[:status].to_s) &&
                                                                      selection[:reference].is_a?(Hash)
 
             pins = selection.slice(:reference, :generation_id, :selection_id, :verification_id, :worker_id)
@@ -88,6 +89,12 @@ module Legion
 
           def start_episode(selection:, **)
             return held(reason: :successor_restart_mismatch) if @channel
+            if selection in { success: true, status: :restart_required, reference: nil, generation_id: nil, selection_id: nil,
+                              rolled_back_from: nil, worker_id: String, feature_set: String, source_set_sha256: String }
+              pins = selection.slice(:reference, :generation_id, :selection_id, :worker_id, :feature_set, :source_set_sha256)
+              return launch(task: { role: 'baseline', selection: pins, episode: true })
+            end
+
             unless selection.is_a?(Hash) && %w[active restart_required].include?(selection[:status].to_s) && selection[:reference].is_a?(Hash)
               return held(reason: :invalid_successor_selection)
             end
@@ -102,6 +109,9 @@ module Legion
 
             target = job.dig(:local_verification, :request, :selected_baseline)
             return held(reason: :invalid_successor_enrollment) if (role == :g1) && !(target.is_a?(Hash) && enrollment[:selected_reference] == target)
+
+            archived = archived_comparison(job: job, parent: parent, enrollment: enrollment, store: store)
+            return archived if archived
 
             task = { role: role.to_s, job: job, parent: parent.slice(:kind, :id, :record_sha256), enrollment: enrollment, store: store }
             return perform(task: task) if @channel && role == :g1
@@ -167,9 +177,32 @@ module Legion
 
           private
 
+          # A published arm belongs to its original native invocation. The
+          # existing repair reader authenticates it before any fresh launch;
+          # a reservation without a valid reply remains spent.
+          def archived_comparison(job:, parent:, enrollment:, store:)
+            id = parent[:id]
+            return unless id.is_a?(String) && id.match?(/\A[0-9a-f]{64}\z/) && store.is_a?(String)
+
+            paths = %W[repair-#{id}.json repair-attempt-#{id}.json repair-receipt-#{id}.json]
+            return unless paths.any? { |name| File.exist?(File.join(store, name)) || File.symlink?(File.join(store, name)) }
+
+            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job) do
+              Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.advance_comparison(
+                parent: parent, enrollment: enrollment, store: store
+              )
+            end
+          end
+
           def resume_active(selection:, episode:)
             require 'legion/extensions/mind_growth/helpers/growth_reactor'
             active = LocalAdoption.new.pending_selection
+            if episode && selection[:reference].nil?
+              return held(reason: :successor_restart_mismatch) unless cold_baseline?(active: active, selection: selection)
+
+              return Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle
+            end
+
             unless active[:status] == :active && active.slice(*selection.keys) == selection && LocalAdoption.loaded&.dig(:pid) == ::Process.pid
               return held(reason: :successor_restart_mismatch)
             end
@@ -184,6 +217,16 @@ module Legion
             end
 
             GrowthReactor.new(root: @root).advance(selection: active)
+          end
+
+          def cold_baseline?(active:, selection:)
+            return false unless active[:status] == :baseline && active.slice(*selection.keys) == selection
+            return false if settings.dig(:local_adoption, :retained_parent) || settings.dig(:local_verification, :request, :selected_baseline)
+            return false unless settings.dig(:local_verification, :enrollment, :package_sha256)
+
+            loaded = LocalAdoption.loaded
+            loaded && loaded[:pid] == ::Process.pid && loaded[:loaded] == false && loaded[:worker_store_path] == @root &&
+              loaded[:source_set_sha256] == selection[:source_set_sha256]
           end
 
           def propose(task:, source:)
@@ -243,17 +286,22 @@ module Legion
 
           def successor_worker_launch(task:, timeout:)
             reaped = false
-            parent, child = UNIXSocket.pair
-            pid = ::Process.spawn(worker_environment, RbConfig.ruby, File.expand_path(__FILE__), 3 => child,
-                                  unsetenv_others: true, close_others: true, in: File::NULL, pgroup: @channel.nil?)
-            child.close
+            parent = child = pid = nil
+            Thread.handle_interrupt(Interrupt => :never) do
+              parent, child = UNIXSocket.pair
+              pid = ::Process.spawn(worker_environment, RbConfig.ruby, File.expand_path(__FILE__), 3 => child,
+                                    unsetenv_others: true, close_others: true, in: File::NULL, pgroup: @channel.nil?)
+              child.close
+            end
             response, status = Timeout.timeout(timeout.fdiv(1000)) do
               wire = Channel.new(socket: parent)
               wire.write(root: @root, profile: profile, task: task, connected: (@channel || self).llm_connected?)
               [exchange(wire: wire, task: task), ::Process.wait2(pid).last]
             end
             reaped = true
-            return held(reason: :successor_worker_failed) unless successor_worker_response?(response: response, status: status, pid: pid)
+            return held(reason: status.success? ? :successor_worker_mismatch : :successor_worker_failed) unless successor_worker_response?(
+              response: response, status: status, pid: pid
+            )
 
             successor_worker_result(response: response)
           ensure
@@ -263,7 +311,10 @@ module Legion
           end
 
           def successor_worker_response?(response:, status:, pid:)
-            status.success? && response[:pid] == pid && response[:result].is_a?(Hash)
+            status.success? && response[:pid] == pid && response[:result].is_a?(Hash) &&
+              response[:symbols].is_a?(Array) && response[:symbols].all? do |key|
+                key.is_a?(String) && response[:result][key.to_sym].is_a?(String)
+              end
           end
 
           def successor_worker_result(response:)
@@ -282,7 +333,11 @@ module Legion
           rescue Errno::ESRCH => e
             handle_exception(e, level: :debug, operation: :stop_successor_worker)
           ensure
-            ::Process.wait(pid)
+            begin
+              ::Process.wait(pid)
+            rescue Errno::ECHILD => e
+              handle_exception(e, level: :debug, operation: :reap_successor_worker)
+            end
           end
 
           def exchange(wire:, task:)

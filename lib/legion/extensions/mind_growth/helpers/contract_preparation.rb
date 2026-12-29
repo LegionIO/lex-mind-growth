@@ -27,9 +27,10 @@ module Legion
           IDENTIFIER = /\A[0-9a-f]{16}\z/
           RELATIVE_PATH = %r{\A(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z}
 
-          def initialize(root:, gem_root: ValidatedContractTrial::GEM_ROOT, **)
+          def initialize(root:, gem_root: ValidatedContractTrial::GEM_ROOT, unavailable_feature_sets: [], **)
             @root = File.realpath(root)
             @gem_root = File.realpath(gem_root)
+            @unavailable_feature_sets = unavailable_feature_sets
           end
 
           def operation_targets(contracts:, **)
@@ -54,13 +55,13 @@ module Legion
           # A monitored pipeline failure is a reason to inspect dependencies,
           # not proof that a dependency failed. Reproduce the template's own
           # public contract on its exact installed parent before ranking it.
-          def diagnose(readers:, contracts: [], retained_parents: [], **)
+          def diagnose(readers:, contracts: [], retained_parents: [], triggers: nil, **)
             outcomes = readers[:review_outcomes]
-            return unless outcomes.is_a?(Hash) && outcomes[:measured] == true
+            return if triggers.nil? && !(outcomes.is_a?(Hash) && outcomes[:measured] == true)
 
             records = catalog.filter_map do |entry|
               definition = entry.fetch(:builder).const_get(:DEFINITION, false)
-              trigger = diagnostic_trigger(outcomes: outcomes, definition: definition)
+              trigger = triggers.nil? ? diagnostic_trigger(outcomes: outcomes, definition: definition) : triggers[entry.fetch(:id)]
               next unless trigger
 
               diagnose_template(entry: entry, definition: definition, trigger: trigger, contracts: contracts, retained_parents: retained_parents)
@@ -81,12 +82,14 @@ module Legion
           def reconcile(candidates:, contracts:, route:, limits:, blocked_ids: [], retained_parents: [], **)
             directory = private_directory(name: RECORD_DIRECTORY)
             records = []
-            known = contracts.map { |contract| contract.fetch(:weakness_id) } + blocked_ids
+            known = contracts.map { |contract| contract.fetch(:weakness_id) }
             File.open(File.join(directory, 'prepare.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
               raise IOError, 'invalid preparation lock' unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX)
 
               candidates.each do |weakness|
-                next unless eligible_observation?(weakness: weakness) && !known.include?(weakness[:id])
+                next unless eligible_observation?(weakness: weakness) && !blocked_ids.include?(weakness[:id])
+                break if known.include?(weakness[:id])
+
                 next if known_operation?(weakness: weakness, contracts: contracts)
 
                 record = prepare(weakness: weakness, route: route, limits: limits, directory: directory, retained_parents: retained_parents)
@@ -103,14 +106,14 @@ module Legion
           # A registered directory is not necessarily runnable. Cache negative
           # preflight by the exact package, source and policy implementation so
           # an invalid high-ranked contract yields without repeating its probes.
-          def assess_registered(contracts:, candidates:, configured:, blocked_ids: [], **)
+          def assess_registered(contracts:, candidates:, configured:, blocked_ids: [], retained_parents: [], **)
             ids = candidates.map { |candidate| candidate.fetch(:id) }
             directory = private_directory(name: RECORD_DIRECTORY)
             contracts.each_with_object({}) do |contract, dispositions|
               id = contract.fetch(:weakness_id)
               next unless ids.include?(id) && !blocked_ids.include?(id)
 
-              record = registered_preflight(contract: contract, configured: configured, directory: directory)
+              record = registered_preflight(contract: contract, configured: configured, directory: directory, retained_parents: retained_parents)
               next if record[:status].to_s == 'validated'
 
               dispositions[id] = { status: :awaiting_preparation, reason: record[:reason]&.to_sym,
@@ -218,6 +221,10 @@ module Legion
             inputs[:retained_parent] = parent[:descriptor] if parent[:descriptor]
             priors = episode_prior_recipes(entry: entry, contracts: contracts, weakness_id: id) if episode
             if episode
+              builder = entry.fetch(:builder)
+              if builder.respond_to?(:separation_priors_for_parent)
+                priors = builder.separation_priors_for_parent(role: :context, parent: source.fetch(:bytes), priors: priors)
+              end
               separation_path = Legion::Extensions::MindGrowth::Contract::FailureSeparation.instance_method(:compare).source_location.first
               inputs.merge!(failure_episode: episode, prior_recipes_sha256: digest(value: priors),
                             separation_verifier_sha256: Digest::SHA256.file(separation_path).hexdigest)
@@ -262,7 +269,8 @@ module Legion
 
           def episode_prior_recipes(entry:, contracts:, weakness_id:)
             feature = entry.fetch(:features).fetch('context')
-            matches = catalog.reject { |candidate| candidate[:id] == entry[:id] }.select do |candidate|
+            prior_entries = Legion::Extensions::MindGrowth::Contract::TemplateCatalog.predecessors(builder: entry.fetch(:builder))
+            matches = prior_entries.select do |candidate|
               candidate[:repository] == entry[:repository] && candidate.fetch(:features).fetch('context') == feature
             end
             recipes = matches.map { |candidate| candidate.fetch(:builder).const_get(:DEFINITION, false).fetch(:roles).fetch(:context) }
@@ -328,21 +336,40 @@ module Legion
             end
           end
 
-          def registered_preflight(contract:, configured:, directory:)
-            sources = ApprovedSourceSet.features(feature_set: contract[:feature_set]).values.to_h do |feature|
-              path = File.join(contract[:gem_root], feature[:path])
-              [feature[:path], File.file?(path) ? Digest::SHA256.file(path).hexdigest : nil]
+          def preflight_digests(feature_set:, root:)
+            ApprovedSourceSet.features(feature_set: feature_set).values.to_h do |feature|
+              path = File.join(root, feature[:path]) if root
+              [feature[:path], path && File.file?(path) && File.realpath(path) == path ? Digest::SHA256.file(path).hexdigest : nil]
             end
+          end
+
+          def registered_preflight(contract:, configured:, directory:, retained_parents:)
+            parent = preparation_parent(entry: contract, retained_parents: retained_parents)
+            source_root = parent&.fetch(:root) do
+              ApprovedSourceSet.source_root(feature_set: contract[:feature_set], fallback: @gem_root)
+            end
+            sources = preflight_digests(feature_set: contract[:feature_set], root: source_root)
             inputs = { schema_version: SCHEMA_VERSION, weakness_id: contract[:weakness_id],
                        package_sha256: Digest::SHA256.file(contract[:manifest_path]).hexdigest,
-                       source_digests: sources,
+                       source_digests: sources, source_root: source_root, retained_parent: parent && parent[:descriptor],
+                       contract_root: contract.fetch(:gem_root), contract_parent: contract.dig(:manifest, :retained_parent),
+                       preparation_sha256: Digest::SHA256.file(__FILE__).hexdigest,
                        enrollment_sha256: Digest::SHA256.file(File.join(__dir__, 'successor_enrollment.rb')).hexdigest,
                        validation_sha256: Digest::SHA256.file(File.join(__dir__, 'validated_contract_trial.rb')).hexdigest }
             fingerprint = digest(value: inputs)
             existing = read_record(path: File.join(directory, "#{contract[:weakness_id]}-#{fingerprint}.json"))
             return existing if existing
+            unless parent
+              return persist_record(directory: directory, fingerprint: fingerprint,
+                                    value: inputs.merge(status: :awaiting_preparation, reason: :restored_parent_unavailable))
+            end
+            unless source_root == contract[:gem_root] && parent[:descriptor] == contract.dig(:manifest, :retained_parent)
+              return persist_record(directory: directory, fingerprint: fingerprint,
+                                    value: inputs.merge(status: :awaiting_preparation, reason: :stale_parent))
+            end
 
             SuccessorEnrollment.for_contract(contract: contract, configured: configured, root: @root)
+
             gate = ValidatedContractTrial.eligible_contract(contracts: [contract], root: @root)
             unless gate[:success]
               return persist_record(directory: directory, fingerprint: fingerprint,
@@ -393,12 +420,14 @@ module Legion
 
             contracts.any? do |contract|
               target = contract.fetch(:weakness)
-              target[:owner] == owner && target[:method] == method &&
+              !target.key?(:failure_episode) && target[:owner] == owner && target[:method] == method &&
                 ['', ApprovedSourceSet.repository(feature_set: contract.fetch(:feature_set))].include?(repository)
             end
           end
 
           def preparation_parent(entry:, retained_parents:)
+            return if @unavailable_feature_sets.include?(entry[:feature_set])
+
             descriptors = retained_parents.select { |row| row[:feature_set] == entry[:feature_set] }
             return {} if descriptors.empty?
 

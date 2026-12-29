@@ -49,6 +49,23 @@ module Legion
             nil
           end
 
+          # The restoration invocation identifies the NEW rollback selection,
+          # not the original selection of the same generation. Authenticate its
+          # archived rollback edge without depending on today's active pointer.
+          def rollback_snapshot(reference:, successor_reference:, **)
+            prepare!(reading: true)
+            return unless source_set_policy?
+
+            archive = source_set_archive(reference: reference, current: false)
+            return unless archive[:selection][:rolled_back_reference] == successor_reference &&
+                          archive[:selection][:rolled_back_from] == successor_reference[:generation_id]
+
+            archive[:state]
+          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :snapshot_restored_generation)
+            nil
+          end
+
           # Resolve producer identities in their original verification contexts.
           # A new workspace must not reinterpret an absent local approval as
           # permission to replay the selected generation's spent producer job.
@@ -144,7 +161,7 @@ module Legion
 
           def source_set_authority
             @source_set_authority ||= Legion::Extensions::MindGrowth::Helpers::SourceSetAuthority.new(
-              parent_context: @retained_parent&.dig(:decision, :retained_context)
+              parent_context: @retained_parent&.fetch(:context, nil) || @retained_parent&.dig(:decision, :retained_context)
             )
           end
 
@@ -184,6 +201,8 @@ module Legion
                 source_set_reject!('The new episode verification context is unavailable') unless context
 
                 manifest[:verification_context] = context
+                ancestor = @retained_parent[:context] || @retained_parent.dig(:decision, :retained_context)
+                manifest[:parent_episode_context] = ancestor if ancestor
               end
               manifest[:generation_id] = ApprovedSourceSet.canonical_digest(value: manifest)
               id = manifest[:generation_id]
@@ -280,12 +299,14 @@ module Legion
             return unless @retained_parent
 
             parent = @retained_parent[:snapshot]
-            if state.dig(:reference, :generation_id) == parent.dig(:reference, :generation_id) &&
-               state[:source_set_sha256] == parent[:source_set_sha256]
-              return
-            end
+            return if state[:reference] == parent[:reference] && state[:source_set_sha256] == parent[:source_set_sha256]
 
-            context = pointer[:generation_id] && source_set_manifest(pointer: pointer)[:verification_context]
+            selected = if pointer[:rolled_back_reference]
+                         source_set_archive(reference: pointer[:rolled_back_reference], current: false)[:manifest]
+                       elsif pointer[:generation_id]
+                         source_set_manifest(pointer: pointer)
+                       end
+            context = selected&.[](:verification_context)
             unless context.is_a?(Hash) && context[:root] == @verification_root &&
                    context.dig(:growth, :local_adoption, :retained_parent) == @policy[:retained_parent]
               source_set_reject!('The active source belongs to another episode')
@@ -373,6 +394,7 @@ module Legion
 
           def source_set_manifest(pointer:)
             row = read_source_manifest(pointer: pointer)
+            source_set_authority.register_ancestor(context: row[:parent_episode_context]) if row.key?(:parent_episode_context)
             source_set_authority.register(verification_id: row[:verification_id], context: row[:verification_context]) if row.key?(:verification_context)
             earned = source_set_authority.verified(verification_id: pointer[:verification_id])
             source_set_reject!('Invalid immutable generation manifest') unless earned.is_a?(Hash) && row[:candidate_id] == earned.dig(:binding, :candidate_id)

@@ -221,4 +221,92 @@ RSpec.describe 'retained source lineage across episode workspaces' do
     end
     expect(Dir.glob(File.join(@store_root, '**', 'lineage.jsonl'))).to be_empty
   end
+
+  it 'authenticates a third episode through compose, select and archive with the full ancestor chain' do
+    next_context = nil
+    child = nil
+    child_snapshot = nil
+    Legion::Settings.with_overlay(extensions: { mind_growth: growth(root: @next_root) }) do
+      next_context = helpers::RetainedRepairUse.context(root: @next_root)
+      child, child_snapshot = select_control(base: @retained_snapshot, before: retained_statement, after: child_statement)
+    end
+
+    next_descriptor = { schema_version: 1, root: @next_root, store_root: @store_root,
+                        feature_set: 'mind_growth_context_v1', reference: child_snapshot[:reference],
+                        source_set_sha256: child_snapshot[:source_set_sha256] }
+    next_retained = { root: @next_root, store_root: @store_root, snapshot: child_snapshot,
+                      decision: { retained_context: next_context } }
+    allow(helpers::RetainedRepairUse).to receive(:authenticate_parent) do |descriptor:, feature_set:|
+      if descriptor == @descriptor && feature_set == 'mind_growth_context_v1'
+        @retained
+      elsif descriptor == next_descriptor && feature_set == 'mind_growth_context_v1'
+        next_retained
+      end
+    end
+
+    third_root = File.join(@store_root, 'third-episode')
+    FileUtils.mkdir_p(third_root, mode: 0o700)
+    third_statement = "data = context.merge(counterexample: @feedback, episode_mark: 'third')"
+    third_growth = growth(root: third_root).dup
+    third_growth[:local_adoption] = third_growth[:local_adoption].merge(retained_parent: next_descriptor)
+
+    Legion::Settings.with_overlay(extensions: { mind_growth: third_growth }) do
+      g3, g3_snapshot = select_control(base: child_snapshot, before: child_statement, after: third_statement)
+
+      # G3 authenticates through the full chain: G3(third) → G2(next) → G1(store)
+      expect(g3[:parent_generation_id]).to eq(child[:generation_id])
+      expect(g3[:success]).to be(true)
+      expect(g3[:status]).to eq(:selected)
+
+      # Selected manifest path is in the shared store under the right worker
+      expect(g3[:selected_manifest_path]).to start_with(File.join(@store_root, 'local-adoption', 'retained-lineage'))
+      expect(File.file?(g3[:selected_manifest_path])).to be(true)
+
+      # Current snapshot is readable
+      expect(helpers::LocalAdoption.new.snapshot(reference: g3[:reference], current: true)).to eq(g3_snapshot)
+
+      # Historical: G2's parent archive resolves to the original G1 snapshot
+      expect(helpers::LocalAdoption.new.parent_snapshot(reference: child[:reference], current: false)).to eq(@retained_snapshot)
+
+      # Manifest persists ancestor provenance for future episodes
+      manifest = Legion::JSON.load(File.binread(g3[:selected_manifest_path]))
+      expect(manifest[:parent_episode_context]).to be_a(Hash)
+      expect(manifest[:parent_episode_context][:root]).to eq(@next_root)
+      expect(manifest[:verification_context][:root]).to eq(third_root)
+    end
+  end
+
+  it 'rejects a substituted ancestor context that does not match the descriptor chain' do
+    next_context = nil
+    child_snapshot = nil
+    Legion::Settings.with_overlay(extensions: { mind_growth: growth(root: @next_root) }) do
+      next_context = helpers::RetainedRepairUse.context(root: @next_root)
+      _, child_snapshot = select_control(base: @retained_snapshot, before: retained_statement, after: child_statement)
+    end
+
+    next_descriptor = { schema_version: 1, root: @next_root, store_root: @store_root,
+                        feature_set: 'mind_growth_context_v1', reference: child_snapshot[:reference],
+                        source_set_sha256: child_snapshot[:source_set_sha256] }
+    third_root = File.join(@store_root, 'third-episode')
+    FileUtils.mkdir_p(third_root, mode: 0o700)
+    third_growth = growth(root: third_root).dup
+    third_growth[:local_adoption] = third_growth[:local_adoption].merge(retained_parent: next_descriptor)
+
+    # From the third workspace the descriptor chain expects @store_root as ancestor
+    Legion::Settings.with_overlay(extensions: { mind_growth: third_growth }) do
+      authority = helpers::SourceSetAuthority.new(parent_context: next_context)
+
+      # Substituted ancestor: @other_root does not match the expected @store_root descriptor
+      substituted = { root:   @other_root,
+                      growth: { base_path:      @other_root,
+                                local_adoption: { worker_id:   'retained-lineage',
+                                                  feature_set: 'mind_growth_context_v1' } } }
+      expect { authority.register_ancestor(context: substituted) }
+        .to raise_error(SecurityError, /does not match the authenticated descriptor/)
+
+      # Same context cannot be registered for a specific verification either
+      expect { authority.register(verification_id: 'a' * 64, context: substituted) }
+        .to raise_error(SecurityError, /outside the approved ancestry/)
+    end
+  end
 end

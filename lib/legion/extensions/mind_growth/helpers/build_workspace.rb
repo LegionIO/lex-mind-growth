@@ -46,6 +46,28 @@ module Legion
             { success: false, error: :invalid_base_path }
           end
 
+          # Only the configured preparation workspace may be created. Its
+          # parent owns the validated-* trial directories and must be private.
+          def preparation_root
+            configured = settings[:base_path]
+            return { success: false, error: :base_path_required } unless configured.is_a?(String) && configured.start_with?('/')
+
+            root = Pathname.new(configured).realdirpath
+            parent = root.parent
+            return { success: false, error: :invalid_base_path } unless root.to_s == configured && parent.owned? && parent.stat.mode.nobits?(0o077)
+
+            working_tree = Pathname.pwd.realpath.ascend.find { |dir| dir.join('.git').exist? } || Pathname.pwd.realpath
+            return { success: false, error: :base_path_in_working_tree } if root.ascend.include?(working_tree)
+
+            root.mkdir(0o700) unless root.exist?
+            return { success: false, error: :invalid_base_path } unless root.owned? && root.stat.mode.nobits?(0o077) && !root.symlink?
+
+            resolve
+          rescue SystemCallError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :provision_growth_workspace)
+            { success: false, error: :invalid_base_path }
+          end
+
           def prepare(proposal:, base_path: nil, writing: false, require_review: false, **)
             @proposal = nil
             @writing = writing

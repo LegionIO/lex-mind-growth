@@ -108,6 +108,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     expect(File.binread(@held_path)).to eq(@original_hold)
   end
 
+  it 'does not prepare on installed bytes when a prior rollback cannot be authenticated' do
+    family = 'codegen_sibling_v1'
+    feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: family).fetch('context')
+    finding = { runner_class: feature[:owner], function: feature[:method], failures: 3, evidence_ids: %w[first second] }
+    readers = { review_outcomes: { measured: true, checks: [finding] } }
+    candidates = scheduler.observations(job: job, held: held, readers: readers)
+    preparation = described_class.new(root: @root, unavailable_feature_sets: [family])
+
+    result = preparation.reconcile(candidates: candidates, contracts: [], route: route, limits: limits)
+    expect(result.fetch(:records).first).to include(status: :awaiting_preparation, reason: :retained_parent_unavailable)
+    expect(result.fetch(:contracts)).to be_empty
+    expect(File).not_to exist(File.join(@root, 'prepared-contracts'))
+  end
+
   it 'yields contradictory packages before reserving a valid nondefault historical fixture' do
     failures = { 'factory_context_v1' => 4, 'mind_growth_context_v2' => 3, 'mind_growth_context_v3' => 2 }
     contracts = registry.registered_contracts.select { |contract| failures.key?(contract[:feature_set]) }
@@ -141,5 +155,107 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     expect(repeated).to eq(dispositions)
     expect(File.binread(@held_path)).to eq(@original_hold)
     expect(Dir.glob(File.join(@root, '**', 'repair-*.json'))).to eq([])
+  end
+
+  it 'does not suppress an unspent four-part original when a distinct five-part episode exists for the same owner' do
+    sibling_def = Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling::DEFINITION
+    feature = sibling_def.fetch(:features).fetch('context')
+    episode_weakness = { owner: feature[:owner], method: feature[:method], failure_episode: 'heredoc_pseudo_declaration_v1' }
+    episode_contract = { weakness_id: 'episode00000001', feature_set: 'codegen_sibling_v1', weakness: episode_weakness }
+    trigger = { runner_class: feature[:owner], function: feature[:method], failures: 2, evidence_ids: ['a' * 64, 'b' * 64] }
+    readers = { review_outcomes: { measured: true, checks: [trigger] } }
+    candidates = scheduler.observations(job: job, held: held, readers: readers)
+    original = candidates.find { |c| c[:identity].size == 4 && c[:identity][1] == feature[:owner] }
+    expect(original).not_to be_nil
+
+    preparation = described_class.new(root: @root)
+    result = preparation.reconcile(candidates: [original], contracts: [episode_contract], route: route, limits: limits)
+    expect(result).to include(success: true)
+    expect(result.fetch(:records).first).to include(weakness_id: original[:id])
+    expect(result.fetch(:records).first[:reason]).not_to eq(:independent_template_required)
+    expect(File.binread(@held_path)).to eq(@original_hold)
+  end
+
+  it 'stops preparation when a registered eligible contract is encountered in rank order' do
+    feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: 'codegen_sibling_v1').fetch('context')
+    trigger = { runner_class: feature[:owner], function: feature[:method], failures: 3, evidence_ids: ['c' * 64, 'd' * 64] }
+    readers = { review_outcomes: { measured: true, checks: [trigger] } }
+    candidates = scheduler.observations(job: job, held: held, readers: readers)
+    registered = candidates.find { |c| c[:identity].size == 4 && c[:identity][1] == feature[:owner] }
+    expect(registered).not_to be_nil
+
+    change_row = finding(number: 99)
+    lower_candidates = observations(row: change_row)
+    expect(lower_candidates).not_to be_empty
+
+    known_contract = { weakness_id: registered[:id], feature_set: 'codegen_sibling_v1',
+                       weakness: { owner: feature[:owner], method: feature[:method] } }
+    combined = [registered] + lower_candidates
+    preparation = described_class.new(root: @root)
+    result = preparation.reconcile(candidates: combined, contracts: [known_contract], route: route, limits: limits)
+    expect(result).to include(success: true)
+    expect(result.fetch(:records)).to be_empty
+    expect(File).not_to exist(File.join(@root, 'prepared-contracts'))
+    expect(File.binread(@held_path)).to eq(@original_hold)
+  end
+
+  it 'returns a durable refusal when parent features are unavailable during registered preflight' do
+    contracts = registry.registered_contracts
+    runnable = contracts.find { |contract| contract[:feature_set] == 'mind_growth_context_v3' }
+    expect(runnable).not_to be_nil
+    candidates = [{ id: runnable.fetch(:weakness_id) }]
+    configured = { enabled: true, autonomous_build: true, local_verification: { input_action: 'preview' } }
+    preparation = described_class.new(root: @root, unavailable_feature_sets: [runnable[:feature_set]])
+    dispositions = preparation.assess_registered(contracts: [runnable], candidates: candidates, configured: configured)
+    expect(dispositions.fetch(runnable[:weakness_id])).to include(status: :awaiting_preparation, reason: :restored_parent_unavailable)
+    expect(dispositions.dig(runnable[:weakness_id], :reference, :id)).to match(/\A[0-9a-f]{64}\z/)
+    repeated = described_class.new(root: @root, unavailable_feature_sets: [runnable[:feature_set]])
+                              .assess_registered(contracts: [runnable], candidates: candidates, configured: configured)
+    expect(repeated).to eq(dispositions)
+    expect(File.binread(@held_path)).to eq(@original_hold)
+  end
+
+  it 'does not enroll a package prepared against a different implementation tree' do
+    original = registry.registered_contracts.find { |contract| contract[:feature_set] == 'mind_growth_context_v3' }
+    historical = original.merge(gem_root: @root)
+    id = original.fetch(:weakness_id)
+    result = described_class.new(root: @root).assess_registered(contracts: [historical], candidates: [{ id: id }], configured: {})
+
+    expect(result.fetch(id)).to include(status: :awaiting_preparation, reason: :stale_parent)
+    expect(File).not_to exist(File.join(@root, "growth-contract-validation-#{id}.json"))
+  end
+
+  it 'skips blocked candidates and yields past them to eligible lower-ranked work' do
+    feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: 'codegen_sibling_v1').fetch('context')
+    trigger = { runner_class: feature[:owner], function: feature[:method], failures: 5, evidence_ids: ['e' * 64] }
+    readers = { review_outcomes: { measured: true, checks: [trigger] } }
+    candidates = scheduler.observations(job: job, held: held, readers: readers)
+    higher = candidates.find { |c| c[:identity].size == 4 && c[:identity][1] == feature[:owner] }
+    expect(higher).not_to be_nil
+
+    lower_row = finding(number: 50)
+    lower_candidates = observations(row: lower_row)
+    expect(lower_candidates).not_to be_empty
+
+    combined = [higher] + lower_candidates
+    blocked = [higher[:id]]
+    preparation = described_class.new(root: @root)
+    result = preparation.reconcile(candidates: combined, contracts: [], route: route, limits: limits, blocked_ids: blocked)
+    expect(result).to include(success: true)
+    expect(result.fetch(:records)).not_to be_empty
+    expect(result[:records].first[:weakness_id]).to eq(lower_candidates.first[:id])
+    expect(File.binread(@held_path)).to eq(@original_hold)
+  end
+
+  it 'reproduces a dependency fault on the installed parent from a carried native wakeup alone' do
+    preparation = described_class.new(root: @root)
+    entry = Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling::DEFINITION
+    trigger = entry.fetch(:diagnostic_triggers).first.merge(failures: 2, evidence_ids: ['a' * 64], carried: true)
+    expect(preparation.diagnose(readers: {}, triggers: { 'nonexistent-template-id' => trigger })).to be_nil
+    result = preparation.diagnose(readers: {}, triggers: { entry.fetch(:id) => trigger })
+    feature = entry.fetch(:features).fetch('context')
+    expect(result.fetch(:checks)).to contain_exactly(include(runner_class: feature[:owner], function: feature[:method], repository: entry[:repository]))
+    expect(result.fetch(:diagnostics)).to contain_exactly(include(status: :reproduced))
+    expect(File.binread(@held_path)).to eq(@original_hold)
   end
 end

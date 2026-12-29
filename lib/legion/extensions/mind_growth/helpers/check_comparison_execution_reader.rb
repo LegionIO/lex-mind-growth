@@ -73,7 +73,7 @@ module Legion
             native = native_proposal(root: root, reference: reference)
             return unless native && admitted?(native: native, parent: parent, arm: reference[:arm_id])
 
-            yield native[:proposal][:binding] if block_given?
+            yield native[:proposal][:binding], native[:proposal][:native_metadata] if block_given?
             source = native[:proposal][:candidate_sources].values.first
             proof = generation_proof(native: native, reference: reference)
             projection(source: source, row: row, arm: reference[:arm_id], proof: proof)

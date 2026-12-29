@@ -79,7 +79,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_change
     allow(Legion::Extensions::Synapse::Client).to receive(:new).and_return(synapse)
     allow(synapse).to receive(:workflow_reviews).and_return(success: true, checks: [route, route.except(:repository)], recoveries: [repaired])
     allow(reader).to receive(:technical_findings).and_return(success: true, findings: [red])
-    expect(growth.review_workflow).to include(checks: [route], recoveries: [repaired])
+    expect(growth.review_workflow).to include(checks: [route.merge(jobs: 2)], recoveries: [repaired.merge(jobs: 2)])
     agenda = growth.dream_agenda_items
     expect(agenda[:items].size).to eq(1)
     expect(agenda.dig(:items, 0, :content, :evidence, :changes)).to contain_exactly(include(evidence_id: red[:evidence_id]))

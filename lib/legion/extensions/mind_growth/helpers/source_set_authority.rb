@@ -9,28 +9,102 @@ module Legion
       module Helpers
         # A context locates the original verifier; it never substitutes a saved
         # approval. Every read authenticates the native record in that workspace.
+        # Ancestor contexts are accepted only when they match the descriptor
+        # chain derived from the authenticated parent context.
         class SourceSetAuthority
           def initialize(parent_context: nil, **)
             @local = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
+            @local_context = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.context(
+              root: Legion::Settings.dig(:extensions, :mind_growth, :base_path)
+            )
             @parent_context = parent_context
             @contexts = {}
+            @ancestor_contexts = []
           end
 
           def register(verification_id:, context:)
+            validate_known_context!(context: context)
             previous = @contexts[verification_id]
-            raise ArgumentError, 'Conflicting source verification contexts' if previous && previous != context
+            raise SecurityError, 'Conflicting source verification contexts' if previous && previous != context
 
             @contexts[verification_id] = context
           end
 
+          # Accept an ancestor context only if it matches the next expected
+          # descriptor in the authenticated retained-parent chain. Each
+          # accepted ancestor extends the chain for the following one.
+          def register_ancestor(context:)
+            return unless context.is_a?(Hash) && context[:root].is_a?(String)
+            return if @local_context && context[:root] == @local_context[:root]
+            return if @parent_context && context[:root] == @parent_context[:root]
+            return if @ancestor_contexts.any? { |c| c[:root] == context[:root] }
+
+            tail = @ancestor_contexts.last || @parent_context
+            descriptor = tail&.dig(:growth, :local_adoption, :retained_parent)
+            validate_ancestor_link!(context: context, descriptor: descriptor)
+            @ancestor_contexts << context
+          end
+
           def verified(verification_id:, **)
             context = @contexts[verification_id]
-            unless context
-              record = @local.verified(verification_id: verification_id)
-              return record if record || !@parent_context
+            return search_in_context(verification_id: verification_id, context: context) if context
 
-              context = @parent_context
+            record = @local.verified(verification_id: verification_id)
+            return record if record
+
+            if @parent_context
+              record = search_in_context(verification_id: verification_id, context: @parent_context)
+              return record if record
             end
+
+            found = nil
+            @ancestor_contexts.each do |ctx|
+              result = search_in_context(verification_id: verification_id, context: ctx)
+              next unless result
+              raise SecurityError, 'Ambiguous source verification authority' if found
+
+              found = result
+            end
+            found
+          end
+
+          private
+
+          # Root-based matching: the same workspace can have different settings
+          # across roles within a single pinned job, so saved verification
+          # contexts are matched by workspace root identity, not full equality.
+          def validate_known_context!(context:)
+            return if @local_context && context[:root] == @local_context[:root]
+            return if @parent_context && context[:root] == @parent_context[:root]
+            return if @ancestor_contexts.any? { |c| c[:root] == context[:root] }
+
+            raise SecurityError, 'The source verification context is outside the approved ancestry'
+          end
+
+          # The descriptor is the previous ancestor's (or parent's)
+          # :growth → :local_adoption → :retained_parent. It pins the
+          # expected root, worker, feature set, store root, and manifest
+          # selection reference. A substituted or cyclic context is rejected.
+          def validate_ancestor_link!(context:, descriptor:)
+            store = ancestor_store_root
+            ref = descriptor.is_a?(Hash) && descriptor[:reference]
+            unless descriptor.is_a?(Hash) && descriptor[:schema_version] == 1 &&
+                   descriptor[:root] == context[:root] &&
+                   context.dig(:growth, :base_path) == context[:root] &&
+                   File.realpath(context[:root]) == context[:root] &&
+                   descriptor[:feature_set] == context.dig(:growth, :local_adoption, :feature_set) &&
+                   ref.is_a?(Hash) && ref[:worker_id] == context.dig(:growth, :local_adoption, :worker_id) &&
+                   store && descriptor[:store_root] == store
+              raise SecurityError, 'The ancestor context does not match the authenticated descriptor chain'
+            end
+          end
+
+          def ancestor_store_root
+            descriptor = @parent_context&.dig(:growth, :local_adoption, :retained_parent)
+            descriptor[:store_root] if descriptor.is_a?(Hash)
+          end
+
+          def search_in_context(verification_id:, context:)
             Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.with_verification_context(context: context) do
               Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verified(verification_id: verification_id)
             end

@@ -91,6 +91,196 @@ module Legion
             nil
           end
 
+          # A restored G1 can seed another trial but never earns retained-use credit.
+          def self.authenticate_restored(root:)
+            require 'legion/extensions/mind_growth/helpers/retention_decision'
+            require 'legion/extensions/mind_growth/helpers/local_adoption'
+            decision = Legion::Extensions::MindGrowth::Helpers::RetentionDecision.read(root: root)
+            return unless decision && %w[deferred declined].include?(decision[:decision])
+
+            with_context(root: root, decision: decision) do
+              growth = decision.fetch(:retained_context).fetch(:growth)
+              enrollment = growth.fetch(:local_verification).fetch(:enrollment)
+              evidence = restored_evidence(root: root, decision: decision, enrollment: enrollment)
+              next unless evidence
+
+              recovery = evidence.fetch(:recovery)
+              rollback = recovery.fetch(:rollback)
+              # The invocation stores the post-rollback selection, not the
+              # original reference to this generation before G2 was selected.
+              rollback_ref = recovery[:restoration_reference]
+              next unless rollback_ref.is_a?(Hash) && rollback_ref[:worker_id] == growth.dig(:local_adoption, :worker_id) &&
+                          rollback_ref[:generation_id] == rollback[:generation_id] &&
+                          rollback_ref[:manifest_sha256] == rollback[:selected_manifest_sha256]
+
+              snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.rollback_snapshot(
+                reference: rollback_ref, successor_reference: recovery[:successor_reference]
+              )
+              next unless snapshot && snapshot[:reference] == rollback_ref && snapshot[:source_set_sha256] == rollback[:source_set_sha256]
+
+              store_root = growth.dig(:local_adoption, :retained_parent, :store_root) || root
+              { root: root, store_root: store_root, decision: decision, enrollment: enrollment,
+                evidence: evidence, snapshot: snapshot }
+            end
+          rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError => e
+            handle_exception(e, level: :warn, operation: :authenticate_restored_parent)
+            nil
+          end
+
+          def self.restored_evidence(root:, decision:, enrollment:)
+            recovery = Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader.authenticate(
+              root: root, artifact: decision[:recovery_artifact]
+            )
+            return unless recovery && recovery[:parent] == decision[:parent]
+
+            verdict = Legion::Extensions::MindGrowth::Helpers::TrialVerdict.read(root: root, parent: recovery[:parent], enrollment: enrollment)
+            return unless verdict && verdict[:retention_eligible] == false
+
+            return unless Legion::Extensions::MindGrowth::Helpers::RetentionDecision.matches_verdict?(
+              decision: decision, verdict: verdict
+            )
+
+            { recovery: recovery, verdict: verdict }
+          end
+          private_class_method :restored_evidence
+
+          def self.restored_descriptor(restored:)
+            snapshot = restored[:snapshot]
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(
+              schema_version: 1, kind: 'restored_g1', root: restored[:root], store_root: restored[:store_root],
+              feature_set: snapshot[:feature_set], reference: snapshot[:reference],
+              source_set_sha256: snapshot[:source_set_sha256],
+              decision_sha256: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: restored[:decision]),
+              recovery_sha256: restored[:evidence][:recovery][:recovery_sha256]
+            )
+          end
+          private_class_method :restored_descriptor
+
+          def self.restored_parent_descriptor(root:)
+            restored = authenticate_restored(root: root)
+            restored_descriptor(restored: restored) if restored
+          end
+
+          # A non-winning B comparison keeps A as the parent. Authenticate
+          # its original selection even after a later child has replaced it.
+          # Only source_root(current: true) may grant a new edit base.
+          def self.authenticate_active(root:)
+            require 'legion/extensions/mind_growth/helpers/local_adoption'
+            require 'legion/extensions/mind_growth/helpers/successor_outcome'
+            require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
+
+            terminal = read_active_terminal(root: root)
+            return unless terminal
+
+            return unless terminal in { active_context: { root: ^root } => context, active_parent: Hash => parent }
+
+            store_root = context.dig(:growth, :local_adoption, :retained_parent, :store_root) || root
+            reference = context.dig(:growth, :local_verification, :request, :selected_baseline)
+            return unless reference.is_a?(Hash) && reference[:selection_id] == terminal[:selection_id]
+
+            with_verification_context(context: context) do
+              attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
+              proof = attempt.authenticated_parent(reference: parent)
+              next unless proof && proof.dig(:request, :selected_baseline) == reference
+
+              outcome = active_outcome(root: root, parent: parent, terminal: terminal)
+              next unless outcome
+
+              snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: reference, current: false)
+              next unless snapshot && snapshot[:reference] == reference &&
+                          snapshot[:source_set_sha256] == proof.dig(:selected_baseline, :source_set_sha256)
+              next unless active_invocation?(root: root, store_root: store_root, snapshot: snapshot, outcome: outcome)
+
+              { root: root, store_root: store_root, snapshot: snapshot, outcome: outcome, context: context }
+            end
+          rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError,
+                 Legion::Extensions::MindGrowth::Lineage::ChainIntegrityError => e
+            handle_exception(e, level: :warn, operation: :authenticate_active_parent)
+            nil
+          end
+
+          def self.active_outcome(root:, parent:, terminal:)
+            outcome = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: root).terminal(parent: parent)
+            outcome if outcome[:success] == true && outcome[:status].to_s == terminal[:status] && outcome[:reason].to_s == terminal[:reason].to_s
+          end
+          private_class_method :active_outcome
+
+          def self.active_invocation?(root:, store_root:, snapshot:, outcome:)
+            reference = snapshot.fetch(:reference)
+            arm = outcome.dig(:proposals, :g1, :reference)
+            return false unless arm.is_a?(Hash) && arm[:parent] == outcome[:parent] && arm[:arm_id].to_s.match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/)
+
+            invocation = File.join(root, 'comparison-arms', arm[:arm_id], "repair-#{arm.dig(:parent, :id)}.json")
+            return false unless File.file?(invocation) && File.realpath(invocation) == invocation
+            return false unless Digest::SHA256.file(invocation).hexdigest == arm[:artifact_sha256]
+
+            ledger = Legion::Extensions::MindGrowth::Lineage::Ledger.new(path: File.join(store_root, 'lineage.jsonl'))
+            ledger.validate!
+            ledger.read.any? do |record|
+              record[:generation_id] == reference[:generation_id] && record[:base_snapshot_digest] == snapshot[:source_set_sha256] &&
+                record[:restart_proof_ref] == invocation && record[:actor] == Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome::ACTOR
+            end
+          end
+          private_class_method :active_invocation?
+
+          def self.active_descriptor(active:)
+            snapshot = active[:snapshot]
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(
+              schema_version: 1, kind: 'active_g1', root: active[:root], store_root: active[:store_root],
+              feature_set: snapshot[:feature_set], reference: snapshot[:reference],
+              source_set_sha256: snapshot[:source_set_sha256],
+              outcome_sha256: active[:outcome][:outcome_sha256]
+            )
+          end
+          private_class_method :active_descriptor
+
+          def self.active_parent_descriptor(root:)
+            active = authenticate_active(root: root)
+            active_descriptor(active: active) if active
+          end
+
+          def self.read_active_terminal(root:)
+            path = File.join(root, 'successor-terminal.json')
+            return unless File.file?(path) && File.realpath(path) == path
+
+            terminal = json_load(File.binread(path))
+            return unless terminal.is_a?(Hash) && terminal[:selection_id].is_a?(String)
+            return unless %w[tie loss].include?(terminal[:status].to_s) &&
+                          terminal[:success] == true && terminal[:promotable] == false
+
+            terminal
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_active_terminal)
+            nil
+          end
+          private_class_method :read_active_terminal
+
+          def self.authenticate_parent(descriptor:, feature_set:)
+            return unless descriptor.is_a?(Hash) && descriptor[:root].is_a?(String)
+
+            if descriptor[:kind] == 'restored_g1'
+              restored = authenticate_restored(root: descriptor[:root])
+              return unless restored && restored[:snapshot][:feature_set] == feature_set &&
+                            descriptor == restored_descriptor(restored: restored)
+
+              return restored
+            end
+
+            if descriptor[:kind] == 'active_g1'
+              active = authenticate_active(root: descriptor[:root])
+              return unless active && active[:snapshot][:feature_set] == feature_set &&
+                            descriptor == active_descriptor(active: active)
+
+              return active
+            end
+
+            retained = authenticate(root: descriptor[:root])
+            return unless retained && retained[:snapshot][:feature_set] == feature_set &&
+                          descriptor == self.descriptor(retained: retained)
+
+            retained
+          end
+
           def self.retained_evidence(root:, decision:, enrollment:)
             recovery = Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader.authenticate(
               root: root, artifact: decision[:recovery_artifact]
@@ -122,16 +312,6 @@ module Legion
             descriptor(retained: retained) if retained
           end
 
-          def self.authenticate_parent(descriptor:, feature_set:)
-            return unless descriptor.is_a?(Hash) && descriptor[:root].is_a?(String)
-
-            retained = authenticate(root: descriptor[:root])
-            return unless retained && retained[:snapshot][:feature_set] == feature_set &&
-                          descriptor == self.descriptor(retained: retained)
-
-            retained
-          end
-
           # The verified generation tree is the next edit base. The installed
           # checkout still owns the template, grounding and dependency bundle.
           def self.source_root(descriptor:, feature_set:, current:)
@@ -141,7 +321,8 @@ module Legion
             snapshot = retained.fetch(:snapshot)
             reference = snapshot.fetch(:reference)
             if current
-              active = with_context(root: retained[:root], decision: retained[:decision]) do
+              context = retained[:context] || retained.dig(:decision, :retained_context)
+              active = with_verification_context(context: context) do
                 Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: reference, current: true)
               end
               return unless active == snapshot
@@ -186,7 +367,15 @@ module Legion
           def self.inherited_root
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             parent = Legion::Settings.dig(:extensions, :mind_growth, :local_adoption, :retained_parent)
+            # A restored_g1 or active_g1 descriptor is NOT a retained winner;
+            # observation and confirm_use must not run for it.
+            return if parent.is_a?(Hash) && %w[restored_g1 active_g1].include?(parent[:kind])
+
             loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
+            # A baseline loaded in the controller has a different store from
+            # each prepared trial, but no selected implementation to consume.
+            return unless parent.is_a?(Hash) || (loaded in { loaded: true, reference: Hash, pid: Integer })
+
             root = parent.is_a?(Hash) ? parent[:root] : loaded && loaded[:worker_store_path]
             root if root.is_a?(String) && workspace[:success] && root != workspace[:path]
           end

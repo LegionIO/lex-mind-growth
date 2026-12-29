@@ -27,6 +27,15 @@ module Legion
           include Legion::Settings::Helper
           include Legion::JSON::Helper
 
+          # Pre-dispatch start failures and indeterminate reply failures are
+          # retryable at ordinary actor cadence. A spent admission with no
+          # durable reply is NOT retryable — CandidateRepair correctly
+          # returns :repair_already_attempted for those.
+          RETRYABLE_LAUNCH_REASONS = %i[
+            successor_worker_failed successor_worker_mismatch successor_worker_disabled
+            invalid_worker_timeout successor_arm_unavailable reactor_error
+          ].freeze
+
           WAKE_UP_MAP = {
             successor_not_loaded:         :cold_worker_loaded,
             successor_trial_unconfigured: :trial_configuration_ready,
@@ -50,6 +59,8 @@ module Legion
 
             loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
             terminal = read_terminal
+            @rejected_first = pending_peer?(terminal: terminal, selection: selection) ? terminal : nil
+            terminal = nil if @rejected_first
             return terminal if negative_terminal?(terminal: terminal, selection: selection)
             return held(:successor_not_loaded) unless loaded_active?(loaded: loaded, selection: selection)
 
@@ -103,7 +114,12 @@ module Legion
               next outcome if outcome[:status].to_s == 'pending'
 
               unless outcome[:promotable] == true
-                persist_terminal(outcome, selection_id: sid)
+                payload = outcome
+                if %i[tie loss].include?(outcome[:status])
+                  context = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.context(root: @root)
+                  payload = outcome.merge(active_context: context, active_parent: parent)
+                end
+                persist_terminal(payload, selection_id: sid)
                 next outcome
               end
 
@@ -114,6 +130,24 @@ module Legion
           rescue IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :compare_growth_successors)
             held(:comparison_error, error: e.message)
+          end
+
+          # Public hook: the orchestrator calls this to decide whether an
+          # active selection needs a cold worker restart before the next
+          # reactor advance. True when recovery state has already observed
+          # every PID in this process and needs a fresh cold invocation.
+          def cold_worker_required?(selection:, **)
+            loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
+            return false unless loaded_active?(loaded: loaded, selection: selection)
+
+            recovery = read_recovery_state
+            return false unless recovery.is_a?(Hash) && recovery[:terminal] != true && recovery[:status] == 'restart_required'
+
+            # Every previous observation stage has seen this PID already.
+            %i[original activation restart].any? { |key| recovery.dig(key, :pid) == ::Process.pid }
+          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :cold_worker_required)
+            false
           end
 
           # ── Outcome consumer (next-tick table) ──────────────────────────
@@ -139,34 +173,79 @@ module Legion
 
           # Release completed trials only after any winning selection is
           # authenticated. An interrupted activation still owns its slot.
-          def recorded_disposition
+          # When +selection+ is supplied, an active-g1 terminal whose
+          # selection_id does not match is rejected as stale.
+          def recorded_disposition(selection: nil)
+            decision_path = File.join(@root, Legion::Extensions::MindGrowth::Helpers::RetentionDecision::DECISION_RECEIPT)
             decision = Legion::Extensions::MindGrowth::Helpers::RetentionDecision.read(root: @root)
-            case decision&.[](:decision)
-            when 'retained'
-              descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.parent_descriptor(root: @root)
-              return unless descriptor
-
-              return { status: :closed, reason: :retained, retained_parent: descriptor,
-                       reference: { kind: 'retention_decision', id: decision[:decision_id] } }
-            when 'deferred', 'declined'
-              return { status: :closed, reason: decision[:reason],
-                       reference: { kind: 'retention_decision', id: decision[:decision_id] } }
-            end
+            return retention_disposition(decision: decision) if decision
+            return { status: :held, reason: :restored_parent_unavailable } if File.exist?(decision_path) || File.symlink?(decision_path)
 
             recovery = read_recovery_state
             terminal = recovery&.dig(:terminal) == true ? recovery : read_terminal
             return unless terminal.is_a?(Hash)
 
-            status = terminal[:status].to_s
-            closed = %w[tie loss].include?(status) && terminal[:success] == true && terminal[:promotable] == false
-            return unless closed || %w[held invalid missing terminal_rejection].include?(status)
+            return if !terminal.equal?(recovery) && pending_peer?(terminal: terminal, selection: selection)
 
             kind = terminal.equal?(recovery) ? 'successor_recovery' : 'successor_terminal'
             reference = { kind: kind, id: Digest::SHA256.hexdigest(json_dump(terminal)) }
-            { status: closed ? :closed : :held, reason: terminal[:reason] || status, reference: reference }
+            terminal_disposition(terminal: terminal, reference: reference, selection: selection)
           end
 
           private
+
+          def terminal_disposition(terminal:, reference:, selection:)
+            status = terminal[:status].to_s
+            closed = %w[tie loss].include?(status) && terminal[:success] == true && terminal[:promotable] == false
+            # An unassessed arm or a win with promotable:false is a held
+            # disposition, not merit/retention/closure.
+            unassessed = status == 'unassessed' || (status == 'win' && terminal[:promotable] == false)
+            return unless closed || unassessed || %w[held invalid missing terminal_rejection].include?(status)
+
+            return { status: :held, reason: terminal[:reason] || status, reference: reference } unless closed
+
+            closed_disposition(terminal: terminal, reference: reference, selection: selection)
+          end
+
+          def closed_disposition(terminal:, reference:, selection:)
+            active_sid = selection_id(selection: selection)
+            return { status: :held, reason: :active_selection_mismatch, reference: reference } if active_sid && terminal[:selection_id] != active_sid
+
+            descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.active_parent_descriptor(root: @root)
+            return { status: :held, reason: :restored_parent_unavailable, reference: reference } unless descriptor
+
+            { status: :closed, reason: terminal[:reason] || terminal[:status], reference: reference, retained_parent: descriptor }
+          end
+
+          def retention_disposition(decision:)
+            use = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse
+            reference = { kind: 'retention_decision', id: decision.fetch(:decision_id) }
+            if decision[:decision] == 'retained'
+              descriptor = use.parent_descriptor(root: @root)
+              return unless descriptor
+
+              return { status: :closed, reason: :retained, retained_parent: descriptor, reference: reference }
+            end
+
+            descriptor = use.restored_parent_descriptor(root: @root)
+            return { status: :held, reason: :restored_parent_unavailable, reference: reference } unless descriptor
+
+            { status: :closed, reason: decision[:reason], retained_parent: descriptor, reference: reference }
+          end
+
+          # Older workers persisted a first-arm rejection as the whole trial's
+          # terminal. Preserve it. This is a wakeup only: the selected worker
+          # must authenticate the frozen pair and G0 reply before dispatch.
+          def pending_peer?(terminal:, selection:)
+            return false unless terminal in { success: false, status: 'held', qualified: false, approved: false,
+                                              reason: String, artifact: String, generation_id: String, selection_id: String,
+                                              worker: { role: 'g0', pid: Integer } }
+            return false if selection && terminal[:selection_id] != selection[:selection_id]
+            return false if File.exist?(progress_path) || File.symlink?(progress_path) || File.symlink?(terminal_path)
+            return false unless terminal[:generation_id].match?(/\A[0-9a-f]{64}\z/) && terminal[:artifact].match?(/\Arepair-[0-9a-f]{64}\.json\z/)
+
+            File.file?(File.join(@root, 'comparison-private', 'trial.json'))
+          end
 
           def negative_terminal?(terminal:, selection:)
             terminal && terminal_matches?(terminal: terminal, selection: selection) &&
@@ -174,9 +253,23 @@ module Legion
           end
 
           # Inherited ancestry alone does not start this trial's recovery drill.
+          # An inherited context child with recursion-evidence written before G2
+          # selection must NOT enter recovery: check that the loaded transition
+          # was actually selected into this trial's feedback role, or that a
+          # real recovery state file already exists, not just ancestry.
           def recovery_started?(loaded:)
-            (loaded[:parent_generation_id] || loaded[:rolled_back_from]) &&
-              (read_recovery_state || File.file?(File.join(@root, 'recursion-evidence.json')))
+            return false unless loaded[:parent_generation_id] || loaded[:rolled_back_from]
+
+            # An explicit recovery state file is authoritative.
+            return true if read_recovery_state
+
+            # Without a recovery file, recursion-evidence alone is insufficient
+            # unless the loaded selection is an authenticated feedback transition
+            # (not merely inherited context ancestry).
+            return false unless File.file?(File.join(@root, 'recursion-evidence.json'))
+
+            selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
+            selection[:success] == true && selection[:transition_role] != 'context'
           end
 
           def advance_recovery(loaded:)
@@ -234,6 +327,10 @@ module Legion
 
             progress = read_progress
             worker = Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.new(root: @root)
+            if @rejected_first
+              return observe_remaining_peer(worker: worker, trial: trial, job: job, parent: parent, selection: selection)
+            end
+
             unless proposal_ready?(progress[:g0])
               return dispatch_role_progress(
                 worker: worker, role: :g0, trial: trial, job: job, parent: parent,
@@ -249,6 +346,28 @@ module Legion
 
             { success: true, status: :proposals_ready,
               proposals: { g0: progress[:g0], g1: progress[:g1] }, parent: progress[:parent] || parent, job: job }
+          end
+
+          # One real refusal precludes a win but is not an answer from the
+          # other proposer. Never compare, qualify for transfer or select here.
+          def observe_remaining_peer(worker:, trial:, job:, parent:, selection:)
+            comparison = Legion::Extensions::MindGrowth::Helpers::SuccessorComparison.new(root: @root, policy: trial, parent: parent)
+            response = nil
+            observation = comparison.observe_peer(terminal: @rejected_first) do |arm|
+              response = worker.advance(role: :g1, job: job, parent: parent, **arm)
+            end
+            return response.except(:generation) if response && !response[:success] && retryable_launch_failure?(result: response)
+
+            if response&.dig(:success) && observation.dig(:g1, :status) == 'proposed'
+              activation = record_activation(result: response, loaded: LocalAdoption.loaded, parent: parent)
+              observation[:g1][:activation] = activation[:activation] if activation[:success]
+              observation[:g1][:activation_refusal] = activation[:reason] unless activation[:success]
+            end
+            progress = observation.merge(parent: parent, selection_id: selection.fetch(:selection_id), promotable: false)
+            persist_progress(progress)
+            log.info "operation=observe_remaining_peer status=unassessed reason=#{observation[:reason]} " \
+                     "causal_input_change=#{observation[:causal_input_change]} controls=#{observation[:controls_rejection]}"
+            held(observation[:reason]).merge(terminal: true, promotable: false)
           end
 
           def successor_baseline(job:)
@@ -272,7 +391,17 @@ module Legion
 
             sid = selection_id(selection: selection)
             result = advance_role(worker: worker, role: role, trial: trial, job: job, parent: parent)
-            return persist_terminal(result.except(:generation), selection_id: sid) unless result[:success]
+
+            # A failed child launch or worker return is NOT terminal when no
+            # admission was consumed: the next actor tick should reconcile
+            # using the real arm archive/admission state.
+            unless result[:success]
+              return persist_terminal(result.except(:generation), selection_id: sid) if result[:terminal] == true
+              return result.except(:generation).merge(parent: parent, job: job) if retryable_launch_failure?(result: result)
+
+              persist_terminal(result.except(:generation), selection_id: sid)
+              return result.except(:generation).merge(parent: parent, job: job)
+            end
 
             projection = proposal_projection(result)
             if role == :g1
@@ -305,6 +434,13 @@ module Legion
                                                            arm[:enrollment].is_a?(Hash) && arm[:store].is_a?(String)
 
             worker.advance(role: role, job: job, parent: parent, **arm)
+          end
+
+          def retryable_launch_failure?(result:)
+            reason = result[:reason]
+            return false unless reason
+
+            RETRYABLE_LAUNCH_REASONS.include?(reason.to_sym)
           end
 
           def record_activation(result:, loaded:, parent:)
@@ -458,7 +594,10 @@ module Legion
 
             case result[:decision].to_s
             when 'deferred', 'declined'
-              { next_action: :admit_other_work, parent: :active_selection, reason: result[:reason] }
+              descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.restored_parent_descriptor(root: @root)
+              return { next_action: :yield_worker, reason: :restored_parent_unavailable, wake_up: :actor_tick } unless descriptor
+
+              { next_action: :admit_other_work, parent: :active_selection, retained_parent: descriptor, reason: result[:reason] }
             when 'retained'
               descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.parent_descriptor(root: @root)
               unless descriptor && descriptor.dig(:reference, :generation_id) == result.dig(:activation, :generation_id)
@@ -491,7 +630,15 @@ module Legion
           end
 
           def tie_loss_action(result:)
-            { next_action: :admit_other_work, parent: :active_selection, reason: result[:status] }
+            descriptor = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.active_parent_descriptor(root: @root)
+            action = { next_action: :admit_other_work, parent: :active_selection, reason: result[:status] }
+            if descriptor
+              action[:retained_parent] = descriptor
+            else
+              action[:wake_up] = :actor_tick
+              action[:reason] = :restored_parent_unavailable
+            end
+            action
           end
 
           def interrupted_action

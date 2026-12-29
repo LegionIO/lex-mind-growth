@@ -4,6 +4,7 @@ source 'https://rubygems.org'
 gemspec
 
 group :test do
+  gem 'json_schemer', '~> 2.4'
   gem 'rake'
   gem 'rspec', '~> 3.13'
   gem 'rspec_junit_formatter'

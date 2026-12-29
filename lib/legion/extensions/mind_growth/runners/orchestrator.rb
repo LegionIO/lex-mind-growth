@@ -60,8 +60,6 @@ module Legion
             local_result = run_local_growth_request(trace: trace, growth: growth)
             return local_result if local_result
 
-            return run_canary(trace: trace) unless growth[:canary].nil?
-
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
             log.debug { "operation=run_growth_cycle stage=analyze max_proposals=#{max_proposals} force=#{force}" }
@@ -130,6 +128,7 @@ module Legion
                        coverage:       profile[:overall_coverage],
                        model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
             report[:source_status] = current_growth_source
+            report[:reactor] = reactor_status if settings.dig(:local_verification, :enrollment, :job) || settings.dig(:contract_preparation, :route)
             report[:canary] = Legion::Extensions::MindGrowth::Helpers::Canary.new.run(generate: false) unless settings[:canary].nil?
             report
           end
@@ -223,6 +222,79 @@ module Legion
             source
           end
 
+          def reactor_status
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            return { available: false, reason: workspace[:error] } unless workspace[:success]
+
+            require_reactor_helpers
+            require 'legion/extensions/mind_growth/lineage/cost_behavior_observer'
+            root = workspace.fetch(:path)
+            observer = Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver.new
+            path = File.join(root, Legion::Extensions::MindGrowth::Helpers::GrowthScheduler::STATE_FILE)
+            return { available: true, controller: trial_observation(root: root, observer: observer), trials: [] } unless File.exist?(path)
+            raise IOError, 'unsafe growth scheduler state' unless File.file?(path) && File.realpath(path) == path
+
+            state = json_load(File.binread(path))
+            trials = bound_trial_observations(root: root, state: state, observer: observer)
+            summary = state.slice(:inputs, :candidates, :waiting).merge(reserved: state.dig(:reserved, :id))
+            summary[:dispositions] = state.fetch(:history, []).to_h do |row|
+              [row.fetch(:weakness_id), row.fetch(:disposition).slice(:status, :reason)]
+            end
+            { available: true, controller: trial_observation(root: root, observer: observer), scheduler: summary, trials: trials }
+          rescue IOError, SystemCallError, KeyError, ArgumentError, TypeError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :read_growth_reactor_status)
+            { available: false, reason: :reactor_status_unavailable }
+          end
+
+          def bound_trial_observations(root:, state:, observer:)
+            reference = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.origin_reference(state: state)
+            reserved = state.dig(:reserved, :id)
+            ids = state.fetch(:history, []).map { |row| row.fetch(:weakness_id) }
+            (ids << reserved).compact.uniq.filter_map do |id|
+              next unless id.is_a?(String) && id.match?(/\A[0-9a-f]{16}\z/) && reference
+
+              trial = File.join(File.dirname(root), "validated-#{id}")
+              marker = read_dispatch_marker(root: trial)
+              next unless marker && marker[:workspace] == trial && marker[:parent] == reference &&
+                          marker[:weakness_id] == id && marker.dig(:contract, :weakness_id) == id
+              next unless marker[:reservation_id] == Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reservation_id(
+                reference: reference, weakness_id: id
+              )
+
+              trial_observation(root: trial, observer: observer).merge(weakness_id: id, reserved: id == reserved)
+            end
+          end
+
+          def trial_observation(root:, observer:)
+            retention = Legion::Extensions::MindGrowth::Helpers::RetentionDecision
+            decision = retention.read(root: root)
+            gain = retention.gain_reported?(root: root)
+            observer.trial_usage(root: root).merge(retention: decision&.slice(:decision, :reason), gain: gain.slice(:reported, :reason))
+          end
+
+          # A pinned preparation route is an operator opt-in. A fresh controller
+          # owns no selected implementation and has no rejection to invent.
+          def run_contract_intake(trace:, growth:)
+            return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
+            return failure(trace, :local_adoption_disabled) unless growth.dig(:local_adoption, :enabled) == true
+            return failure(trace, :verification_disabled) unless growth.dig(:local_verification, :enabled) == true
+            return failure(trace, :repair_disabled) unless growth.dig(:local_verification, :repair, :enabled) == true
+
+            require_reactor_helpers
+            route = growth.dig(:contract_preparation, :route)
+            unless Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.pinned_route?(route: route, policy: 'enrollment_pinned_v1')
+              return failure(trace, :invalid_preparation_route)
+            end
+
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.preparation_root
+            return failure(trace, workspace[:error]) unless workspace[:success]
+
+            root = workspace.fetch(:path)
+            id = Digest::SHA256.hexdigest(json_dump(['contract_preparation', root]))
+            origin = { reason: :contract_preparation, reference: { kind: 'contract_preparation', id: id } }
+            reconcile_growth_work(trace: trace, job: nil, root: root, held: origin)
+          end
+
           # The reactor owns only orchestration. It delegates cold restart,
           # successor B production, comparison, and outcome persistence to
           # their real helpers. A baseline selection keeps the existing A path
@@ -242,6 +314,13 @@ module Legion
             selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
             return terminal_reactor_rejection(trace: trace) unless selection.is_a?(Hash)
 
+            resume_selected_growth(trace: trace, selection: selection, growth: growth, enrollment_job: enrollment_job)
+          rescue IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :error, operation: :run_growth_reactor)
+            failure(trace, :successor_reactor_error).merge(error: e.message)
+          end
+
+          def resume_selected_growth(trace:, selection:, growth:, enrollment_job:)
             status = selection[:status]&.to_sym
             return terminal_reactor_rejection(trace: trace) if status == :baseline && selection[:rolled_back_from].is_a?(String)
             return terminal_reactor_rejection(trace: trace) unless %i[baseline active restart_required].include?(status)
@@ -249,12 +328,23 @@ module Legion
 
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return failure(trace, :successor_workspace_unavailable) unless workspace[:success]
+
+            root = workspace.fetch(:path)
+            disposition = completed_root_disposition(root: root, selection: selection)
+            return reconcile_growth_work(trace: trace, job: enrollment_job, root: root, held: disposition) if disposition&.key?(:reference)
+
             return run_reactor_resume(trace: trace, growth: growth, selection: selection, root: workspace[:path]) if status == :restart_required
 
             run_reactor_active(trace: trace, growth: growth, selection: selection, root: workspace[:path])
-          rescue IOError, SystemCallError, SecurityError => e
-            handle_exception(e, level: :error, operation: :run_growth_reactor)
-            failure(trace, :successor_reactor_error).merge(error: e.message)
+          end
+
+          def completed_root_disposition(root:, selection:)
+            reactor = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root)
+            disposition = reactor.recorded_disposition(selection: selection)
+            return disposition if disposition
+            return unless File.file?(File.join(root, 'successor-recovery.json'))
+
+            Legion::Extensions::MindGrowth::Helpers::RetentionDecision.confirmation_disposition(root: root)
           end
 
           def require_reactor_helpers
@@ -267,6 +357,7 @@ module Legion
             require 'legion/extensions/mind_growth/runners/monitor'
             require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
             require 'legion/extensions/mind_growth/helpers/contract_preparation'
+            require 'legion/extensions/mind_growth/helpers/diagnostic_observations'
           end
 
           def run_reactor_baseline(trace:, job:)
@@ -281,7 +372,7 @@ module Legion
             continuation = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.continuation(
               job: job, root: workspace[:path]
             )
-            return reconcile_held_baseline(trace: trace, job: job, root: workspace[:path], held: continuation) if continuation[:status] == :held
+            return reconcile_growth_work(trace: trace, job: job, root: workspace[:path], held: continuation) if continuation[:status] == :held
 
             active_job = continuation.fetch(:job)
             Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: active_job) do
@@ -291,7 +382,7 @@ module Legion
 
           # Decisions stay scoped to the dispatch that earned them. A refused
           # child frees the slot without becoming a rejection or a fresh attempt.
-          def reconcile_held_baseline(trace:, job:, root:, held:)
+          def reconcile_growth_work(trace:, job:, root:, held:)
             readers = {
               review_outcomes: Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes,
               review_workflow: Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow,
@@ -311,32 +402,44 @@ module Legion
 
             log.info "operation=run_growth_reactor status=#{scheduler[:status]} " \
                      "weakness=#{scheduler.dig(:state, :reserved, :id)} " \
-                     "reservation_id=#{dispatch_reservation_id(state: scheduler[:state])} hold=#{held[:reason]}"
+                     "reservation_id=#{dispatch_reservation_id(state: scheduler[:state])} origin=#{held[:reason]}"
             { success: true, status: scheduler[:status], scheduler: scheduler, trace: trace }
           end
 
           def schedule_prepared_growth(trace:, job:, root:, held:, readers:)
             preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root)
             contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts + preparation.registered_contracts
-            dispositions = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
-            retained_parents = dispositions.values.filter_map { |row| row[:retained_parent] }.uniq
-            diagnostics = preparation.diagnose(readers: readers, contracts: contracts, retained_parents: retained_parents)
-            readers = readers.merge(review_diagnostics: diagnostics) if diagnostics
+            events, running = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
+            queue = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.new(
+              job: job, root: root, held: held, readers: readers, dispositions: events,
+              registered_ids: contracts.map { |contract| contract.fetch(:weakness_id) }
+            )
+            state = queue.preparation_state
+            dispositions = state.fetch(:dispositions)
             operation_targets = preparation.operation_targets(contracts: contracts)
+            triggers = capture_diagnostic_observations(root: root, readers: readers, operation_targets: operation_targets, trace: trace)
+            return [contracts, dispositions, queue.reconcile] if running.include?(state[:reserved_id]) && !dispositions.key?(state[:reserved_id])
+
+            # A saved closure still excludes the spent weakness, but only the
+            # current trial's authenticated disposition can supply source bytes.
+            unavailable = unavailable_parent_features(contracts: contracts, events: events, dispositions: dispositions)
+            if unavailable.any?
+              preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root, unavailable_feature_sets: unavailable)
+            end
+            retained_parents = (events.values + [held]).filter_map { |event| event[:retained_parent] }.uniq
+            diagnostics = if triggers
+                            preparation.diagnose(readers: readers, contracts: contracts, retained_parents: retained_parents, triggers: triggers)
+                          else
+                            { measured: false, reason: :unavailable, checks: [] }
+                          end
+            readers = readers.merge(review_diagnostics: diagnostics) if diagnostics
             candidates = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.observations(
               job: job, root: root, held: held, readers: readers, operation_targets: operation_targets
             )
-            route = settings.dig(:contract_preparation, :route)
-            route = settings.dig(:local_verification, :enrollment, :route) if route.nil?
-            prepared = preparation.reconcile(candidates: candidates, contracts: contracts,
-                                             route: route,
-                                             limits: settings[:canary_limits], blocked_ids: dispositions.keys, retained_parents: retained_parents)
-            trace[:steps] << prepared.except(:contracts).merge(step: :contract_preparation)
-            contracts = (contracts + prepared.fetch(:contracts, [])).uniq { |contract| contract[:weakness_id] }
-            readiness = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: settings,
-                                                      blocked_ids: dispositions.keys)
-            dispositions.merge!(readiness)
-            trace[:steps] << { step: :registered_contract_readiness, deferred: readiness } unless readiness.empty?
+            contracts = prepare_growth_candidates(
+              preparation: preparation, candidates: candidates, contracts: contracts,
+              dispositions: dispositions, retained_parents: retained_parents, trace: trace
+            )
             scheduler = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reconcile(
               job: job, root: root, held: held, readers: readers, dispositions: dispositions,
               registered_ids: contracts.map { |contract| contract.fetch(:weakness_id) }, operation_targets: operation_targets
@@ -344,8 +447,80 @@ module Legion
             [contracts, dispositions, scheduler]
           end
 
+          def capture_diagnostic_observations(root:, readers:, operation_targets:, trace:)
+            catalog = Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries
+            Legion::Extensions::MindGrowth::Helpers::DiagnosticObservations.new(root: root).capture(
+              readers: readers, catalog: catalog, operation_targets: operation_targets
+            )
+          rescue IOError, SystemCallError, ArgumentError, KeyError, TypeError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :capture_growth_diagnostics)
+            trace[:steps] << { step: :diagnostic_observations, status: :unavailable }
+            nil
+          end
+
+          def unavailable_parent_features(contracts:, events:, dispositions:)
+            unavailable = contracts.filter_map do |contract|
+              contract[:feature_set] if events.dig(contract[:weakness_id], :reason).to_s == 'restored_parent_unavailable'
+            end
+            dispositions.each do |id, row|
+              parent = row[:retained_parent]
+              unavailable << parent.fetch(:feature_set) if parent && parent != events.dig(id, :retained_parent)
+            end
+            unavailable
+          end
+
+          def prepare_growth_candidates(preparation:, candidates:, contracts:, dispositions:, retained_parents:, trace:)
+            route = settings.dig(:contract_preparation, :route)
+            route = settings.dig(:local_verification, :enrollment, :route) if route.nil?
+            readiness = growth_readiness(preparation: preparation, contracts: contracts, candidates: candidates,
+                                         blocked_ids: dispositions.keys, retained_parents: retained_parents)
+            dispositions.merge!(readiness)
+            prepared = preparation.reconcile(candidates: candidates, contracts: contracts, route: route,
+                                             limits: settings[:canary_limits], blocked_ids: dispositions.keys, retained_parents: retained_parents)
+            trace[:steps] << prepared.except(:contracts).merge(step: :contract_preparation)
+            registered = contracts.to_h { |contract| [contract.fetch(:weakness_id), true] }
+            # Keep a failed preflight visible when there is no dispatch marker.
+            # A new observation or corrected template can clear it next tick.
+            Array(prepared[:records]).each do |row|
+              next unless row[:status].to_s == 'awaiting_preparation'
+
+              dispositions[row.fetch(:weakness_id)] = { status: :awaiting_preparation, reason: row.fetch(:reason),
+                                                        reference: { kind: 'preparation', id: row.fetch(:record_sha256) } }
+            end
+            newly_ready = prepared.fetch(:contracts, []).reject { |contract| registered.key?(contract[:weakness_id]) }
+            contracts += newly_ready
+            readiness.merge!(growth_readiness(preparation: preparation, contracts: newly_ready, candidates: candidates,
+                                              blocked_ids: dispositions.keys, retained_parents: retained_parents))
+            dispositions.merge!(readiness)
+            trace[:steps] << { step: :registered_contract_readiness, deferred: readiness } unless readiness.empty?
+            contracts
+          end
+
+          def growth_readiness(preparation:, contracts:, candidates:, blocked_ids:, retained_parents:)
+            readiness = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: settings,
+                                                      blocked_ids: blocked_ids, retained_parents: retained_parents)
+            contracts.each do |contract|
+              id = contract[:weakness_id]
+              next if blocked_ids.include?(id) || readiness.key?(id)
+              next unless candidates.any? { |candidate| candidate[:id] == id }
+
+              authorized = settings.dig(:contract_preparation, :route) || settings.dig(:local_verification, :enrollment, :route)
+              if contract[:route] != authorized
+                readiness[id] = { status: :awaiting_preparation, reason: :preparation_route_mismatch }
+                next
+              end
+              next if Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.review_policy(
+                route: contract[:route], limit: contract.dig(:limits, :output_tokens)
+              )
+
+              readiness[id] = { status: :awaiting_preparation, reason: :unpinned_independent_review }
+            end
+            readiness
+          end
+
           def trial_dispositions(contracts:, root:, reference:)
-            contracts.each_with_object({}) do |contract, result|
+            running = []
+            dispositions = contracts.each_with_object({}) do |contract, result|
               id = contract.fetch(:weakness_id)
               path = File.join(File.dirname(root), "validated-#{id}")
               marker = read_dispatch_marker(root: path)
@@ -357,7 +532,23 @@ module Legion
 
               disposition = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.recorded_disposition(root: path)
               disposition ||= Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: path).recorded_disposition
-              result[id] = disposition if disposition
+              disposition ||= confirmation_disposition(contract: contract, root: path)
+              if disposition
+                result[id] = disposition
+              else
+                running << id
+              end
+            end
+            [dispositions, running]
+          end
+
+          def confirmation_disposition(contract:, root:)
+            return unless File.file?(File.join(root, 'successor-recovery.json'))
+
+            policy = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.for_contract(contract: contract, configured: settings, root: root)
+            job = policy.fetch(:local_verification).fetch(:enrollment).fetch(:job)
+            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job) do
+              Legion::Extensions::MindGrowth::Helpers::RetentionDecision.confirmation_disposition(root: root)
             end
           end
 
@@ -448,8 +639,8 @@ module Legion
                 request = settings[:local_verification][:request]
                 if active_job.dig(:local_verification, :enrollment)
                   selection = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
-                  if retained_parent_selected?(job: active_job, selection: selection)
-                    return run_inherited_episode(trace: trace, root: root, request: request, selection: selection)
+                  if cold_episode_required?(job: active_job, selection: selection)
+                    return run_cold_episode(trace: trace, root: root, request: request, selection: selection)
                   end
 
                   case selection[:status]&.to_sym
@@ -466,7 +657,8 @@ module Legion
                   end
                 end
 
-                return resume_dispatched_repair(trace: trace, root: root, request: request) if File.exist?(File.join(root, 'repair-dispatched.json'))
+                dispatched = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.repair_dispatch_path(root: root, request: request)
+                return resume_dispatched_repair(trace: trace, root: root, request: request) if File.exist?(dispatched)
 
                 baseline = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.run_baseline(
                   contract: enriched, request: request
@@ -482,27 +674,33 @@ module Legion
             end
           end
 
-          def retained_parent_selected?(job:, selection:)
+          def cold_episode_required?(job:, selection:)
             reference = job.dig(:local_adoption, :retained_parent, :reference)
+            # An active host can schedule an unrelated, unselected trial. It
+            # must not reuse the host's already-loaded implementation as G0.
+            return true if !reference && selection[:status] == :restart_required && selection[:reference].nil?
+
             return false unless reference
 
             reference == selection[:reference] && %w[active restart_required].include?(selection[:status].to_s)
           end
 
-          def run_inherited_episode(trace:, root:, request:, selection:)
-            evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root)
-            if File.exist?(File.join(root, 'repair-dispatched.json')) ||
+          def run_cold_episode(trace:, root:, request:, selection:)
+            trial = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial
+            evaluation_id = trial.baseline_record_id(root: root, request: request)
+            if File.exist?(trial.repair_dispatch_path(root: root, request: request)) ||
                (evaluation_id && File.exist?(File.join(root, "repair-#{evaluation_id}.json")))
               return resume_dispatched_repair(trace: trace, root: root, request: request)
             end
 
             episode = Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.new(root: root).start_episode(selection: selection)
-            trace[:steps] << episode.except(:trace).merge(step: :inherited_episode)
+            trace[:steps] << episode.except(:trace).merge(step: selection[:reference] ? :inherited_episode : :cold_baseline)
             episode.merge(episode_trace: episode[:trace], trace: trace)
           end
 
           def resume_dispatched_repair(trace:, root:, request:)
-            evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root)
+            trial = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial
+            evaluation_id = trial.baseline_record_id(root: root, request: request)
             pending = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.dispatched_repair(
               root: root, request: request, evaluation_id: evaluation_id
             )
@@ -511,7 +709,7 @@ module Legion
               return { success: false, status: :held, reason: :missing_dispatched_repair, trace: trace }
             end
 
-            write_repair_dispatch_marker unless File.exist?(File.join(root, 'repair-dispatched.json'))
+            write_repair_dispatch_marker unless File.exist?(trial.repair_dispatch_path(root: root, request: request))
             verify_native_correction(trace: trace, parent: pending[:parent], correction: pending.merge(replayed: true))
           end
 
@@ -523,9 +721,10 @@ module Legion
           end
 
           def run_reactor_active(trace:, growth:, selection:, root:)
-            result = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root).advance(
-              selection: selection
-            )
+            reactor = Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: root)
+            return run_reactor_resume(trace: trace, growth: growth, selection: selection, root: root) if reactor.cold_worker_required?(selection: selection)
+
+            result = reactor.advance(selection: selection)
             consume_successor_result(trace: trace, growth: growth, result: result, root: root, selection: selection)
           end
 
@@ -571,6 +770,9 @@ module Legion
             return approved_build_response(trace: trace) if approved_build_requested?
             return run_baseline_verification(trace: trace) if baseline_verification?
             return failure(trace, :verification_scope_required) if local_verification_requested? && growth[:canary].nil?
+
+            return run_canary(trace: trace) unless growth[:canary].nil?
+            return run_contract_intake(trace: trace, growth: growth) if growth.dig(:contract_preparation, :route)
 
             nil
           end
@@ -692,6 +894,11 @@ module Legion
             end
 
             correction = correction.except(:generation)
+            if correction[:reason] == :repair_already_attempted
+              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.hold_spent_repair(
+                root: settings[:base_path], request: settings.dig(:local_verification, :request), parent: parent
+              )
+            end
             log.info "operation=run_native_correction evaluation=#{evaluation_id} status=#{correction[:status]} reason=#{correction[:reason]}"
             unless correction[:success] == true && correction[:status].to_s == 'revision_ready'
               return verification_response(trace: trace, verification: correction, step: :local_correction)
@@ -729,6 +936,11 @@ module Legion
             log.info "operation=verify_native_correction generation=#{generation_id} status=#{verification[:status]} reason=#{verification[:reason]}"
             if verification[:reason] == :canonical_baseline_mismatch
               Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.hold_refused_review(root: settings[:base_path], verification: verification)
+            elsif verification[:success] == false && settings.dig(:local_verification, :enrollment) &&
+                  (verification[:reason] == :review_already_attempted || verification[:verification_id])
+              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.hold_spent_review(
+                root: settings[:base_path], request: settings.dig(:local_verification, :request), parent: parent, generation_id: generation_id
+              )
             end
 
             verification_response(trace: trace, verification: verification)
@@ -738,7 +950,9 @@ module Legion
             root = settings[:base_path]
             return unless root.is_a?(String) && !root.empty?
 
-            File.open(File.join(root, 'repair-dispatched.json'), 'wx', 0o600) do |f|
+            request = settings.dig(:local_verification, :request)
+            path = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.repair_dispatch_path(root: root, request: request)
+            File.open(path, 'wx', 0o600) do |f|
               f.write(json_dump({ dispatched_at: Time.now.to_i }))
             end
           rescue Errno::EEXIST => e
@@ -771,7 +985,7 @@ module Legion
 
             reserved[:reservation_id] ||
               Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.reservation_id(
-                reference: state.dig(:hold, :reference), weakness_id: reserved[:id]
+                reference: Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.origin_reference(state: state), weakness_id: reserved[:id]
               )
           end
 
@@ -783,7 +997,7 @@ module Legion
           def write_dispatch_marker(root:, state:, contract:)
             reservation_id = dispatch_reservation_id(state: state)
             marker = { schema_version: DISPATCH_MARKER_SCHEMA_VERSION, reservation_id: reservation_id,
-                       parent:       state.dig(:hold, :reference),
+                       parent:       Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.origin_reference(state: state),
                        contract:     { trial_id: contract[:trial_id], weakness_id: contract[:weakness_id],
                                        feature_set: contract[:feature_set] },
                        weakness_id:  contract[:weakness_id],
@@ -797,8 +1011,7 @@ module Legion
           rescue Errno::EEXIST => e
             handle_exception(e, level: :debug, operation: :write_dispatch_marker)
             existing = read_dispatch_marker(root: root)
-            if existing.is_a?(Hash) && existing[:reservation_id] == reservation_id &&
-               existing.dig(:contract, :weakness_id) == contract[:weakness_id]
+            if existing && existing.except(:generated_at, :marker_id) == marker.except(:generated_at, :marker_id)
               { status: :recorded, existing: true, marker: existing }
             else
               log.warn 'operation=run_validated_contract decision=hold ' \

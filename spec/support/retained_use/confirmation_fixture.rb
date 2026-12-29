@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require 'securerandom'
+require 'time'
 require 'legion/extensions/mind_growth/helpers/successor_confirmation'
 
 module Legion
@@ -70,41 +72,99 @@ module Legion
             mapping = evidence[:implementations].keys.to_h { |id| [id, CODEC.digest(value: ['fixture-confirmation', id])[0, 32]] }
             aliases = reader.send(:build_alias_record, implementations: evidence[:implementations], arm_mapping: mapping).merge(binding: binding)
             ids = reader.send(:build_trial_ids, role_mapping: aliases[:role_mapping])
-            order = materials[:cases].flat_map { |row| mapping.values.sort.map { |arm| { arm_id: arm, case_id: row[:case_id] } } }
-            trial = { binding: binding, alias_record: aliases, arm_mapping: mapping, arm_aliases: aliases[:confirmation_to_original],
-                      ids: ids, arms: mapping.values.sort, case_ids: materials[:cases].map { |row| row[:case_id] }, cases: materials[:cases], order: order }
+            parent = @winner.fetch(:parent)
+            dummy_pins = { limits: { input_bytes: 131_072 } }
+            source_sha = Digest::SHA256.hexdigest('fixture-source')
+            reset_sha = Digest::SHA256.hexdigest('fixture-reset')
+            enriched_cases = materials[:cases].map do |row|
+              row.merge(raw_source_sha256: source_sha, reset_sha256: reset_sha,
+                        common_pins: dummy_pins, prior_positive_check_ids: [],
+                        baseline: { kind: 'comparison_baseline', id: Digest::SHA256.hexdigest(row[:case_id]),
+                                    case_id: row[:case_id], parent: parent })
+            end
+            order = enriched_cases.each_with_index.flat_map do |row, index|
+              mapping.values.sort.rotate(index).map { |arm| { arm_id: arm, case_id: row[:case_id] } }
+            end
+            trial = { binding: binding, comparison_id: SecureRandom.hex(16), nonce: SecureRandom.hex(32),
+                      alias_record: aliases, arm_mapping: mapping, arm_aliases: aliases[:confirmation_to_original],
+                      ids: ids, arms: mapping.values.sort, case_ids: enriched_cases.map { |row| row[:case_id] },
+                      cases: enriched_cases, order: order,
+                      original_evidence_plan_id: evidence[:plan_id] }
             private_store = STORE.new(root: File.join(@root, 'confirmation-private'), bytes: 4_194_304)
             private_store.write(name: 'trial.json', payload: trial)
             private_store.write(name: 'alias-mapping.json', payload: aliases)
+            persist_result(reader: reader, evidence: evidence, trial: trial, private_store: private_store)
+          end
+
+          def persist_result(reader:, evidence:, trial:, private_store:)
+            ids = trial.fetch(:ids)
+            aliases = trial.fetch(:alias_record)
             public_store = STORE.new(root: File.join(@root, 'confirmation'), bytes: 4_194_304)
-            plan = public_store.write(name: 'plan.json', payload: { definition: trial.slice(:arms, :cases, :order) })
-            score = public_store.write(name: 'scorecard.json', payload: { plan_id: plan[:id], lost_prior_positives: { ids[:g1] => [] } })
-            decision = public_store.write(name: 'decision.json', payload: { plan_id: plan[:id], status: 'win' })
+            plan_definition = reader.send(:confirmation_plan, trial:  reader.send(:normalize_trial, trial: trial),
+                                                              parent: @winner.fetch(:parent))
+            plan = public_store.write(name: 'plan.json', payload: { definition:      plan_definition,
+                                                                    input_digest:    CODEC.digest(value: plan_definition),
+                                                                    frozen_at:       ::Time.now.utc.iso8601(6),
+                                                                    native_pid:      ::Process.pid,
+                                                                    reader_identity: { type: 'fixture', source_sha256: '0' * 64 } })
+            score = public_store.write(name: 'scorecard.json', payload: { plan_id: plan[:id], status: 'scored',
+                                                                          lost_prior_positives: { ids[:g1] => [] },
+                                                                          scores: trial[:arms].to_h { |arm| [arm, 20] } })
+            decision = public_store.write(name: 'decision.json', payload: { plan_id: plan[:id], scorecard_id: score[:id],
+                                                                             status: 'win', subject_arm_id: ids[:g1] })
             persist_vectors(trial: trial, aliases: aliases, private_store: private_store, public_store: public_store)
             private_store.write(name: 'result.json', payload: {
                                   status: 'scored', parent: @winner.fetch(:parent), trial_id: @enrollment.fetch(:trial_id),
                                   reference: { kind: 'successor_confirmation', id: plan[:id], record_sha256: score[:record_sha256] },
                                   implementations: reader.send(:build_implementation_identities, alias_record: aliases, evidence: evidence),
-                                  native: { plan_id: plan[:id], scorecard_id: score[:id], decision_id: decision[:id], status: 'win' }
+                                  native: { plan_id: plan[:id], scorecard_id: score[:id], decision_id: decision[:id], status: 'win' },
+                                  costs: { output_tokens: trial[:order].size, max_output_tokens: 1,
+                                           provider_calls: trial[:order].size, max_revisions: 1 },
+                                  receipt: { score:    { scorecard_id: score[:id], record_sha256: score[:record_sha256],
+                                                      scores: trial[:arms].to_h { |arm| [arm, 20] } },
+                                             decision: { decision_id: decision[:id], record_sha256: decision[:record_sha256],
+                                                         status: 'win', reason: nil } }
                                 })
           end
 
           def persist_vectors(trial:, aliases:, private_store:, public_store:)
+            arm_stores = {}
             trial[:order].each do |slot|
               key = CODEC.digest(value: slot)
+              slot_key = CODEC.digest(value: slot.slice(:arm_id, :case_id))
+              request_id = "fixture-req-#{slot_key}"
+              call_id = "fixture-call-#{slot_key}"
+              observed_at = ::Time.now.utc.iso8601(6)
+
               passed = slot[:arm_id] == trial[:ids][:g1] || trial[:case_ids].index(slot[:case_id]) < 18
               public_store.write(name: "vector-#{key}.json", payload: {
+                                   arm_id: slot[:arm_id], case_id: slot[:case_id],
                                    assessment_status: 'assessed', checks: [{ id: slot[:case_id], status: passed ? 'passed' : 'failed' }]
                                  })
               public_store.write(name: "execution-#{key}.json", payload: {
                                    proof: slot.merge(implementation_sha256: aliases[:implementation_digests].fetch(slot[:arm_id]))
                                  })
-              private_store.write(name: "conf-slot-#{key}.json", payload: {
-                                    evaluation: { status: 'assessed' }, transfer_proof: { request_id: "fixture-#{key}", observed_at: 'fixture-only' }
-                                  })
-              directory = File.join(@root, 'confirmation-arms', slot[:arm_id])
-              FileUtils.mkdir_p(directory, mode: 0o700)
-              pin(root: directory, name: "transfer-invocation-#{key}.json", bytes: Legion::JSON.dump({ metadata: { tokens: { output: 1 } } }))
+              private_store.write(name: "conf-slot-#{key}.json", payload: slot.merge(
+                evaluation:     { status: 'assessed' },
+                request_id:     request_id,
+                transfer_proof: { request_id: request_id, observed_at: observed_at,
+                                  job_ref: { pid: ::Process.pid, id: call_id },
+                                  raw_source_sha256: aliases[:implementation_digests].fetch(slot[:arm_id]),
+                                  implementation_sha256: aliases[:implementation_digests].fetch(slot[:arm_id]) }
+              ))
+              arm_store = arm_stores[slot[:arm_id]] ||= begin
+                directory = File.join(@root, 'confirmation-arms', slot[:arm_id])
+                STORE.new(root: directory, bytes: 4_194_304)
+              end
+              arm_store.write(name: "transfer-invocation-#{slot_key}.json", payload: {
+                                request_id: request_id, call_id: call_id,
+                                metadata: { request_id: request_id, tokens: { output: 1 },
+                                            routing: { provider: 'fixture' },
+                                            stop: { reason: 'end_turn' },
+                                            output_limit: { requested_max_tokens: 65_536, effective_max_tokens: 65_536 } },
+                                raw: '{}', raw_sha256: Digest::SHA256.hexdigest('{}'),
+                                observed_at: observed_at
+                              })
             end
           end
 

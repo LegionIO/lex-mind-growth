@@ -6,7 +6,7 @@ require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
-require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
+require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
 
 module Legion
@@ -95,7 +95,12 @@ module Legion
 
           def valid_successor_policy?(policy:)
             return false unless policy.is_a?(Hash) && (policy.keys - [:input_comparison]).sort == %i[canary cases repair request]
-            return false if policy.key?(:input_comparison) && policy[:input_comparison] != { mechanism: SiblingLiteralComparisonInput::MECHANISM }
+
+            if policy.key?(:input_comparison)
+              comparison = policy[:input_comparison]
+              return false unless comparison in { mechanism: String, **nil }
+              return false unless Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput.for_mechanism(mechanism: comparison[:mechanism])
+            end
 
             canary_policy?(canary: policy[:canary]) && policy[:request].is_a?(Hash) &&
               repair_policy?(repair: policy[:repair]) && policy[:cases].is_a?(Array)

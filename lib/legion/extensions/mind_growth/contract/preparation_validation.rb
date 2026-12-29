@@ -113,6 +113,9 @@ module Legion
                                               role_source_path: inputs[:role_source_path], role: role)
             return parent_check unless parent_check[:success]
 
+            evidence_check = verify_context_sibling_evidence(contract: contract, role: role, scope: inputs[:scope])
+            return evidence_check unless evidence_check[:success]
+
             coverage = verify_expected_coverage(preparation: preparation, role: role, required_checks: inputs[:required_checks])
             return coverage unless coverage[:success]
 
@@ -465,6 +468,13 @@ module Legion
             causal = preparation[:causal]
             return failure(reason: :missing_causal) unless causal.is_a?(Hash)
             return failure(reason: :causal_incomplete) unless causal_fields_present?(causal: causal)
+            if causal[:fact_path] == %w[evidence sibling_api]
+              fact = causal[:expected_fact]
+              mechanism = contract.dig(:manifest, :input_comparison, :mechanism)
+              if fact.is_a?(Hash) || mechanism
+                return failure(reason: :causal_mechanism_mismatch) unless mechanism.is_a?(String) && fact.is_a?(Hash) && fact[:mechanism] == mechanism
+              end
+            end
 
             loaded = load_causal_inputs(contract: contract, causal: causal)
             return loaded unless loaded[:success]
@@ -523,7 +533,26 @@ module Legion
                             difference_disappears: result[:difference_disappears] } }
           end
 
-          # ── Helpers ───────────────────────────────────────────────────
+          def verify_context_sibling_evidence(contract:, role:, scope:)
+            return { success: true } unless role == :context
+
+            manifest = contract.fetch(:manifest)
+            observed = manifest.dig(:context, :retained_observations_file)
+            return { success: true } unless observed || scope.key?(:sibling_evidence)
+            return failure(reason: :context_sibling_evidence_unsupported) unless observed && manifest[:retained_parent].is_a?(Hash)
+
+            path = manifest.dig(:preparation, :causal, :fixture_file, :path)
+            fixture = Legion::Extensions::MindGrowth::Contract::Author.package_file(root: contract[:package_path], path: path)
+            public_input = json_load(File.binread(fixture))
+            unless public_input in { code: String, siblings: [{ path: String, source: String, **nil }] }
+              return failure(reason: :context_sibling_evidence_malformed)
+            end
+            return failure(reason: :context_sibling_evidence_mismatch) unless scope[:sibling_evidence] == public_input.slice(:code, :siblings)
+
+            { success: true }
+          rescue Legion::JSON::ParseError, Legion::Extensions::MindGrowth::Contract::Author::Incomplete => e
+            failure(reason: :context_sibling_evidence_no_fixture, diagnostics: e.message)
+          end
 
           def failure(reason:, diagnostics: nil)
             result = { success: false, reason: reason }

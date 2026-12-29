@@ -581,11 +581,12 @@ module Legion
             root = contract.fetch(:trial_root)
             return baseline_refused(reason: :invalid_validated_baseline) unless baseline_request_matches?(contract: contract, request: request)
 
-            path = File.join(root, BASELINE_RECORD)
+            episode_id = baseline_episode_id(root: root, request: request)
+            path = baseline_marker_path(root: root, episode_id: episode_id)
             if File.exist?(path) || File.symlink?(path)
-              recorded_id = baseline_record_id(root: root)
+              recorded_id = baseline_record_id(root: root, request: request)
               return baseline_refused(reason: :invalid_validated_baseline) unless recorded_id
-            elsif Dir.each_child(root).any? { |name| name.start_with?('repair-', 'verification-', 'successor-', "#{BASELINE_RECORD}.") }
+            elsif baseline_attempted?(root: root, request: request, episode_id: episode_id)
               return baseline_refused(reason: :missing_validated_baseline)
             end
 
@@ -602,10 +603,11 @@ module Legion
             end
 
             marker = { record_id: result.fetch(:evaluation_id), assessed: true, written_at: Time.now.to_i }
+            marker[:episode_id] = episode_id if episode_id
             marker[:marker_id] = Digest::SHA256.hexdigest(json_dump(marker))
             File.open(path, 'wx', 0o400) { |file| file.write(json_dump(marker)) }
             result.merge(replayed: false)
-          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, ArgumentError, KeyError, TypeError => e
             new.handle_exception(e, level: :warn, operation: :run_validated_baseline)
             baseline_refused(reason: :invalid_validated_baseline)
           end
@@ -616,19 +618,124 @@ module Legion
               settings[:base_path] == contract[:trial_root]
           end
 
-          def self.baseline_record_id(root:, **)
-            path = File.join(root, BASELINE_RECORD)
+          def self.baseline_record_id(root:, request: nil)
+            episode_id = baseline_episode_id(root: root, request: request)
+            path = baseline_marker_path(root: root, episode_id: episode_id)
             return unless File.file?(path) && File.realpath(path) == path
 
             marker = json_load(File.binread(path))
             return unless marker.is_a?(Hash) && marker[:assessed] == true && marker[:record_id].is_a?(String) &&
                           marker[:record_id].match?(/\A[a-f0-9]{64}\z/) &&
                           Digest::SHA256.hexdigest(json_dump(marker.except(:marker_id))) == marker[:marker_id]
+            return unless marker[:episode_id] == episode_id
 
             marker[:record_id]
-          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, ArgumentError, KeyError, TypeError => e
             new.handle_exception(e, level: :warn, operation: :read_validated_baseline)
             nil
+          end
+
+          # Initial and historical jobs retain their existing dispatch path.
+          # A continuation must earn its own identity before a caller can even
+          # look for consumption; the predecessor's dispatch is never its proof.
+          def self.repair_dispatch_path(root:, request:)
+            episode_id = baseline_episode_id(root: root, request: request)
+            File.join(root, episode_id ? "repair-dispatched-#{episode_id}.json" : 'repair-dispatched.json')
+          end
+
+          def self.baseline_marker_path(root:, episode_id:)
+            File.join(root, episode_id ? "validated-baseline-#{episode_id}.json" : BASELINE_RECORD)
+          end
+
+          def self.baseline_attempted?(root:, request:, episode_id:)
+            return Dir.each_child(root).any? { |name| name.start_with?('repair-', 'verification-', 'successor-', "#{BASELINE_RECORD}.") } unless episode_id
+
+            dispatch = File.join(root, "repair-dispatched-#{episode_id}.json")
+            return true if File.exist?(dispatch) || File.symlink?(dispatch)
+
+            Dir.glob(File.join(root, 'evaluation-*.json')).any? do |path|
+              read_episode_evidence(path: path)&.dig(:binding, :request) == request
+            end
+          end
+
+          # The native reader authenticates the rejection and its original
+          # measured parent. Neither a supplied run_id nor a mutable episode
+          # marker can introduce new work without that complete chain.
+          def self.baseline_episode_id(root:, request:)
+            return unless request.is_a?(Hash) && request.key?(:rejected_history)
+
+            enrollment = settings.dig(:local_verification, :enrollment)
+            raise ArgumentError, 'invalid continuation enrollment' unless enrollment.is_a?(Hash) && settings[:base_path] == root &&
+                                                                          settings.dig(:local_verification, :request) == request
+
+            resolved = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resolve_package(
+              trial_id: request.fetch(:trial_id), enrollment: enrollment
+            )
+            manifest = resolved.fetch(:manifest)
+            allowance = manifest.dig(:limits, :max_recovery_attempts)
+            unless manifest[:trial_id] == request[:trial_id] && allowance.is_a?(Integer) && allowance.positive? &&
+                   settings.dig(:canary_limits, :max_recovery_attempts) == allowance
+              raise ArgumentError, 'continuation recovery is not enrolled'
+            end
+
+            reference = continuation_reference(root: root, request: request)
+            original_id = baseline_record_id(root: root)
+            raise ArgumentError, 'missing original continuation baseline' unless original_id
+
+            reader = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
+            original = reader.execution_evidence(kind: 'evaluation', id: original_id)
+            rejected = reader.execution_evidence(**reference.slice(:kind, :id))
+            record = read_episode_evidence(path: File.join(root, "verification-record-#{reference[:id]}.json"))
+            unless continuation_predecessor?(request: request, original: original, rejected: rejected, record: record, reference: reference)
+              raise ArgumentError, 'invalid continuation predecessor'
+            end
+
+            identity = { reference: reference, original: original.slice(:id, :record_sha256),
+                         package_sha256: Digest::SHA256.file(File.join(resolved.fetch(:package_root), 'manifest.json')).hexdigest }
+            Digest::SHA256.hexdigest(json_dump(identity))
+          end
+
+          def self.continuation_reference(root:, request:)
+            marker_path = File.join(root, Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::EPISODE_MARKER)
+            marker = read_episode_evidence(path: marker_path)
+            reference = request[:rejected_history]
+            unless reference.is_a?(Hash) && reference.keys.sort == %i[id kind record_sha256] && reference[:kind] == 'verification' &&
+                   reference.values_at(:id, :record_sha256).all? { |value| value.is_a?(String) && value.match?(/\A[a-f0-9]{64}\z/) } &&
+                   marker == { reference: reference, request: request } && request[:run_id] == "a-#{reference[:id]}"
+              raise ArgumentError, 'invalid continuation episode'
+            end
+
+            reference
+          end
+          private_class_method :continuation_reference
+
+          def self.continuation_predecessor?(request:, original:, rejected:, record:, reference:)
+            return false unless original.is_a?(Hash) && rejected.is_a?(Hash) && record.is_a?(Hash)
+            return false unless original[:classification] == 'independent_baseline' && original[:request].is_a?(Hash) &&
+                                !original[:request].key?(:rejected_history) &&
+                                request == original[:request].merge(run_id: "a-#{reference[:id]}", rejected_history: reference)
+            return false unless rejected[:record_sha256] == reference[:record_sha256] && rejected[:request] == original[:request] &&
+                                record[:verification_id] == reference[:id] &&
+                                Digest::SHA256.hexdigest(json_dump(record.except(:verification_id))) == reference[:id] &&
+                                Digest::SHA256.hexdigest(json_dump(record)) == reference[:record_sha256] &&
+                                record.dig(:binding, :admission, :parent) == { kind: 'evaluation', id: original[:id] }
+
+            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.rejected_record?(record: record)
+          end
+
+          def self.read_episode_evidence(path:)
+            return unless File.file?(path) && File.realpath(path) == path
+
+            limit = settings.fetch(:canary_limits).fetch(:input_bytes) * 8
+            File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+              next unless file.stat.file? && file.stat.nlink == 1
+
+              bytes = file.read(limit + 1)
+              raise ArgumentError, 'oversized continuation evidence' if bytes.bytesize > limit
+
+              value = json_load(bytes)
+              value if value.is_a?(Hash)
+            end
           end
 
           def self.baseline_refused(reason:)
@@ -644,6 +751,7 @@ module Legion
                     :valid_control_entry?, :read_receipt, :receipt_binding?,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
                     :verify_dependencies!, :parent_source_shas, :baseline_request_matches?, :baseline_refused
+            private :baseline_marker_path, :baseline_attempted?, :baseline_episode_id, :continuation_predecessor?, :read_episode_evidence
           end
         end
       end

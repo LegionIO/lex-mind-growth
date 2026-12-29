@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.3.107] - 2026-12-28
+
+### Added
+- Independently diagnose falsely advertised nonpublic methods in `extend self` siblings. The visibility contract protects public and explicit singleton methods, compares the real downstream request, and includes three blind transfer cases and twenty disjoint confirmation cases.
+- Requalify the selected parent's prior behavior when preparing a distinct visibility episode. Carry only observed passing obligations forward, keeping previously failed checks visible as failures.
+- Diagnose public singleton alias omissions on the same native Codegen pair. Require an actual downstream alias call, distinguish the failure from earlier episodes and freeze separate qualification, transfer and confirmation controls.
+- Allow a configured preparation route to start the ordinary scheduler without a hand-picked prior trial. Preserve cited wakeups during occupied ticks and distinguish missing readers from empty observations.
+- Report response-backed model use, token coverage and confirmed retained use through `growth_status`.
+
+### Fixed
+- Constrain structured repair proposals to the exact authorized statement texts and single-line replacement framing before generation. Indented source excerpts are not edit anchors. Stored responses and rejection decisions remain unchanged.
+- Resume the occupied scheduler slot before freezing another trial so it can inherit the verified active parent instead of stale installed sources.
+- Carry the authenticated post-rollback selection into the next episode after a decline or deferral, without awarding retained gain. An invalid decision or restoration blocks that source family.
+- Provision an explicitly enrolled controller's private directory at first startup. Run an unrelated baseline in a clean worker when the primary already loaded an active generation.
+- Include the next public reproduction on inherited visibility repairs. Pin the selected validator through the unscored baseline, changed and restored request probes instead of loading the installed validator.
+- Reconcile archived submissions and uncertain reviews without spending a second call. Keep unequal deployment revisions, effective token limits and unobserved comparison arms out of scored wins.
+- Keep a first proposer's rejection without consuming the other enrolled proposer's single submission. Authenticate the original pair, retain the observed request difference separately and prohibit scoring or promotion of an incomplete pair.
+- Distinguish a controller baseline from a retained source and report failed preflights even when the scheduler has no runnable reservation.
+- Show the allowed outer operations for mutable assignment targets separately from nested calls in the repair request. The frozen editor rules and past decisions are unchanged.
+- Surface waiting reasons and response-backed incomplete comparisons in native status without turning a change in input into a win.
+- Bind ancestor verification to its original workspace and resume cold recovery with distinct worker identities. Keep a verified G1 after a tie or loss, and keep an unmeasured confirmation refusal distinct from a loss.
+- Allow two hours for each full native macOS CI run, including both confirmation panels and their cold handoffs, without filtering the suite.
+
 ## [0.3.106] - 2026-12-28
 
 ### Added

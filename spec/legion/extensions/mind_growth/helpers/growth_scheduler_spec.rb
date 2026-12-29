@@ -289,12 +289,40 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
     expect(result[:reason]).to eq(:scheduler_state_mismatch)
   end
 
-  # --- unmeasured readers ---
+  # --- connected readers with empty results ---
 
-  it 'reports missing evidence when all readers are unmeasured' do
+  it 'reports empty backlog when all readers connected and found nothing' do
     result = reconcile(readers: empty_readers)
     expect(result[:success]).to be(false)
-    expect(result[:reason]).to eq(:missing_evidence)
+    expect(result[:reason]).to eq(:empty_backlog)
+    state = result[:report]
+    expect(state[:inputs][:review_outcomes]).to include(status: :measured_empty, measured: false)
+    expect(state[:inputs][:review_workflow]).to include(status: :measured_empty, measured: false)
+    expect(state[:inputs][:review_changes]).to include(status: :measured_empty, measured: false)
+  end
+
+  it 'classifies reader storage and data failures as unavailable, not measured-empty' do
+    %i[storage_error invalid_history conflicting_outcomes].each do |reason|
+      learning_error = { success: false, measured: false, reason: reason, invocation_count: 0, failure_count: 0, checks: [], recoveries: [] }
+      readers = { review_outcomes: learning_error, review_workflow: workflow, review_changes: changes }
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:missing_evidence), "Expected :missing_evidence for reason #{reason}"
+      state = result[:report]
+      expect(state[:inputs][:review_outcomes]).to include(status: :unavailable, reason: reason)
+    end
+  end
+
+  it 'classifies eval data_unavailable and task_results_unavailable as unavailable' do
+    %i[data_unavailable task_results_unavailable].each do |reason|
+      eval_error = { success: false, measured: false, reason: reason, checks: [], recoveries: [],
+                     references: [], eligibility: [], reference_status: reason, historical_checks: [], research: {} }
+      readers = { review_outcomes: outcomes, review_workflow: workflow, review_changes: eval_error }
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:missing_evidence)
+      expect(result[:report][:inputs][:review_changes]).to include(status: :unavailable, reason: reason)
+    end
   end
 
   # --- unknown cost ---
@@ -962,6 +990,173 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthScheduler do
       result = reconcile(readers: readers, registered_ids: nil)
       expect(result[:success]).to be(true)
       expect(result[:status]).to eq(:reserved)
+    end
+  end
+
+  # --- first-boot unseeded origin ---
+
+  describe 'first-boot unseeded origin' do
+    let(:origin_sha) { Digest::SHA256.hexdigest('contract_preparation_seed')[0, 64] }
+    let(:origin_reference) { { kind: 'contract_preparation', id: origin_sha } }
+    let(:origin_held) { { success: false, status: :held, reason: :contract_preparation, reference: origin_reference } }
+
+    it 'reserves with an explicit origin, no fabricated hold, and stable restart' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers, job_override: nil, held_override: origin_held)
+      expect(first[:success]).to be(true)
+      expect(first[:status]).to eq(:reserved)
+
+      state = first[:state]
+      expect(state).to have_key(:origin)
+      expect(state).not_to have_key(:hold)
+      expect(state[:origin][:reference]).to eq(origin_reference)
+      expect(state[:origin][:reason]).to eq(:contract_preparation)
+      expect(state).not_to have_key(:closed_identity)
+      expect(state[:reserved][:parent]).to eq(origin_reference)
+      expect(state[:reserved][:reservation_id]).to match(/\Aprep-[0-9a-f]{16}\z/)
+
+      # Restart: state matches origin, reservation stable
+      state_path = File.join(@root, described_class::STATE_FILE)
+      bytes = File.binread(state_path)
+      restart = reconcile(readers: readers, job_override: nil, held_override: origin_held)
+      expect(restart[:status]).to eq(:recorded)
+      expect(restart[:state][:reserved][:id]).to eq(state[:reserved][:id])
+      expect(File.binread(state_path)).to eq(bytes)
+    end
+
+    it 'does not exclude any enrolled identity when job is nil' do
+      # An operation matching the default v1 feature set IS eligible
+      op = technical_check(runner_class: context_feature[:owner], function: context_feature[:method],
+                           failures: 3, ids: %w[c1 c2 c3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers, job_override: nil, held_override: origin_held)
+      expect(result[:success]).to be(true)
+      expect(result[:state][:excluded_observed]).to be_empty
+    end
+
+    it 'rejects ambiguous or forged origin references' do
+      expect do
+        scheduler.origin_reference(state: { origin: { reason: :contract_preparation, reference: { kind: 'verification', id: origin_sha } } })
+      end.to raise_error(ArgumentError, /invalid contract preparation origin/)
+
+      expect do
+        scheduler.origin_reference(state: { origin: { reason: :something_else, reference: origin_reference } })
+      end.to raise_error(ArgumentError, /invalid contract preparation origin/)
+
+      expect do
+        scheduler.origin_reference(state: { origin: { reason: :contract_preparation, reference: { kind: 'contract_preparation', id: 'not-hex' } } })
+      end.to raise_error(ArgumentError, /invalid contract preparation origin/)
+
+      # Both keys present is ambiguous
+      expect do
+        scheduler.origin_reference(state: { hold: { reference: reference }, origin: { reason: :contract_preparation, reference: origin_reference } })
+      end.to raise_error(ArgumentError, /ambiguous/)
+    end
+
+    it 'reads origin_reference from either origin or hold states' do
+      origin_state = { origin: { reason: :contract_preparation, reference: origin_reference } }
+      expect(scheduler.origin_reference(state: origin_state)).to eq(origin_reference)
+
+      hold_state = { hold: { reason: :continuation_rejected, reference: reference } }
+      expect(scheduler.origin_reference(state: hold_state)).to eq(reference)
+    end
+
+    it 'preserves nonnil historical job hold schema byte-compatible' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      historical = reconcile(readers: readers)
+      expect(historical[:status]).to eq(:reserved)
+      state = historical[:state]
+      expect(state).to have_key(:hold)
+      expect(state).not_to have_key(:origin)
+      expect(state[:hold][:reference]).to eq(reference)
+      expect(state[:closed_identity]).not_to be_nil
+
+      # State file is readable and byte-compatible across restart
+      state_path = File.join(@root, described_class::STATE_FILE)
+      bytes = File.binread(state_path)
+      replay = reconcile(readers: readers)
+      expect(replay[:status]).to eq(:recorded)
+      expect(File.binread(state_path)).to eq(bytes)
+    end
+
+    it 'records origin key in history entries for nil-job closures' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      first = reconcile(readers: readers, job_override: nil, held_override: origin_held)
+      wid = first[:state][:reserved][:id]
+
+      disp = { wid => { status: :closed, reason: :qualification_failed, reference: { id: 'x' } } }
+      result = reconcile(readers: readers, job_override: nil, held_override: origin_held, dispositions: disp)
+      expect(result[:success]).to be(false)
+      state = result[:report]
+      entry = state[:history].first
+      expect(entry).to have_key(:origin)
+      expect(entry).not_to have_key(:hold)
+      expect(entry[:origin][:reference]).to eq(origin_reference)
+    end
+
+    it 'rejects a nil-job state when reloaded by a nonnil-job reconcile and vice versa' do
+      op = technical_check(runner_class: ps_owner, function: ps_method, failures: 3, ids: %w[f1 f2 f3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      # Write origin state
+      reconcile(readers: readers, job_override: nil, held_override: origin_held)
+
+      # Nonnil job cannot match it
+      result = reconcile(readers: readers)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:scheduler_state_mismatch)
+
+      # Clean and write hold state
+      File.delete(File.join(@root, described_class::STATE_FILE))
+      reconcile(readers: readers)
+
+      # Nil job cannot match it
+      result = reconcile(readers: readers, job_override: nil, held_override: origin_held)
+      expect(result[:success]).to be(false)
+      expect(result[:reason]).to eq(:scheduler_state_mismatch)
+    end
+  end
+
+  # --- technical review job counting ---
+
+  describe 'technical review job counting' do
+    it 'uses the jobs field from technical review output when present' do
+      op = technical_check(runner_class: gov_owner, function: gov_method, failures: 3, ids: %w[a1 a2 a3]).merge(jobs: 2)
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:state][:reserved][:weakness][:jobs]).to eq(2)
+    end
+
+    it 'falls back to zero jobs when technical review omits the field' do
+      op = technical_check(runner_class: gov_owner, function: gov_method, failures: 3, ids: %w[a1 a2 a3])
+      readers = { review_outcomes: outcomes(checks: [op]), review_workflow: workflow, review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:state][:reserved][:weakness][:jobs]).to eq(0)
+    end
+
+    it 'uses workflow task_ids as fallback when jobs field is absent from workflow output' do
+      wf = workflow_check(runner_class: gov_owner, function: gov_method, failures: 3, task_ids: [10, 20, 30])
+      readers = { review_outcomes: outcomes, review_workflow: workflow(checks: [wf]), review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:state][:reserved][:weakness][:jobs]).to eq(3)
+    end
+
+    it 'prefers explicit workflow jobs field over task_ids count' do
+      wf = workflow_check(runner_class: gov_owner, function: gov_method, failures: 3, task_ids: [10, 20, 30]).merge(jobs: 5)
+      readers = { review_outcomes: outcomes, review_workflow: workflow(checks: [wf]), review_changes: changes }
+
+      result = reconcile(readers: readers)
+      expect(result[:state][:reserved][:weakness][:jobs]).to eq(5)
     end
   end
 end

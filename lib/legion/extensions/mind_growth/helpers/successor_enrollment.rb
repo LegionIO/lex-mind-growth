@@ -44,6 +44,11 @@ module Legion
 
           def self.review_observed?(review:, route:, limit:)
             return false unless review in { passed: true, recommendation: 'approve', metadata: Hash => metadata }
+
+            review_receipt?(metadata: metadata, route: route, limit: limit)
+          end
+
+          def self.review_receipt?(metadata:, route:, limit:)
             return false unless metadata in { request_id: String => request, routing: Hash => actual, stop: { reason: reason },
                                              output_limit: { requested_max_tokens: ^limit, effective_max_tokens: Integer => effective },
                                              tokens: { output: Integer => output } }
@@ -164,6 +169,56 @@ module Legion
             { status: :held, reason: :successor_episode_unavailable }
           end
 
+          # Persist a held disposition when the repair admission is spent.
+          # Caller must have already observed :repair_already_attempted from
+          # CandidateRepair#advance; this guard reopens the exact native evidence
+          # under a nonblocking lock and never creates a hold when the slot is
+          # active, mismatched or already recovered.
+          def self.hold_spent_repair(root:, request:, **)
+            return unless request.is_a?(Hash)
+            return if read_episode_file(root: root, name: EPISODE_HELD)
+
+            require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+            evaluation_id = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.baseline_record_id(root: root, request: request)
+            return unless evaluation_id
+
+            require 'legion/extensions/mind_growth/helpers/candidate_repair'
+            parent = { kind: 'evaluation', id: evaluation_id }
+            evidence = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.spent_admission(parent: parent)
+            return unless evidence
+
+            persist_episode_hold(root: root, reason: :repair_return_unavailable,
+                                 reference: { kind: 'repair_admission', id: evidence[:id],
+                                              record_sha256: evidence[:record_sha256] })
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, ArgumentError, TypeError => e
+            new.handle_exception(e, level: :warn, operation: :hold_spent_repair)
+            nil
+          end
+
+          # Persist a held disposition when the independent review lock is spent
+          # or the review result is not a genuine valid refusal. Caller must have
+          # already observed :review_already_attempted from verify_repair or an
+          # uncertain review outcome. Active locks and genuine refusals are never
+          # converted to holds.
+          def self.hold_spent_review(root:, request:, parent:, generation_id:, **)
+            return unless request.is_a?(Hash) && parent.is_a?(Hash) && generation_id.is_a?(String)
+            return if read_episode_file(root: root, name: EPISODE_HELD)
+
+            require 'legion/extensions/mind_growth/helpers/candidate_verification'
+            evidence = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.spent_review(
+              parent: parent, generation_id: generation_id
+            )
+            return unless evidence
+
+            persist_episode_hold(root: root, reason: :review_return_unavailable,
+                                 reference: evidence.slice(:kind, :id).merge(
+                                   record_sha256: evidence[:lock_sha256]
+                                 ))
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, ArgumentError, TypeError => e
+            new.handle_exception(e, level: :warn, operation: :hold_spent_review)
+            nil
+          end
+
           def self.rejected_record(root:, request:)
             codec = new
             paths = Dir.glob(File.join(root, 'verification-record-*.json'))
@@ -200,15 +255,31 @@ module Legion
           end
 
           def self.rejected_record?(record:)
+            return false unless record[:classification] == 'model_generated_repair' && record[:approved] == false &&
+                                [true, false].include?(record[:qualified]) && record.dig(:execution_custody, :passed) == true &&
+                                record.dig(:candidate, :passed) == false && %w[revise reject].include?(record.dig(:candidate, :verdict))
+
             stages = record.dig(:candidate, :stages)
-            stage = stages.is_a?(Hash) && (
-              (stages.dig(:specs, :passed) == false && stages.dig(:specs, :exit_code) == 1 && !stages.key?(:llm_review)) ||
-              (stages.dig(:specs, :passed) == true && stages.dig(:llm_review, :passed) == false && !stages[:llm_review].key?(:error)) ||
-              (stages.dig(:llm_review, :passed) == true && stages.dig(:quality_gate, :pass) == false)
-            )
-            record[:classification] == 'model_generated_repair' && record[:approved] == false &&
-              [true, false].include?(record[:qualified]) && record.dig(:execution_custody, :passed) == true &&
-              record.dig(:candidate, :passed) == false && %w[revise reject].include?(record.dig(:candidate, :verdict)) && stage
+            return false unless stages.is_a?(Hash)
+            return true if stages.dig(:specs, :passed) == false && stages.dig(:specs, :exit_code) == 1 && !stages.key?(:llm_review)
+
+            rejected_review?(record: record, stages: stages)
+          end
+
+          def self.rejected_review?(record:, stages:)
+            review = stages[:llm_review]
+            return false unless review.is_a?(Hash) && !review.key?(:error)
+            return false unless (stages.dig(:specs, :passed) == true && review[:passed] == false) ||
+                                (review[:passed] == true && stages.dig(:quality_gate, :pass) == false)
+
+            # A crash after the reviewer returned must make the same decision
+            # as the live verifier. Use the recorded job, not the next tick's.
+            route = record.dig(:binding, :repair)&.slice(:provider, :instance, :model)
+            return true unless pinned_route?(route: route, policy: 'enrollment_pinned_v1')
+
+            limit = record.dig(:binding, :limits, :output_tokens)
+            review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route, limit: limit) &&
+              review_receipt?(metadata: review[:metadata], route: route, limit: limit)
           end
 
           # A repair durably rejected at persist time (e.g. :stale_repair_scope)
@@ -287,8 +358,8 @@ module Legion
           end
 
           class << self
-            private :read_episode_file, :write_episode_file, :persist_episode_hold, :rejected_record, :rejected_record?,
-                    :rejected_repair, :rejected_repair_record?, :parent_record_matches?, :valid_episode_marker?
+            private :read_episode_file, :write_episode_file, :persist_episode_hold, :rejected_record, :review_receipt?,
+                    :rejected_repair, :rejected_repair_record?, :parent_record_matches?, :valid_episode_marker?, :rejected_review?
           end
 
           # The startup job is immutable. Build the later A job from its

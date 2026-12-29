@@ -28,13 +28,15 @@ module Legion
           FEATURE_SET = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment::FEATURE_SET
           DISPOSITIONS = %i[closed held awaiting_preparation].freeze
 
-          # A reader result carrying one of these reasons could not be
-          # connected, or its data source is inactive: it is UNAVAILABLE.
-          # Any other unmeasured result is a connected reader that measured
-          # an empty backlog.
+          # Reader failures are not measurements of an empty backlog. Unknown
+          # unmeasured reasons fail closed too; only known empty observations
+          # establish that a connected reader completed its read.
+          EMPTY_REASONS = %i[insufficient_evidence observed].freeze
+          AVAILABLE_STATUSES = %i[measured measured_empty].freeze
           UNAVAILABLE_REASONS = %i[unavailable disabled learning_unavailable synapse_unavailable
-                                   eval_unavailable tenant_mismatch inactive_relationship
-                                   invalid_report].freeze
+                                   eval_unavailable tenant_mismatch inactive_relationship invalid_report
+                                   storage_error invalid_history conflicting_outcomes data_unavailable
+                                   task_results_unavailable invalid_scope].freeze
 
           def self.reconcile(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil, operation_targets: [])
             new(job: job, root: root, held: held, readers: readers, dispositions: dispositions,
@@ -54,6 +56,27 @@ module Legion
             "prep-#{Digest::SHA256.hexdigest(json_dump([reference, weakness_id]))[0, 16]}"
           end
 
+          # Both origin forms use the same reservation authority. Never choose
+          # one when a state claims both a historical hold and an unseeded origin.
+          def self.origin_reference(state:)
+            raise ArgumentError, 'ambiguous growth scheduler origin' unless state.is_a?(Hash) && (state.key?(:hold) ^ state.key?(:origin))
+
+            origin = state.fetch(state.key?(:origin) ? :origin : :hold)
+            raise ArgumentError, 'invalid growth scheduler origin' unless origin.is_a?(Hash)
+
+            if state.key?(:origin)
+              reference = origin[:reference]
+              valid = origin[:reason].to_s == 'contract_preparation' &&
+                      reference.is_a?(Hash) && reference[:kind] == 'contract_preparation' &&
+                      reference.size == 2 &&
+                      reference[:id].is_a?(String) && reference[:id].ascii_only? &&
+                      reference[:id].match?(/\A[0-9a-f]{64}\z/)
+              raise ArgumentError, 'invalid contract preparation origin' unless valid
+            end
+
+            origin[:reference]
+          end
+
           def initialize(job:, root:, held:, readers:, dispositions: {}, registered_ids: nil, operation_targets: [])
             @job = job
             @root = root
@@ -66,15 +89,21 @@ module Legion
             @operation_targets = operation_targets
           end
 
-          def preparation_candidates
-            if @root
-              @path = File.join(@root, STATE_FILE)
-              state = read_state
-              raise ArgumentError, 'growth scheduler state does not match the preparation hold' if state && !state_matches_hold?(state)
+          # A running trial can still change the next edit base. Do not freeze
+          # another package against the installed tree while it owns the slot.
+          def preparation_state
+            @path = File.join(@root, STATE_FILE)
+            state = read_state
+            raise ArgumentError, 'growth scheduler state does not match the preparation hold' if state && !state_matches_hold?(state)
 
-              disposition_history(state)
-            end
-            rank_candidates(observed_fragments)
+            disposition_history(state)
+            @previous = state
+            { reserved_id: state&.dig(:reserved, :id), dispositions: @dispositions }
+          end
+
+          def preparation_candidates
+            preparation_state if @root
+            rank_candidates(scheduling_fragments(@previous))
           end
 
           def reconcile
@@ -130,7 +159,8 @@ module Legion
 
           def history_entry(state, id, event)
             reserved = state&.dig(:reserved) if state&.dig(:reserved, :id) == id
-            { weakness_id: id, disposition: event, hold: state ? state[:hold] : @held.slice(:reason, :reference),
+            origin_key = @job.nil? ? :origin : :hold
+            { weakness_id: id, disposition: event, origin_key => state ? state[origin_key] : @held.slice(:reason, :reference),
               reserved: reserved, reserved_at: reserved && state[:reserved_at] }
           end
 
@@ -150,8 +180,10 @@ module Legion
             deferred = ranked.select { |candidate| transient?(candidate[:id]) }
             state[:deferred] = deferred unless deferred.empty?
             unless state[:reserved]
+              result = no_eligible(state: state, ranked: ranked)
+              state[:waiting] = result.slice(:reason, :awaiting_preparation)
               write_state(state) unless json_dump(state.except(:reserved_at)) == json_dump(previous&.except(:reserved_at))
-              return no_eligible(state: state, ranked: ranked)
+              return result
             end
 
             write_state(state)
@@ -189,8 +221,10 @@ module Legion
           end
 
           def state_matches_hold?(state)
-            state[:schema_version] == SCHEMA_VERSION && state[:hold].is_a?(Hash) &&
-              state[:hold][:reference] == @held[:reference]
+            return false unless state[:schema_version] == SCHEMA_VERSION
+            return false unless state.key?(@job.nil? ? :origin : :hold)
+
+            GrowthScheduler.origin_reference(state: state) == GrowthScheduler.origin_reference(state: scheduler_origin)
           end
 
           # A pre-yield state file may pin the slot on a reserved weakness
@@ -244,7 +278,7 @@ module Legion
           end
 
           def no_eligible(state:, ranked:)
-            measured_all = state[:inputs].values.all? { |input| input[:measured] == true }
+            measured_all = state[:inputs].values.all? { |input| AVAILABLE_STATUSES.include?(input[:status]) }
             reason = if state[:excluded_observed].any? && state[:candidates].zero?
                        :replayed_closed_weakness
                      elsif state[:candidates].zero?
@@ -335,16 +369,28 @@ module Legion
 
             checks = Array(result[:checks]).filter_map do |row|
               operation_fragment(reader: :review_outcomes, row: row, recovered: false, confirmed: true,
-                                 reproduction: row[:failures], jobs: Array(row[:evidence_ids]).uniq.size,
+                                 reproduction: row[:failures], jobs: technical_jobs(row),
                                  harm: row[:failures])
             end
             recoveries = Array(result[:recoveries]).filter_map do |row|
               operation_fragment(reader: :review_outcomes, row: row, recovered: true, confirmed: true,
-                                 reproduction: row[:failures], jobs: Array(row[:evidence_ids]).uniq.size,
+                                 reproduction: row[:failures], jobs: technical_jobs(row),
                                  harm: row[:failures])
             end
 
             checks + recoveries
+          end
+
+          def technical_jobs(row)
+            count = row[:jobs]
+            count.is_a?(Integer) && count >= 0 ? count : 0
+          end
+
+          def workflow_jobs(row)
+            count = row[:jobs]
+            return count if count.is_a?(Integer) && count >= 0
+
+            Array(row[:task_ids]).select { |id| id.is_a?(Integer) && id.positive? }.uniq.size
           end
 
           def workflow_fragments
@@ -353,12 +399,12 @@ module Legion
 
             checks = Array(result[:checks]).filter_map do |row|
               operation_fragment(reader: :review_workflow, row: row, recovered: false, confirmed: true,
-                                 reproduction: row[:failures], jobs: Array(row[:task_ids]).uniq.size,
+                                 reproduction: row[:failures], jobs: workflow_jobs(row),
                                  harm: row[:failures])
             end
             recoveries = Array(result[:recoveries]).filter_map do |row|
               operation_fragment(reader: :review_workflow, row: row, recovered: true, confirmed: true,
-                                 reproduction: row[:failures], jobs: Array(row[:task_ids]).uniq.size,
+                                 reproduction: row[:failures], jobs: workflow_jobs(row),
                                  harm: row[:failures])
             end
 
@@ -465,6 +511,8 @@ module Legion
           # admissible, while the closed episode's own observed forms stay
           # blocked.
           def excluded_identities
+            return [] if @job.nil?
+
             repo = enrolled_repository
             identities = registered_features.values.flat_map do |feature|
               operation_exclusion_forms(feature[:owner], feature[:method], repo)
@@ -484,6 +532,8 @@ module Legion
           # its exact forms (unmeasured + enrolled repository) stay blocked,
           # and its evidence is recorded distinct from the broader operation.
           def closed_identity
+            return nil if @job.nil?
+
             path = @job.dig(:local_verification, :request, :path)
             return nil unless path.is_a?(String)
 
@@ -498,7 +548,7 @@ module Legion
           end
 
           def enrolled_repository
-            repository = @job.dig(:canary, :repository)
+            repository = @job&.dig(:canary, :repository)
             repository.is_a?(String) && !repository.empty? ? repository : nil
           end
 
@@ -579,15 +629,22 @@ module Legion
             Digest::SHA256.hexdigest(json_dump(identity))[0, 16]
           end
 
+          def scheduler_origin
+            origin = { reason: @held[:reason], reference: @held[:reference] }
+            { (@job.nil? ? :origin : :hold) => origin }
+          end
+
           def build_state(ranked:, candidates:)
-            { schema_version:    SCHEMA_VERSION,
-              hold:              { reason: @held[:reason], reference: @held[:reference] },
-              closed_identity:   closed_identity,
-              inputs:            reader_inputs,
-              candidates:        candidates.size,
-              excluded_observed: excluded_from_observed,
-              reserved:          reserved_block(ranked),
-              reserved_at:       Time.now.to_i }
+            origin = scheduler_origin
+            GrowthScheduler.origin_reference(state: origin)
+            origin.merge(schema_version:    SCHEMA_VERSION,
+                         inputs:            reader_inputs,
+                         candidates:        candidates.size,
+                         excluded_observed: excluded_from_observed,
+                         reserved:          reserved_block(ranked),
+                         reserved_at:       Time.now.to_i).tap do |state|
+              state[:closed_identity] = closed_identity unless @job.nil?
+            end
           end
 
           def reserved_block(ranked)
@@ -681,14 +738,16 @@ module Legion
             result = @readers[reader]
             return { measured: false, status: :unavailable, reason: :unavailable, checks: 0 } unless result.is_a?(Hash)
 
-            measured = result[:measured] == true
             reason = result[:reason]
+            unavailable = UNAVAILABLE_REASONS.include?(reason)
+            measured = !unavailable && result[:measured] == true
+            empty = !unavailable && !measured && EMPTY_REASONS.include?(reason)
             status = if measured
                        :measured
-                     elsif UNAVAILABLE_REASONS.include?(reason)
-                       :unavailable
-                     else
+                     elsif empty
                        :measured_empty
+                     else
+                       :unavailable
                      end
             { measured: measured, status: status, reason: reason, checks: Array(result[:checks]).size }
           end

@@ -5,6 +5,7 @@ require 'fileutils'
 require 'securerandom'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'time'
 require 'legion/extensions/eval/helpers/comparison_store'
 require 'legion/extensions/eval/helpers/comparison_codec'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
@@ -70,7 +71,7 @@ module Legion
             revalidate_result(context: context)
           rescue *ERRORS => e
             handle_exception(e, level: :warn, operation: :read_successor_confirmation)
-            unavailable(reason: e.respond_to?(:reason) ? e.reason : :confirmation_unavailable)
+            unassessed(reason: e.respond_to?(:reason) ? e.reason : :confirmation_unavailable)
           end
 
           private
@@ -149,9 +150,23 @@ module Legion
 
             # Validate persisted alias binding matches trial
             CODEC.reject!(reason: :confirmation_alias_mismatch) unless trial[:alias_record] == alias_record
+            validate_trial!(trial: trial, alias_record: alias_record, materials: materials, evidence: evidence)
+            store = STORE.read_only(root: public_root, bytes: @bytes)
+            plan = optional_record(store: store, name: 'plan.json')
+            return unassessed(reason: :confirmation_incomplete, rule: rule, rule_pin: rule_pin) unless plan
+
+            validate_plan!(plan: plan, trial: trial, parent: parent)
 
             { success: true, trial: trial, private_store: private_store, outcome: outcome,
-              rule: rule, rule_pin: rule_pin, parent: parent, enrollment: enrollment, alias_record: alias_record }
+              rule: rule, rule_pin: rule_pin, parent: parent, enrollment: enrollment, alias_record: alias_record,
+              plan: plan }
+          end
+
+          def validate_plan!(plan:, trial:, parent:)
+            expected = confirmation_plan(trial: trial, parent: parent)
+            return if plan[:payload][:definition] == expected && plan[:payload][:input_digest] == CODEC.digest(value: expected)
+
+            CODEC.reject!(reason: :confirmation_plan_mismatch)
           end
 
           # --- Evidence loading ---
@@ -314,6 +329,35 @@ module Legion
                         arm_aliases:  trial.fetch(:arm_aliases).transform_keys(&:to_s))
           end
 
+          def validate_trial!(trial:, alias_record:, materials:, evidence:)
+            mapping = alias_record.fetch(:original_to_confirmation)
+            arms = mapping.values.sort
+            expected_aliases = build_alias_record(implementations: evidence.fetch(:implementations), arm_mapping: mapping)
+            valid = mapping.keys.sort == evidence[:implementations].keys.sort && arms.size == 3 && arms.uniq.size == 3 &&
+                    arms.all? { |arm| arm.is_a?(String) && arm.match?(/\A[0-9a-f]{32}\z/) } &&
+                    alias_record.except(:binding) == expected_aliases &&
+                    trial[:arm_mapping] == mapping && trial[:arm_aliases] == alias_record[:confirmation_to_original] &&
+                    trial[:arms] == arms && trial[:ids] == build_trial_ids(role_mapping: alias_record[:role_mapping]) &&
+                    trial[:original_evidence_plan_id] == evidence[:plan_id]
+            CODEC.reject!(reason: :confirmation_alias_mismatch) unless valid
+
+            validate_panel!(trial: trial, materials: materials, arms: arms)
+          end
+
+          def validate_panel!(trial:, materials:, arms:)
+            controls = materials.fetch(:cases)
+            rows = trial.fetch(:cases)
+            ids = controls.map { |row| row.fetch(:case_id) }
+            expected_order = ids.each_with_index.flat_map do |id, index|
+              arms.rotate(index).map { |arm| { arm_id: arm, case_id: id } }
+            end
+            valid = ids.uniq.size == ids.size && ids.sort == Array(materials.dig(:rule, :winner_confirmation, :additional_case_ids)).sort &&
+                    !ids.intersect?(Array(materials.dig(:rule, :native_path, :sealed_case_ids))) &&
+                    trial[:case_ids] == ids && rows.size == controls.size && trial[:order] == expected_order &&
+                    controls.zip(rows).all? { |control, row| row.slice(*control.keys) == control }
+            CODEC.reject!(reason: :confirmation_case_mismatch) unless valid
+          end
+
           # --- Slot advancement (mirrors SuccessorComparison#advance_slot) ---
 
           def pending_slot(trial:, private_store:)
@@ -393,11 +437,13 @@ module Legion
           def ensure_confirmation_plan!(context:)
             return if @confirmation_plan_id
 
-            trial = context[:trial]
-            parent = context[:parent]
+            frozen = build_transfer(context: context).freeze(plan: confirmation_plan(trial: context[:trial], parent: context[:parent]))
+            CODEC.reject!(reason: frozen[:reason] || :confirmation_plan_unavailable) unless frozen[:status] == 'sealed'
 
-            transfer = build_transfer(context: context)
+            @confirmation_plan_id = frozen[:plan_id]
+          end
 
+          def confirmation_plan(trial:, parent:)
             eval_cases = trial[:cases].map do |row|
               { case_id: row[:case_id], spec_file: row[:spec_file], prelude_file: row[:prelude_file],
                 mapping_file: row[:mapping_file], control_file: row[:control_file],
@@ -414,14 +460,9 @@ module Legion
                        nonce: trial[:nonce] }
 
             common_pins = trial[:cases].first[:common_pins]
-            plan = { schema_version: 1, comparison_id: trial[:comparison_id], arms: trial[:arms],
-                     cases: eval_cases, order: trial[:order], common_pins: common_pins,
-                     origin_commitment_sha256: CODEC.digest(value: reveal) }
-
-            frozen = transfer.freeze(plan: plan)
-            CODEC.reject!(reason: frozen[:reason] || :confirmation_plan_unavailable) unless frozen[:status] == 'sealed'
-
-            @confirmation_plan_id = frozen[:plan_id]
+            { schema_version: 1, comparison_id: trial[:comparison_id], arms: trial[:arms],
+              cases: eval_cases, order: trial[:order], common_pins: common_pins,
+              origin_commitment_sha256: CODEC.digest(value: reveal) }
           end
 
           def confirmation_plan_id
@@ -462,6 +503,7 @@ module Legion
 
             case_results = build_case_results(trial: trial)
             costs = compute_costs(trial: trial, private_store: private_store)
+            return unassessed(reason: :confirmation_costs_unknown, rule: rule, rule_pin: rule_pin) unless costs
 
             evidence = context[:evidence]
             result = {
@@ -491,8 +533,8 @@ module Legion
             alias_record = context[:alias_record]
 
             private_store = context[:private_store]
-            result_record = private_store.read(name: 'result.json')
-            return unassessed(reason: :confirmation_incomplete, rule: rule, rule_pin: rule_pin) unless result_record
+            result_record = optional_record(store: private_store, name: 'result.json')
+            return recorded_refusal(context: context) || unassessed(reason: :confirmation_incomplete, rule: rule, rule_pin: rule_pin) unless result_record
 
             payload = result_record[:payload]
             return unassessed(reason: :invalid_confirmation_result, rule: rule, rule_pin: rule_pin) unless payload[:status].to_s == 'scored'
@@ -525,7 +567,7 @@ module Legion
             case_results = build_case_results(trial: trial)
 
             # Revalidate costs from actual receipts; unknown = unassessed
-            costs = revalidate_costs(trial: trial, private_store: private_store)
+            costs = compute_costs(trial: trial, private_store: private_store)
             return unassessed(reason: :confirmation_costs_unknown, rule: rule, rule_pin: rule_pin) unless costs
 
             {
@@ -536,6 +578,109 @@ module Legion
               implementations: payload[:implementations],
               native: payload[:native], costs: costs, receipt: payload[:receipt]
             }
+          end
+
+          # A terminal refusal is an authenticated native record, not a missing
+          # result or an arbitrary reason copied into a coordinator slot.
+          def recorded_refusal(context:)
+            context[:trial][:order].each do |slot|
+              key = CODEC.digest(value: slot)
+              record = optional_record(store: context[:private_store], name: "conf-slot-#{key}.json")
+              return nil unless record
+
+              payload = record[:payload]
+              CODEC.reject!(reason: :confirmation_slot_mismatch) unless payload.slice(:arm_id, :case_id) == slot
+              result = payload[:evaluation] || payload
+              next if result[:status] == 'assessed'
+              return nil unless result[:status] == 'unassessed'
+
+              native = if payload[:evaluation]
+                         recorded_vector_refusal(context: context, slot: slot, payload: payload)
+                       else
+                         recorded_transfer_refusal(context: context, slot: slot, reason: result[:reason])
+                       end
+              return nil unless native
+
+              reference = { kind: 'confirmation_refusal',
+                            id:   CODEC.digest(value: { plan_id: context[:plan][:id], slot_id: record[:id], native_id: native[:id] }) }
+              return unassessed(reason: result[:reason], terminal: true, reference: reference,
+                                parent: context[:parent], trial_id: context[:enrollment][:trial_id],
+                                rule: context[:rule], rule_pin: context[:rule_pin])
+            end
+            nil
+          end
+
+          def recorded_transfer_refusal(context:, slot:, reason:)
+            return unless %w[invalid_transfer_response invalid_transfer_scope transfer_repair_call_failed transfer_repair_incomplete].include?(reason.to_s)
+
+            arm_root = File.join(@root, ARM_PREFIX, slot[:arm_id])
+            return unless File.directory?(arm_root)
+
+            archive = STORE.read_only(root: arm_root, bytes: @bytes)
+            key = CODEC.digest(value: slot)
+            proposal = optional_record(store: archive, name: "transfer-#{key}.json")
+            admission = optional_record(store: archive, name: "transfer-attempt-#{key}.json")
+            return unless admission
+
+            request = expected_transfer_request(trial: context[:trial], slot: slot, plan_id: context[:plan][:id])
+            return unless recorded_transfer_attempt?(admission: admission[:payload], request: request, frozen_at: context[:plan][:payload][:frozen_at])
+
+            if reason.to_s == 'transfer_repair_incomplete'
+              return admission unless proposal || optional_record(store: archive, name: "transfer-invocation-#{key}.json")
+
+              return
+            end
+
+            return unless proposal && proposal[:payload] in { status: 'rejected', kind: 'native_growth_transfer_repair', request: ^request }
+            return unless proposal[:payload][:reason] == reason.to_s
+            return proposal if reason.to_s == 'transfer_repair_call_failed'
+
+            invocation = optional_record(store: archive, name: "transfer-invocation-#{key}.json")
+            proposal if invocation && invocation[:payload][:call_id] == admission[:payload][:call_id] &&
+                        invocation[:payload][:raw_sha256] == sha(invocation[:payload][:raw].to_s)
+          end
+
+          def recorded_transfer_attempt?(admission:, request:, frozen_at:)
+            admission[:request] == request && checksum?(admission[:input_sha256]) &&
+              admission[:call_id].is_a?(String) && !admission[:call_id].empty? &&
+              Time.iso8601(admission[:started_at]) >= Time.iso8601(frozen_at)
+          end
+
+          def recorded_vector_refusal(context:, slot:, payload:)
+            result = payload[:evaluation]
+            return unless result.slice(:arm_id, :case_id, :plan_id) == slot.merge(plan_id: context[:plan][:id])
+
+            store = STORE.read_only(root: public_root, bytes: @bytes)
+            key = CODEC.digest(value: slot)
+            vector = optional_record(store: store, name: "vector-#{key}.json")
+            attempt = optional_record(store: store, name: "attempt-#{key}.json")
+            return unless vector && attempt && vector[:id] == result[:vector_id]
+            return unless vector[:payload].slice(:arm_id, :case_id, :plan_id, :reason) == result.slice(:arm_id, :case_id, :plan_id, :reason) &&
+                          vector[:payload][:assessment_status] == 'unassessed' &&
+                          attempt[:payload].slice(:arm_id, :case_id, :plan_id) == slot.merge(plan_id: context[:plan][:id])
+
+            repair = TransferRepair.new(root: @root, **transfer_repair_opts(trial: context[:trial]))
+            admitted = repair.read(reference: payload[:reference])
+            return unless admitted && attempt[:payload][:input_digest] == CODEC.digest(value: { source: admitted[:source], reference: payload[:reference] })
+
+            vector
+          end
+
+          def expected_transfer_request(trial:, slot:, plan_id:)
+            row = trial[:cases].find { |item| item[:case_id] == slot[:case_id] }
+            control = row.except(:baseline, :prior_positive_check_ids, :raw_source_sha256, :reset_sha256, :common_pins)
+            slot.merge(plan_id: plan_id, parent: row[:baseline][:parent], baseline: row[:baseline],
+                       implementation: trial[:alias_record][:implementation_references].fetch(slot[:arm_id]),
+                       control: control, store: File.join(@root, ARM_PREFIX, slot[:arm_id]))
+          end
+
+          def optional_record(store:, name:)
+            store.read(name: name)
+          rescue Legion::Extensions::Eval::Helpers::CheckComparisonError => e
+            raise unless e.reason == 'comparison_record_missing'
+
+            handle_exception(e, level: :debug, operation: :read_pending_confirmation_record)
+            nil
           end
 
           # --- Helpers ---
@@ -599,39 +744,39 @@ module Legion
           end
 
           def compute_costs(trial:, private_store:)
-            total_tokens = 0
-            max_tokens = 0
-            calls = 0
-
-            trial[:order].each do |slot|
+            by_request = {}
+            stores = {}
+            trial.fetch(:order).each do |slot|
               key = CODEC.digest(value: slot)
               record = private_store.read(name: "conf-slot-#{key}.json")
-              return nil unless record
+              return nil unless record && record[:payload].slice(:arm_id, :case_id) == slot
 
-              proof = record[:payload][:transfer_proof]
-              return nil unless proof.is_a?(Hash) && proof[:request_id].is_a?(String) && proof[:observed_at].is_a?(String)
+              payload = record.fetch(:payload)
+              id = payload[:request_id]
+              return nil unless id.is_a?(String) && !id.empty? && !by_request.key?(id)
 
-              calls += 1
+              arm = slot.fetch(:arm_id)
+              store = stores[arm] ||= STORE.read_only(root: File.join(@root, ARM_PREFIX, arm), bytes: @bytes)
+              invocation = store.read(name: "transfer-invocation-#{key}.json")
+              tokens = invocation && observed_output(invocation: invocation[:payload], proof: payload[:transfer_proof], request_id: id)
+              return nil unless tokens
 
-              arm_store = File.join(@root, ARM_PREFIX, slot[:arm_id])
-              slot_key = CODEC.digest(value: slot.slice(:arm_id, :case_id))
-              invocation_path = File.join(arm_store, "transfer-invocation-#{slot_key}.json")
-              return nil unless File.file?(invocation_path)
-
-              inv = json_load(File.binread(invocation_path))
-              inv_payload = inv.is_a?(Hash) && inv[:payload].is_a?(Hash) ? inv[:payload] : inv
-              tokens = inv_payload.dig(:metadata, :tokens, :output)
-              return nil unless tokens.is_a?(Integer) && tokens >= 0
-
-              total_tokens += tokens
-              max_tokens = [max_tokens, tokens].max
+              by_request[id] = tokens
             end
 
-            { output_tokens: total_tokens, max_output_tokens: max_tokens, provider_calls: calls, max_revisions: 1 }
+            return nil if by_request.empty?
+
+            # Every precommitted arm/case above has exactly one native request.
+            { output_tokens: by_request.values.sum, max_output_tokens: by_request.values.max, provider_calls: by_request.size, max_revisions: 1 }
           end
 
-          def revalidate_costs(trial:, private_store:)
-            compute_costs(trial: trial, private_store: private_store)
+          def observed_output(invocation:, proof:, request_id:)
+            return unless proof in { request_id: ^request_id, observed_at: String => observed, job_ref: { id: String => call_id } }
+            return if call_id.empty? || observed.empty?
+            return unless invocation in { request_id: ^request_id, call_id: ^call_id, observed_at: ^observed,
+                                          metadata: { request_id: ^request_id, tokens: { output: Integer => tokens } } }
+
+            tokens if tokens.positive?
           end
 
           def private_root = File.join(@root, PRIVATE_ROOT_NAME)

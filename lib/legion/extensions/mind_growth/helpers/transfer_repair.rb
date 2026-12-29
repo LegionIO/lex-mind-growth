@@ -234,7 +234,9 @@ module Legion
             return held(:invalid_transfer_input) unless built
 
             call_id = SecureRandom.hex(12)
-            admission = { request: request, input_sha256: sha(built[:input]), mechanism: built[:mechanism],
+            admission = { schema_version: 2, request: request, input: built[:input], input_sha256: sha(built[:input]),
+                          mechanism: built[:mechanism], implementation_sha256: context[:implementation_sha256],
+                          policy: call_policy(context: context), job_ref: { pid: ::Process.pid, id: call_id },
                           call_id: call_id, started_at: Time.now.utc.iso8601(6) }
             archive.write(name: names[:admission], payload: admission)
 
@@ -260,6 +262,7 @@ module Legion
             end
             invocation = { request_id: reply.dig(:metadata, :request_id), metadata: reply[:metadata],
                            raw: reply[:raw], raw_sha256: sha(reply[:raw].to_s), call_id: call_id,
+                           admission_sha256: CODEC.digest(value: admission), valid: reply[:valid], data: reply[:data],
                            observed_at: Time.now.utc.iso8601(6) }
             archive.write(name: names[:invocation], payload: invocation)
             materialize(archive: archive, names: names, request: request, context: context,
@@ -279,12 +282,12 @@ module Legion
             candidate = materialized[:source]
             proof = { arm_id: request[:arm_id], case_id: request[:case_id], parent: request[:parent],
                       reset_sha256: context[:baseline][:reset_sha256], common_pins: context[:baseline][:common_pins],
-                      job_ref: { pid: ::Process.pid, id: admission[:call_id] },
-                      request_id: input[:mechanism][:request_id] || invocation[:request_id],
+                      job_ref: admission[:job_ref],
+                      request_id: invocation[:request_id],
                       observed_at: invocation[:observed_at], raw_source_sha256: sha(candidate),
                       implementation_sha256: context[:implementation_sha256] }
             record = { status: 'proposed', kind: 'native_growth_transfer_repair', request: request,
-                       admission_sha256: sha(json_dump(admission)), input_sha256: sha(input[:input]),
+                       admission_sha256: CODEC.digest(value: admission), input_sha256: sha(input[:input]),
                        implementation_sha256: context[:implementation_sha256], source: candidate,
                        source_sha256: sha(candidate), mechanism: input[:mechanism], input: input[:input],
                        invocation: invocation, proof: proof, raw: reply[:raw], raw_sha256: sha(reply[:raw]),
@@ -315,7 +318,7 @@ module Legion
                                               method_body: contract)
             return unless selected[:success]
 
-            edit = { path: path, before: selected[:before], after: selected[:before].sub(selected[:body], body) }
+            edit = { path: path, before: selected[:before], after: selected[:before].sub(selected[:body]) { body } }
             checked = @editor.edit_method_body(sources: sources, path: path, source_sha256: sha(source),
                                                method_body: contract, edit: edit)
             return unless checked[:success]
@@ -327,19 +330,76 @@ module Legion
           end
 
           def restore(archive:, names:, request:, context:)
-            return held(:transfer_repair_already_attempted) unless names.values.all? { |name| archive.exists?(name: name) }
+            return recover_invocation(archive: archive, names: names, request: request, context: context) unless archive.exists?(name: names[:proposal])
 
             proposal = archive.read(name: names[:proposal])
-            return held(proposal[:payload][:reason]) unless proposal[:payload][:status] == 'proposed'
+            return unassessed(:invalid_transfer_archive) unless proposal[:payload][:request] == request
+            if proposal[:payload][:status] == 'rejected' && proposal[:payload][:kind] == 'native_growth_transfer_repair'
+              return held(proposal[:payload].fetch(:reason).to_sym)
+            end
+            return unassessed(:transfer_repair_incomplete) unless names.values.all? { |name| archive.exists?(name: name) }
 
             validated = validated(context: context, admission: archive.read(name: names[:admission]),
                                   invocation: archive.read(name: names[:invocation]), proposal: proposal)
-            return held(:invalid_transfer_archive) unless validated
+            return unassessed(:invalid_transfer_archive) unless validated
 
             reference = request.slice(:arm_id, :case_id, :parent, :baseline).merge(
               kind: 'transfer_repair', artifact_sha256: proposal[:record_sha256]
             )
             { success: true, store: request[:store], input: validated[:input], mechanism: validated[:mechanism], reference: reference }
+          end
+
+          def recover_invocation(archive:, names:, request:, context:)
+            return unassessed(:transfer_repair_incomplete) unless %i[admission invocation].all? { |key| archive.exists?(name: names[key]) }
+
+            admission = archive.read(name: names[:admission])[:payload]
+            invocation = archive.read(name: names[:invocation])[:payload]
+            input = recorded_input(admission: admission, request: request, context: context)
+            return unassessed(:invalid_transfer_archive) unless input && valid_invocation?(admission: admission, invocation: invocation)
+
+            reply = invocation.slice(:valid, :data, :raw, :metadata)
+            materialize(archive: archive, names: names, request: request, context: context,
+                        admission: admission, invocation: invocation, reply: reply, input: input)
+          end
+
+          def recorded_input(admission:, request:, context:)
+            return unless admission[:schema_version] == 2 && admission[:request] == request
+            return unless admission[:implementation_sha256] == context[:implementation_sha256]
+            return unless admission[:policy] == call_policy(context: context)
+            return unless admission[:call_id].is_a?(String) && !admission[:call_id].empty?
+            return unless admission[:job_ref] in { pid: Integer, id: String, **nil }
+            return unless admission[:job_ref][:pid].positive? && admission[:job_ref][:id] == admission[:call_id]
+            return unless admission[:started_at].is_a?(String)
+
+            Time.iso8601(admission[:started_at])
+            input = admission[:input]
+            return unless input.is_a?(String) && input.bytesize.between?(1, admission[:policy][:input_bytes])
+            return unless admission[:input_sha256] == sha(input)
+            return unless valid_transfer_request?(payload: admission, request: request)
+
+            admission.slice(:input, :mechanism)
+          end
+
+          def valid_invocation?(admission:, invocation:)
+            return false unless invocation[:call_id] == admission[:call_id] &&
+                                invocation[:admission_sha256] == CODEC.digest(value: admission)
+            return false unless invocation[:raw].is_a?(String) && invocation[:raw_sha256] == sha(invocation[:raw])
+            return false unless invocation[:metadata].is_a?(Hash) && invocation[:request_id].is_a?(String) &&
+                                !invocation[:request_id].empty? && invocation[:request_id] == invocation[:metadata][:request_id]
+            return false unless invocation[:observed_at].is_a?(String) &&
+                                Time.iso8601(invocation[:observed_at]) >= Time.iso8601(admission[:started_at])
+            return false unless [true, false].include?(invocation[:valid])
+
+            invocation[:valid] == false || json_load(invocation[:raw]) == invocation[:data]
+          rescue Legion::JSON::ParseError, ArgumentError => e
+            handle_exception(e, level: :warn, operation: :authenticate_transfer_invocation)
+            false
+          end
+
+          def call_policy(context:)
+            { options: request_options, output_tokens: settings[:canary_limits][:output_tokens],
+              output_bytes: settings[:canary_limits][:output_bytes],
+              input_bytes: context[:baseline][:common_pins][:limits][:input_bytes] }
           end
 
           def validated(context:, admission:, invocation:, proposal:)
@@ -355,14 +415,29 @@ module Legion
           end
 
           def valid_proposal_payload?(payload:, context:, admission:, invocation:)
-            return false unless payload[:implementation_sha256] == context[:implementation_sha256]
+            return false unless payload in { status: 'proposed', kind: 'native_growth_transfer_repair' }
             return false unless payload[:source].is_a?(String) && payload[:source_sha256] == sha(payload[:source])
-            return false unless admission[:payload][:mechanism] == payload[:mechanism]
-            return false unless invocation && invocation[:payload][:call_id] == admission[:payload][:call_id]
-            return false unless payload[:invocation][:request_id] == invocation[:payload][:request_id]
-            return false unless payload[:proof].is_a?(Hash) && payload[:proof][:raw_source_sha256] == payload[:source_sha256]
+            return false unless admission.is_a?(Hash) && invocation.is_a?(Hash)
 
-            payload[:input].is_a?(String) && payload[:input_sha256] == sha(payload[:input])
+            admitted = admission[:payload]
+            invoked = invocation[:payload]
+            input = recorded_input(admission: admitted, request: payload[:request], context: context)
+            return false unless input && valid_invocation?(admission: admitted, invocation: invoked)
+            return false unless proposal_joined?(payload: payload, admitted: admitted, invoked: invoked)
+            return false unless payload[:proof].is_a?(Hash) && payload[:proof][:raw_source_sha256] == payload[:source_sha256]
+            return false unless payload[:proof].slice(:job_ref, :request_id, :observed_at) ==
+                                { job_ref: admitted[:job_ref], request_id: invoked[:request_id], observed_at: invoked[:observed_at] }
+
+            body = reply_body(reply: invoked.slice(:valid, :data, :raw, :metadata))
+            materialized = materialized_source(context: context, request: payload[:request], body: body) if body
+            materialized && materialized[:source] == payload[:source] && materialized[:edit] == payload[:edit]
+          end
+
+          def proposal_joined?(payload:, admitted:, invoked:)
+            payload[:admission_sha256] == CODEC.digest(value: admitted) && payload[:invocation] == invoked &&
+              payload[:input] == admitted[:input] && payload[:mechanism] == admitted[:mechanism] &&
+              payload[:input_sha256] == admitted[:input_sha256] && payload[:implementation_sha256] == admitted[:implementation_sha256] &&
+              payload[:raw] == invoked[:raw] && payload[:raw_sha256] == invoked[:raw_sha256]
           end
 
           def valid_transfer_request?(payload:, request:)
@@ -465,6 +540,7 @@ module Legion
             false
           end
 
+          def unassessed(reason) = { success: false, status: :unassessed, reason: reason }
           def held(reason) = { success: false, status: :held, reason: reason }
           def sha(value) = Digest::SHA256.hexdigest(value)
 

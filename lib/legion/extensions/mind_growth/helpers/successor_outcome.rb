@@ -23,6 +23,8 @@ module Legion
           PROPOSAL_FIELDS = %i[candidate_sha256 reference request_id input_sha256].freeze
           ID_FIELDS = %i[plan_id scorecard_id decision_id].freeze
           CONTROL_FIELDS = %i[spec_file prelude_file mapping_file control_file].freeze
+          QUALIFICATION_RESULT_FIELDS = %i[status qualified approved verification_id reason].freeze
+
           STATUSES = %w[win tie loss invalid missing].freeze
           ACTOR = 'growth-outcome-handler'
           class InvalidEvidence < StandardError; end
@@ -198,6 +200,28 @@ module Legion
             response(record: stored, path: path)
           rescue InvalidEvidence, IOError, SystemCallError, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :restore_successor_winner)
+            unavailable(reason: :outcome_unavailable)
+          end
+
+          # Re-read a completed non-winning comparison without scoring,
+          # reviewing, or publishing anything. A terminal flag is not evidence.
+          def terminal(parent:, **)
+            return unavailable(reason: :invalid_parent) unless parent_reference?(parent)
+
+            path = outcome_path(parent: parent)
+            stored = read_outcome(path: path, parent: parent)
+            return unavailable(reason: :not_a_terminal_comparison) unless %w[tie loss].include?(stored[:status])
+
+            status, reason = comparison_status(input: stored[:input])
+            return unavailable(reason: :comparison_changed) unless status == stored[:status] && reason.to_s == stored[:reason].to_s
+
+            result = response(record: stored, path: path).merge(
+              parent: parent, proposals: stored[:input][:proposals], outcome_sha256: CODEC.digest(value: stored)
+            )
+            result[:qualification_results] = stored[:input][:qualification_results] if stored[:input].key?(:qualification_results)
+            result
+          rescue InvalidEvidence, IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: :restore_successor_terminal)
             unavailable(reason: :outcome_unavailable)
           end
 
@@ -408,6 +432,7 @@ module Legion
               input[:scorecard] =
                 comparison[:scorecard].slice(*ID_FIELDS, :record_sha256, :status, :scores, :lost_prior_positives)
             end
+            input[:qualification_results] = bounded_qualification_results(comparison[:qualification_results]) if comparison.key?(:qualification_results)
             input[:proposals] = %i[g0 g1].to_h do |role|
               row = proposals[role] || proposals[role.to_s]
               [role, row.is_a?(Hash) ? row.slice(*PROPOSAL_FIELDS) : row]
@@ -422,6 +447,15 @@ module Legion
             end
 
             row.slice(*PROPOSAL_FIELDS)
+          end
+
+          def bounded_qualification_results(results)
+            return unless results.is_a?(Hash)
+
+            %i[g0 g1].to_h do |role|
+              entry = results[role]
+              [role, entry.is_a?(Hash) ? entry.slice(*QUALIFICATION_RESULT_FIELDS) : entry]
+            end
           end
 
           def generation_reference?(reference)

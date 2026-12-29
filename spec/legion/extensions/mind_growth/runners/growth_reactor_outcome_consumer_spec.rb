@@ -139,15 +139,44 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthReactor, 'outcome 
     expect(events.last).to include(classification: 'retention')
   end
 
-  it 'does not release a retained parent on a caller-supplied activation alone and yields on decline' do
+  it 'does not release a retained parent on a caller-supplied activation alone and yields on decline without evidence' do
     retained = { success: true, status: :recovered, terminal: true,
                  retention: { success: true, decision: 'retained', activation: { generation_id: generation_id } } }
     expect(reactor.consume(result: retained, selection: selection))
       .to include(next_action: :yield_worker, reason: :retained_parent_unavailable, wake_up: :actor_tick)
 
+    # Decline/defer without a real recovery descriptor on disk yields :restored_parent_unavailable
     declined = retained.merge(retention: { success: true, decision: 'declined', reason: 'regression' })
     expect(reactor.consume(result: declined, selection: selection))
-      .to include(next_action: :admit_other_work, parent: :active_selection, reason: 'regression')
+      .to include(next_action: :yield_worker, reason: :restored_parent_unavailable, wake_up: :actor_tick)
+  end
+
+  it 'carries the restored descriptor through decline when recovery evidence exists' do
+    descriptor = { schema_version: 1, kind: 'restored_g1', root: @root, store_root: @root,
+                   feature_set: 'mind_growth_context_v1', reference: { generation_id: generation_id },
+                   source_set_sha256: 'd' * 64, decision_sha256: 'e' * 64, recovery_sha256: 'f' * 64 }
+    allow(helpers::RetainedRepairUse).to receive(:restored_parent_descriptor).with(root: @root).and_return(descriptor)
+
+    declined = { success: true, status: :recovered, terminal: true,
+                 retention: { success: true, decision: 'declined', reason: 'regression' } }
+    action = reactor.consume(result: declined, selection: selection)
+    expect(action).to include(next_action: :admit_other_work, parent: :active_selection,
+                              retained_parent: descriptor, reason: 'regression')
+    expect(action).not_to have_key(:parent_generation_id)
+    expect(events.last).to include(classification: 'retention')
+  end
+
+  it 'carries the restored descriptor through defer when recovery evidence exists' do
+    descriptor = { schema_version: 1, kind: 'restored_g1', root: @root, store_root: @root,
+                   feature_set: 'mind_growth_context_v1', reference: { generation_id: generation_id },
+                   source_set_sha256: 'd' * 64, decision_sha256: 'e' * 64, recovery_sha256: 'f' * 64 }
+    allow(helpers::RetainedRepairUse).to receive(:restored_parent_descriptor).with(root: @root).and_return(descriptor)
+
+    deferred = { success: true, status: :recovered, terminal: true,
+                 retention: { success: true, decision: 'deferred', reason: 'panel_unavailable_at_freeze' } }
+    action = reactor.consume(result: deferred, selection: selection)
+    expect(action).to include(next_action: :admit_other_work, parent: :active_selection,
+                              retained_parent: descriptor, reason: 'panel_unavailable_at_freeze')
   end
 
   it 'does not treat failed retention authentication as a retained parent or fresh proposal budget' do
@@ -176,5 +205,50 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::GrowthReactor, 'outcome 
 
     # The advance must NOT return the old terminal; it must proceed to dispatch work
     expect(result[:reason]).not_to eq(:old_failure)
+  end
+
+  # ── Recorded disposition: restored parent for decline/defer ────────
+
+  it 'returns a closed disposition with the restored descriptor for a declined decision' do
+    descriptor = { schema_version: 1, kind: 'restored_g1', root: @root, store_root: @root,
+                   feature_set: 'mind_growth_context_v1', reference: { generation_id: 'x' * 64 },
+                   source_set_sha256: 'd' * 64, decision_sha256: 'e' * 64, recovery_sha256: 'f' * 64 }
+    allow(helpers::RetainedRepairUse).to receive(:restored_parent_descriptor).with(root: @root).and_return(descriptor)
+    decision_id = 'g' * 64
+    decision = { decision: 'declined', reason: 'regression', decision_id: decision_id }
+    allow(helpers::RetentionDecision).to receive(:read).with(root: @root).and_return(decision)
+
+    disposition = reactor.recorded_disposition
+    expect(disposition).to include(status: :closed, reason: 'regression', retained_parent: descriptor,
+                                   reference: { kind: 'retention_decision', id: decision_id })
+  end
+
+  it 'returns a held disposition when decline decision exists but restored descriptor is unavailable' do
+    allow(helpers::RetainedRepairUse).to receive(:restored_parent_descriptor).with(root: @root).and_return(nil)
+    decision_id = 'g' * 64
+    decision = { decision: 'declined', reason: 'margin_missed', decision_id: decision_id }
+    allow(helpers::RetentionDecision).to receive(:read).with(root: @root).and_return(decision)
+
+    disposition = reactor.recorded_disposition
+    expect(disposition).to include(status: :held, reason: :restored_parent_unavailable,
+                                   reference: { kind: 'retention_decision', id: decision_id })
+  end
+
+  it 'returns a held disposition for a tampered decision receipt' do
+    File.write(File.join(@root, 'retention-decision.json'), '{"decision":"retained","decision_id":"bad"}')
+    disposition = reactor.recorded_disposition
+    expect(disposition).to include(status: :held, reason: :restored_parent_unavailable)
+    expect(disposition).not_to have_key(:retained_parent)
+  end
+
+  it 'does not turn a deferred decision into a permanent closure when restored evidence is missing' do
+    decision_id = 'h' * 64
+    decision = { decision: 'deferred', reason: 'panel_unavailable_at_freeze', decision_id: decision_id }
+    allow(helpers::RetentionDecision).to receive(:read).with(root: @root).and_return(decision)
+    allow(helpers::RetainedRepairUse).to receive(:restored_parent_descriptor).with(root: @root).and_return(nil)
+
+    disposition = reactor.recorded_disposition
+    expect(disposition).to include(status: :held, reason: :restored_parent_unavailable)
+    expect(disposition[:status]).not_to eq(:closed)
   end
 end

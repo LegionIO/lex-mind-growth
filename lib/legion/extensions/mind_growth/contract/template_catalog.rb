@@ -3,6 +3,8 @@
 require 'legion/extensions/mind_growth/contract/templates/pinned_materials'
 require 'legion/extensions/mind_growth/contract/templates/codegen_sibling'
 require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_literals'
+require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_visibility'
+require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_aliases'
 
 module Legion
   module Extensions
@@ -20,7 +22,9 @@ module Legion
           # source pins, grounding, causal evidence, and transfer cases
           # must be real sha256 strings, never placeholders.
           BUILDERS = [Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling,
-                      Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingLiterals].freeze
+                      Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingLiterals,
+                      Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingVisibility,
+                      Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingAliases].freeze
 
           ENTRIES = begin
             entries = BUILDERS.map do |builder|
@@ -37,6 +41,15 @@ module Legion
           # Return all compiled template descriptors in stable order.
           # Each entry: {id:, feature_set:, repository:, features:, builder:}
           def self.entries = ENTRIES
+
+          # Release order is independent of the scheduler's ranking and of
+          # lexicographic IDs. New controls cannot redefine an older diagnosis.
+          def self.predecessors(builder:)
+            return ENTRIES.reject { |entry| entry[:builder] == builder } unless BUILDERS.include?(builder)
+
+            earlier = BUILDERS.take_while { |candidate| candidate != builder }
+            ENTRIES.select { |entry| earlier.include?(entry.fetch(:builder)) }
+          end
 
           # Find the first builder whose DEFINITION matches the observed
           # weakness operation. Returns nil when no template supports it.

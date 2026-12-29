@@ -164,6 +164,25 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
     expect(reader.proposal(reference: reference)).to eq(admitted)
   end
 
+  it 'yields both the authenticated binding and native metadata from a genuine native proposal' do
+    reference = write_unit_generation
+    received_binding = nil
+    received_metadata = nil
+    reader.proposal(reference: reference) do |binding, metadata|
+      received_binding = binding
+      received_metadata = metadata
+    end
+    expect(received_binding).to be_a(Hash)
+    expect(received_binding[:comparison_execution]).to include(parent: parent_reference)
+    expect(received_metadata).to be_a(Hash)
+    expect(received_metadata[:routing]).to eq(provider: 'unit-provider', instance: nil, model: 'unit-model')
+    expect(received_metadata[:output_limit]).to eq(
+      requested_max_tokens: parent[:limits][:output_tokens],
+      effective_max_tokens: parent[:limits][:output_tokens]
+    )
+    expect(received_metadata[:request_id]).to eq('native-unit-request')
+  end
+
   it 'rejects changed archived bytes and an unbound actual input mechanism' do
     reference = write_unit_generation
     artifact = File.join(@arm_store, "repair-#{parent_reference[:id]}.json")

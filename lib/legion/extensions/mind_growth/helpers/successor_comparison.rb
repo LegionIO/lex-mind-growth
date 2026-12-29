@@ -10,7 +10,6 @@ require 'legion/extensions/mind_growth/helpers/comparison_input'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/feedback_first_comparison_input'
 require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
-require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
 require 'legion/extensions/mind_growth/helpers/check_comparison_attempt'
 require 'legion/extensions/mind_growth/helpers/check_comparison_transfer'
 require 'legion/extensions/mind_growth/helpers/transfer_repair'
@@ -27,6 +26,7 @@ module Legion
           include Legion::JSON::Helper
 
           PROPOSERS = %i[g0 g1].freeze
+          ROUTE_FIELDS = %i[provider instance model].freeze
           CODEC = Legion::Extensions::Eval::Helpers::ComparisonCodec
 
           def initialize(root:, policy:, parent:, **)
@@ -40,10 +40,29 @@ module Legion
             return unassessed(reason: :invalid_comparison_role) unless PROPOSERS.include?(role)
 
             with_trial(create: true) do
-              id = @trial[:ids].fetch(role)
-              enrollment = @pins.merge(case_id: @trial[:cases].first[:case_id], arm_id: id,
-                                       selected_reference: role == :g1 ? @selected : @baseline[:reference])
-              { success: true, status: :enrolled, enrollment: enrollment, store: @stores.fetch(id) }
+              enrolled_arm(role: role)
+            end
+          end
+
+          # A negative G0 submission cannot consume G1's independent first
+          # admission. Only the existing signed assignment may identify it.
+          def observe_peer(terminal:)
+            with_trial(create: false) do
+              left = arm_invocation(role: :g0)
+              next unassessed(reason: :unbound_first_arm) unless rejected_first_arm?(terminal: terminal, invocation: left)
+
+              # No G0 response, grade or edit is passed to the other proposer.
+              result = yield enrolled_arm(role: :g1)
+              right = arm_invocation(role: :g1)
+              next unassessed(reason: result[:reason] || :unobserved_peer) unless right
+              next unassessed(reason: :duplicate_proposal_request) if left[:request_id] == right[:request_id]
+
+              controls = native_control_rejection(controls: { g0: left[:metadata], g1: right[:metadata] })
+              delta = comparator_class.new.rejection(
+                parent: @proof, bindings: { g0: left[:binding], g1: right[:binding] }, baseline_reference: @baseline[:reference]
+              )
+              unassessed(reason: :first_arm_rejected, controls_rejection: controls, input_rejection: delta,
+                         causal_input_change: delta.nil?, g0: left.except(:binding, :metadata), g1: right.except(:binding, :metadata))
             end
           end
 
@@ -76,17 +95,44 @@ module Legion
 
           private
 
+          def enrolled_arm(role:)
+            id = @trial[:ids].fetch(role)
+            enrollment = @pins.merge(case_id: @trial[:cases].first[:case_id], arm_id: id,
+                                     selected_reference: role == :g1 ? @selected : @baseline[:reference])
+            { success: true, status: :enrolled, enrollment: enrollment, store: @stores.fetch(id) }
+          end
+
+          def arm_invocation(role:)
+            arm = enrolled_arm(role: role)
+            Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.comparison_invocation(
+              parent: @proof, enrollment: arm.fetch(:enrollment), store: arm.fetch(:store)
+            )
+          end
+
+          def rejected_first_arm?(terminal:, invocation:)
+            return false unless invocation in { status: 'rejected', generation_id: String, request_id: String }
+
+            terminal[:artifact] == "repair-#{@parent.fetch(:id)}.json" && terminal[:selection_id] == @selected[:selection_id] &&
+              terminal.dig(:worker, :role) == 'g0' && terminal.dig(:worker, :pid) == invocation[:producer_pid] &&
+              terminal[:generation_id] == invocation[:generation_id] && terminal[:reason] == invocation[:reason] &&
+              @trial.dig(:ids, :g0) != @trial.dig(:ids, :g1) && !@private_store.exists?(name: 'comparison.json')
+          end
+
           def comparison_record(proposals:, transfer:)
             references = PROPOSERS.to_h do |role|
               [role, proposals.fetch(role).slice(:reference, :candidate_sha256, :input_sha256, :request_id)]
             end
             bindings = {}
+            native_controls = {}
             reader = CheckComparisonExecutionReader.new(cases: reader_cases, stores: @stores)
             references.each do |role, proposal|
-              reason = proposal_rejection(role: role, proposal: proposal, reader: reader, bindings: bindings)
+              reason = proposal_rejection(role: role, proposal: proposal, reader: reader, bindings: bindings, native_controls: native_controls)
               return unassessed(reason: reason) if reason
             end
             return unassessed(reason: :duplicate_proposal_request) if references[:g0][:request_id] == references[:g1][:request_id]
+
+            reason = native_control_rejection(controls: native_controls)
+            return unassessed(reason: reason) if reason
 
             reason = comparator_class.new.rejection(parent: @proof, bindings: bindings, baseline_reference: @baseline[:reference])
             return unassessed(reason: reason) if reason
@@ -112,6 +158,7 @@ module Legion
           # to the same frozen proposals before any transfer generation.
           def qualify_proposals(references:, digest:)
             qualifications = {}
+            results = PROPOSERS.to_h { |role| [role, { status: 'unobserved' }] }
             references.each do |role, proposal|
               arm = @trial[:ids].fetch(role)
               name = "qualification-#{arm}.json"
@@ -121,8 +168,10 @@ module Legion
               result = CandidateVerification.new.qualify_comparison(
                 parent: @parent, reference: proposal[:reference], store: @stores.fetch(arm), candidate_sha256: proposal[:candidate_sha256]
               )
+              results[role] = result.slice(:status, :reason, :qualified, :approved, :verification_id)
               unless result in { success: true, qualified: true, approved: true, verification_id: String => id }
-                return unassessed(reason: result[:reason] || :comparison_not_approved, arm_id: arm, review: result)
+                return unassessed(reason: result[:reason] || :comparison_not_approved, arm_id: arm, review: result,
+                                  qualification_results: results)
               end
               return unassessed(reason: :invalid_comparison_approval) unless checksum?(id)
 
@@ -158,7 +207,7 @@ module Legion
             { success: true, comparison: comparison }
           end
 
-          def proposal_rejection(role:, proposal:, reader:, bindings:)
+          def proposal_rejection(role:, proposal:, reader:, bindings:, native_controls:)
             reference = proposal[:reference]
             candidate_sha256 = proposal[:candidate_sha256]
             unless reference.is_a?(Hash) && checksum?(candidate_sha256) && checksum?(proposal[:input_sha256]) &&
@@ -167,14 +216,41 @@ module Legion
             end
             return :invalid_comparison_arm unless reference[:arm_id] == @trial[:ids][role] && reference[:parent] == @parent
 
-            admitted = reader.proposal(reference: reference, case_id: @trial[:cases].first[:case_id]) do |binding|
+            admitted = reader.proposal(reference: reference, case_id: @trial[:cases].first[:case_id]) do |binding, metadata|
               bindings[role] = binding
+              native_controls[role] = metadata
             end
             proof = admitted&.fetch(:proof)
             return if proof && proof[:implementation_sha256] == candidate_sha256 && proof[:request_id] == proposal[:request_id] &&
                       proof[:input_sha256] == proposal[:input_sha256]
 
             :comparison_proposal_mismatch
+          end
+
+          # Custody authenticates each reply individually. A causal comparison
+          # also requires the same executable ceiling and observed route, even
+          # when the two proposals happen to contain identical edits.
+          def native_control_rejection(controls:)
+            first, second = PROPOSERS.map do |role|
+              metadata = controls[role]
+              return :unbound_comparison_controls unless metadata.is_a?(Hash)
+
+              routing = metadata[:routing]
+              limit = metadata[:output_limit]
+              return :unbound_comparison_controls unless routing.is_a?(Hash) && ROUTE_FIELDS.all? do |key|
+                routing[key].is_a?(String) && !routing[key].strip.empty?
+              end
+              return :unbound_comparison_controls unless limit in { requested_max_tokens: Integer, effective_max_tokens: Integer }
+
+              { routing: routing.slice(*ROUTE_FIELDS), revision: routing[:model_revision],
+                limit: limit.slice(:requested_max_tokens, :effective_max_tokens) }
+            end
+            return :comparison_output_limit_mismatch unless first[:limit] == second[:limit]
+            return :comparison_route_mismatch unless first[:routing] == second[:routing]
+            return :comparison_revision_unavailable unless [first, second].all? { |arm| arm[:revision].is_a?(String) && !arm[:revision].strip.empty? }
+            return :comparison_revision_mismatch unless first[:revision] == second[:revision]
+
+            nil
           end
 
           def pending_slot(comparison:)
@@ -359,10 +435,10 @@ module Legion
             if TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback')) == :codegen_sibling_v1
               CODEC.reject!(reason: :invalid_comparison_lineage) unless role == 'context'
               mechanism = @policy.dig(:input_comparison, :mechanism)
-              return SiblingLiteralComparisonInput if mechanism == SiblingLiteralComparisonInput::MECHANISM
+              return SiblingComparisonInput if mechanism.nil?
 
-              CODEC.reject!(reason: :unknown_comparison_mechanism) unless mechanism.nil?
-              return SiblingComparisonInput
+              predicate = Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput.for_mechanism(mechanism: mechanism)
+              return predicate || CODEC.reject!(reason: :unknown_comparison_mechanism)
             end
 
             role == 'feedback' ? FeedbackFirstComparisonInput : ComparisonInput

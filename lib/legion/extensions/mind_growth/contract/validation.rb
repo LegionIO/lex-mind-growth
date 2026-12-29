@@ -5,6 +5,7 @@ require 'fileutils'
 require 'open3'
 require 'tmpdir'
 require 'legion/json/helper'
+require 'legion/extensions/mind_growth/helpers/sibling_transfer_entry'
 
 module Legion
   module Extensions
@@ -58,15 +59,25 @@ module Legion
             applied = apply_control_edit(parent_bytes: parent_bytes, scope: scope, control: control)
             return { status: :rejected, reason: applied[:reason] } unless applied[:success]
 
+            sibling = fact_path == %i[evidence sibling_api]
+            if sibling
+              path = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::B_PATH
+              feedback = File.binread(File.join(gem_root, path))
+            end
             captures = { base: parent_bytes, applied: applied[:candidate], restored: parent_bytes }.transform_values do |source|
-              run_probe(probe: probe, fixture: fixture, gem_root: gem_root, candidate_a: source, sibling: fact_path == %i[evidence sibling_api])
+              run_probe(probe: probe, fixture: fixture, gem_root: gem_root, candidate_a: source, feedback: feedback)
             end
             return { status: :failed, reason: :probe_failed } if captures.values.any?(&:nil?)
 
             reports = captures.transform_values { |bytes| json_load(bytes) }
             documents = reports.transform_values { |report| json_load(report.fetch(:input)) }
             before, after, restored = documents.values_at(:base, :applied, :restored)
-            if fact_path == %i[evidence sibling_api]
+            if sibling
+              fingerprint = Digest::SHA256.hexdigest(feedback)
+              unless reports.values.all? { |report| report.dig(:mechanism, :defined_method_names, :sha256) == fingerprint }
+                return { status: :failed, reason: :feedback_source_mismatch }
+              end
+
               appears, preserved = sibling_delta(before: before, after: after, declaration: expected_fact, fixture: fixture)
             else
               appears, preserved = fact_delta(before: before, after: after, fact_path: fact_path, expected_fact: expected_fact)
@@ -88,32 +99,46 @@ module Legion
           end
 
           def sibling_delta(before:, after:, declaration:, fixture:)
-            if declaration.is_a?(Hash)
-              require 'legion/extensions/mind_growth/helpers/sibling_literal_comparison_input'
-
-              comparator = Legion::Extensions::MindGrowth::Helpers::SiblingLiteralComparisonInput
-              valid = declaration.keys.sort == %i[declaration mechanism] && declaration[:mechanism] == comparator::MECHANISM &&
-                      comparator.declaration_delta?(before: before, after: after, declaration: declaration[:declaration]) &&
-                      comparator.unavailable_literal_call?(declaration: declaration[:declaration], facts: json_load(fixture))
-              return [valid, valid]
-            end
-
             require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
 
-            valid = Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput.declaration_delta?(
-              before: before, after: after, declaration: declaration
-            )
+            predicate = Legion::Extensions::MindGrowth::Helpers::SiblingComparisonInput
+            if declaration.is_a?(Hash)
+              return [false, false] unless declaration.keys.sort == %i[declaration mechanism]
+
+              predicate = predicate.for_mechanism(mechanism: declaration[:mechanism])
+              return [false, false] unless predicate
+
+              facts = json_load(fixture)
+              declaration = declaration.fetch(:declaration)
+              if predicate == Legion::Extensions::MindGrowth::Helpers::SiblingAliasComparisonInput
+                valid = predicate.declaration_delta?(before: before, after: after, declaration: declaration, facts: facts)
+                return [valid, valid]
+              end
+
+              relevant = if predicate == Legion::Extensions::MindGrowth::Helpers::SiblingVisibilityComparisonInput
+                           predicate.unavailable_visibility_call?(declaration: declaration, facts: facts)
+                         else
+                           predicate.unavailable_literal_call?(declaration: declaration, facts: facts)
+                         end
+              return [false, false] unless relevant
+            end
+
+            valid = predicate.declaration_delta?(before: before, after: after, declaration: declaration)
             [valid, valid]
           end
 
-          def run_probe(probe:, fixture:, gem_root:, candidate_a:, sibling:)
+          def run_probe(probe:, fixture:, gem_root:, candidate_a:, feedback:)
             Dir.mktmpdir('growth-causal-') do |workspace|
-              target = sibling ? 'lib/legion/extensions/codegen/helpers/sibling_context.rb' : 'candidate_a.rb'
+              protocol = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry
+              target = feedback ? protocol::A_PATH : 'candidate_a.rb'
               candidate = File.join(workspace, target)
               FileUtils.mkdir_p(File.dirname(candidate))
               File.binwrite(candidate, candidate_a)
+              # Hold the selected B implementation fixed across all three cold
+              # captures. Bundler otherwise resolves the installed validator.
+              File.binwrite(File.join(workspace, protocol::B_PATH), feedback) if feedback
               File.binwrite(File.join(workspace, 'causal_fixture.json'), fixture)
-              bundle_root = sibling ? File.realpath('../../../../..', __dir__) : gem_root
+              bundle_root = feedback ? File.realpath('../../../../..', __dir__) : gem_root
               out_path = File.join(workspace, 'causal_request.txt')
               env = { 'GROWTH_CANDIDATE_A'    => candidate,
                       'GROWTH_CAUSAL_FIXTURE' => File.join(workspace, 'causal_fixture.json'),

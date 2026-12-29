@@ -152,7 +152,7 @@ module Legion
               return result
             end
 
-            prepare!
+            prepare!(starting: true)
             if source_set_policy?
               result = ApprovedSourceSet.deep_freeze(load_source_set)
               self.class.record_loaded(result: result)
@@ -223,7 +223,7 @@ module Legion
             enrollment.is_a?(Hash) && enrollment.dig(:enrollment, :job, :canary).is_a?(Hash)
           end
 
-          def prepare!(reading: false)
+          def prepare!(reading: false, starting: false)
             @policy = settings[:local_adoption]
             unless @policy.is_a?(Hash) && (reading || @policy[:enabled] == true) && @policy[:worker_id].is_a?(String) &&
                    @policy[:worker_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/) && %w[explicit verified_scope].include?(@policy[:mode]) &&
@@ -231,7 +231,12 @@ module Legion
               raise Rejected, 'A scoped local adoption policy is required'
             end
 
-            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+            builder = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
+            workspace = if starting && new_enrollment_workspace?
+                          builder.preparation_root
+                        else
+                          builder.resolve
+                        end
             raise Rejected, "Invalid local adoption workspace: #{workspace[:error]}" unless workspace[:success]
 
             @verification_root = workspace[:path]
@@ -240,6 +245,16 @@ module Legion
             @source_set_engine = nil
             @source_set_authority = nil
             validate_mode!
+          end
+
+          # Only a configured initial enrollment can provision its private
+          # controller. A selected child or historical read never creates one.
+          def new_enrollment_workspace?
+            root = settings[:base_path]
+            return false unless root.is_a?(String) && !root.empty? && !File.exist?(root)
+            return false unless @policy[:mode] == 'verified_scope' && @policy[:retained_parent].nil?
+
+            settings.dig(:local_verification, :enrollment, :job).is_a?(Hash)
           end
 
           # Episodes keep their own execution and approval records. The native

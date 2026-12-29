@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.42
+**Version** 0.3.107
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -1579,13 +1579,34 @@ not approve a repair or permit a flat child grade to masquerade as canonical.
 
 ## Autonomous native sibling contracts
 
-The compiled Codegen contracts diagnose an omitted sibling API declaration or a
-heredoc falsely presented as callable API, together with a distinct validator
-defect. A cited pipeline failure only wakes diagnosis: the selected template
-must independently reproduce its own failed and protected checks against the
-pinned source before enrollment. The scheduler then creates, validates and
-freezes the package without a manually authored trial directory. Unsupported
-observations remain preparation work.
+The ordinary `GrowthCycle` actor runs the entire loop. A host can start without
+a prior trial by setting `extensions.mind_growth.contract_preparation.route` to
+an explicit `provider`, `instance` and `model`, and `base_path` to an absolute
+controller directory outside the checkout. Its parent must already exist,
+be owned by the daemon user and have no group or other access. Growth can
+create the private leaf for either first enrollment or intake. A new trial runs
+in a clean baseline worker if the host already loaded a different generation.
+The scheduler records a preparation origin, not an invented rejection.
+Existing enrollments and explicit requests take precedence.
+With no preparation route or enrollment, the ordinary proposal workflow remains
+in effect.
+
+Keep autonomous builds, local verification, repair and adoption enabled.
+Codegen must enable specs and independent review. With no explicit reviewer,
+the job binds a single review to the frozen route and output budget. An
+incompatible explicit reviewer defers enrollment; it is never overwritten.
+Approval always requires an independent result. Native B proposals require
+distinct requests, equal requested and effective limits and matching observed
+provider, instance, model and revision. Unknown deployment identity is
+unassessed, not an equal revision.
+
+The compiled Codegen contracts diagnose omitted accessors or public singleton
+aliases, heredoc text advertised as callable API, and nonpublic methods exposed
+as public, each with a distinct validator defect. A cited pipeline failure only wakes
+diagnosis: the selected template must independently reproduce its own failed
+and protected checks against the pinned source before enrollment. The scheduler
+then creates, validates and freezes the package without a manually authored
+trial directory. Unsupported observations remain preparation work.
 
 With Core 1.9.82, Tasker 0.4.11, Learning 0.1.23 and Factory 0.1.14, technical
 checks retain bounded failure codes and opaque task references beside their
@@ -1599,6 +1620,39 @@ native controls distinguishing it from prior failures. A different name, code,
 source digest or observation is not sufficient. With an authenticated retained
 parent, preparation preserves the prior repaired behavior as additional
 candidate qualification checks; an unsupported parent cannot be enrolled.
+An occupied scheduler slot resumes before preparation freezes another package.
+After declined or deferred retention, the next eligible trial inherits the
+restored G1 selection, including its new rollback selection ID. This is not
+credit for retaining G2. An unavailable restored selection blocks preparation
+on that source family rather than substituting installed bytes.
+
+Technical, workflow and screened change observations can wake diagnosis while
+another trial runs. A matching recovery withdraws the observation. A saved
+reply may finish publication after restart, but a consumed admission without
+a reply is not another generation opportunity. Ties and losses keep the
+authenticated G1 as parent without earning winner credit.
+If the first proposer returns a rejected edit, its private admission and
+terminal record remain authoritative. The normal actor can still deliver the
+other proposer's first request under the existing authenticated assignment.
+An input difference is recorded separately from matched deployment evidence;
+the rejected pair cannot enter transfer or be promoted.
+
+`growth_status` reports the controller and bound trial workspaces under
+`reactor`. Invocation totals count distinct response-backed native request
+IDs; replay is not a new call. Incomplete usage stays unknown. A selection,
+approval or rollback alone is not a reported gain.
+`reactor.scheduler` includes the current reader measurements and reservation
+plus the latest recorded disposition for each weakness. A failed preparation
+can therefore be distinguished from a consumed model attempt.
+When waiting, the scheduler also records the reason and blocked identities.
+An unassessed comparison exposes each arm's disposition and the admitted input
+change separately from the reason matching failed. No response text, sealed
+answers or request IDs are included in this projection.
+
+The structured repair schema offers only the authorized statement texts as
+`before` values, without indentation from the surrounding method excerpt.
+It requires a nonempty, single-line `after` with no outer whitespace. The editor
+and independent evaluator still check returned bytes without rewriting them.
 
 Each package binds its editable methods, public obligations, independent good
 and wrong controls, selected source, route, limits and private transfer cases.
@@ -1616,7 +1670,7 @@ is not a new protocol. The historical Factory B scope remains rejected: its
 declared method and pinned statement disagree, and its frozen files are not
 rewritten or repurposed into a new attempt.
 
-The templates pin Codegen 0.2.25 source bytes and use Eval 0.3.49, Exec 0.1.23
+The templates pin Codegen 0.2.25 source bytes and use Eval 0.3.50, Exec 0.1.23
 and legion-settings 1.4.9. CI pins their exact tested revisions. Native controls
 exercise preparation, independent review, cold G0/G1, nine blinded C executions,
 cold G2, restart, rollback and terminal-slot release. Deterministic test
@@ -1646,6 +1700,31 @@ It independently checks the restricted static source/client relationship,
 rejects a duplicate claim elsewhere in the request, and requires restoring A
 to restore the false declaration. The historical accessor comparison is
 unchanged; arbitrary deletions or different assignment text do not qualify.
+
+`codegen-sibling-visibility-v1` uses `sibling_visibility_exclusion_v1`.
+It checks a bounded `extend self` module and an explicit client call. The
+removed declaration must identify a private or protected instance method with
+no public singleton override. Dynamic visibility changes, ambiguous owners and
+unrelated request edits do not qualify. Native controls protect explicit
+singleton methods and methods after a `public` reset. The template independently
+rechecks accessor and heredoc behavior on a carried parent, retaining only
+checks that actually passed. Its three transfer cases and twenty separate
+confirmation cases use the same lead and regression rules as the heredoc trial.
+These are independently authored test materials, not evidence of a live gain.
+On an inherited visibility trial, the next A request consumes the validator's
+result for the new public reproduction. The baseline, edited and restored
+causal probes also use the selected validator. Neither sealed answers nor
+an earlier model response supplies that evidence.
+
+`codegen-sibling-aliases-v1` requires a public singleton alias bound to an
+existing method and a real client call missed by the validator. The
+`sibling_alias_declaration_v1` comparison accepts the addition of exactly that
+binding to the downstream request, with all other evidence unchanged. It uses
+three blind transfer cases and twenty separate confirmation cases. Release
+order determines which earlier controls must distinguish a new failure, not
+which trial runs first. The scheduler still ranks observations and verifies
+historical packages. Repairs on a selected parent must preserve its recovered
+behavior, including when the alias and visibility trials run in reverse order.
 
 Retained-use observation supports the sibling validator's Array result through
 the real public evidence consumer, not a whole-request String comparison.

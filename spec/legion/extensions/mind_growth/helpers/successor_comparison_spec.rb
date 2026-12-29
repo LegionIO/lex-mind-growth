@@ -105,6 +105,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
 
       def sha(text) = Digest::SHA256.hexdigest(text)
 
+      def unit_native_metadata_for(role:)
+        return @native_metadata_per_role[role] if @native_metadata_per_role&.key?(role)
+
+        { request_id: "unit-#{role}",
+          routing: { provider: 'local', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
+          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
+          tokens: { output: 32 }, stop: { reason: 'end_turn' } }
+      end
+
       def admission(role:, proposal:)
         input = proposal[:input_sha256]
         mechanism = {
@@ -120,12 +129,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
       end
 
       before do
+        @native_metadata_per_role = {}
         proof.merge!(sources: { 'target.rb' => source }, limits: { input_bytes: 4096 }, repair: policy[:repair].merge(scope: scope))
         reader = instance_double(helpers::CheckComparisonExecutionReader)
         allow(helpers::CheckComparisonExecutionReader).to receive(:new).and_return(reader)
         allow(reader).to receive(:proposal) do |reference:, **, &block|
           role, proposal = pair.find { |_, row| row[:reference] == reference }
-          block.call(admission(role: role, proposal: proposal))
+          block.call(admission(role: role, proposal: proposal), unit_native_metadata_for(role: role))
           { proof: proposal.slice(:request_id, :input_sha256).merge(implementation_sha256: proposal[:candidate_sha256]) }
         end
         expect(helpers::TransferRepair).not_to receive(:new)
@@ -196,8 +206,57 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
         end
         expect(driver.compare(proposals: pair)).to include(status: 'pending', verification_id: sha('review'))
         cold = described_class.new(root: @root, policy: policy, parent: parent)
-        expect(cold.compare(proposals: pair)).to include(success: false, reason: :independent_review_not_approved)
+        rejected = cold.compare(proposals: pair)
+        expect(rejected).to include(success: false, reason: :independent_review_not_approved)
+        expect(rejected.dig(:qualification_results, :g0)).to include(qualified: true, approved: true, verification_id: sha('review'))
+        expect(rejected.dig(:qualification_results, :g1)).to include(qualified: true, approved: false)
         expect(File.exist?(File.join(@root, 'comparison/plan.json'))).to be(false)
+      end
+
+      it 'leaves the other arm unobserved when the first review does not return' do
+        verifier = instance_double(helpers::CandidateVerification)
+        allow(helpers::CandidateVerification).to receive(:new).and_return(verifier)
+        expect(verifier).to receive(:qualify_comparison).once.and_return(success: false, status: :held, reason: :review_already_attempted)
+
+        assessment = driver.compare(proposals: pair)
+        expect(assessment.dig(:qualification_results, :g0)).to include(status: :held, reason: :review_already_attempted)
+        expect(assessment.dig(:qualification_results, :g1)).to eq(status: 'unobserved')
+      end
+
+      it 'rejects proposals with differing effective output ceilings and same requested cap' do
+        @native_metadata_per_role[:g1] = {
+          request_id: 'unit-g1', routing: { provider: 'local', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
+          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 4096 },
+          tokens: { output: 32 }, stop: { reason: 'end_turn' }
+        }
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_output_limit_mismatch)
+        expect(File.exist?(File.join(@root, 'comparison/plan.json'))).to be(false)
+      end
+
+      it 'rejects proposals with differing observed provider or model route' do
+        @native_metadata_per_role[:g1] = {
+          request_id: 'unit-g1', routing: { provider: 'other-provider', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
+          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
+          tokens: { output: 32 }, stop: { reason: 'end_turn' }
+        }
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_route_mismatch)
+        expect(File.exist?(File.join(@root, 'comparison/plan.json'))).to be(false)
+      end
+
+      it 'does not credit a matching model name after a revision change or with missing deployment evidence' do
+        metadata = unit_native_metadata_for(role: :g1)
+        @native_metadata_per_role[:g1] = metadata
+        metadata[:routing][:model_revision] = 'build-4'
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_revision_mismatch)
+        metadata[:routing].delete(:model_revision)
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_revision_unavailable)
+        metadata[:routing][:instance] = nil
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :unbound_comparison_controls)
+      end
+
+      it 'rejects proposals when native control evidence is absent on either arm' do
+        @native_metadata_per_role[:g0] = nil
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :unbound_comparison_controls)
       end
     end
   end

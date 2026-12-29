@@ -15,6 +15,17 @@ module Legion
           extend Legion::JSON::Helper
           include Legion::Logging::Helper
 
+          # Preparation, enrollment and execution must agree on the same
+          # predicate. A versioned episode never falls back to the original.
+          def self.for_mechanism(mechanism:)
+            require 'legion/extensions/mind_growth/helpers/sibling_visibility_comparison_input'
+            require 'legion/extensions/mind_growth/helpers/sibling_alias_comparison_input'
+
+            [Legion::Extensions::MindGrowth::Helpers::SiblingLiteralComparisonInput,
+             Legion::Extensions::MindGrowth::Helpers::SiblingVisibilityComparisonInput,
+             Legion::Extensions::MindGrowth::Helpers::SiblingAliasComparisonInput].find { |predicate| predicate::MECHANISM == mechanism }
+          end
+
           def self.declaration_delta?(before:, after:, declaration:)
             return false unless before.is_a?(Hash) && after.is_a?(Hash) && declaration.is_a?(String)
             return false unless declaration.match?(/\A(?:[mc]?attr_(?:reader|writer|accessor))\s+:[a-z_]\w*(?:,\s*:[a-z_]\w*)*\z/)

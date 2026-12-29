@@ -197,6 +197,50 @@ module Legion
               nil
             end
 
+            # Recompute the decision from the authenticated frozen verdict.
+            # A decline/defer cannot be relabeled to authorize a retained winner.
+            def matches_verdict?(decision:, verdict:)
+              return false unless decision.is_a?(Hash) && verdict.is_a?(Hash) &&
+                                  decision[:schema_version] == 2 && decision[:owner] == 'growth'
+
+              expected, reason = decide(verdict: verdict, rule: verdict.fetch(:rule))
+              fields = %i[parent enrollment verdict_id verdict_sha256 rule_pin native_outcome confirmation_status]
+              decision[:decision] == expected && decision[:reason] == reason && decision.slice(*fields) == verdict.slice(*fields)
+            end
+
+            # ── Read-only confirmation refusal inspection ──────────────
+            # Returns a held disposition only for a genuinely recorded,
+            # authenticated terminal refusal in the confirmation panel.
+            # Never writes state, never fabricates a verdict or decision.
+            # Requires the owning trial's scoped Settings context (enrollment).
+            def confirmation_disposition(root:)
+              root_path = ::File.realpath(root)
+              workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
+              return unless workspace[:success] && workspace[:path] == root_path
+
+              enrollment = Legion::Settings.dig(:extensions, :mind_growth, :local_verification, :enrollment)
+              return unless enrollment.is_a?(Hash)
+
+              recovery_artifact = ::File.join(root_path, Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader::RECOVERY_FILE)
+              return unless ::File.file?(recovery_artifact) && ::File.realpath(recovery_artifact) == recovery_artifact
+
+              evidence = Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader.authenticate(
+                root: root_path, artifact: recovery_artifact
+              )
+              return unless evidence
+
+              require 'legion/extensions/mind_growth/helpers/successor_confirmation'
+              confirmation = Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation.new(root: root_path)
+              panel = confirmation.read(parent: evidence[:parent], enrollment: enrollment)
+              return unless panel.is_a?(Hash) && panel[:terminal] == true && panel[:status].to_s == 'unassessed'
+
+              { status: :held, reason: panel[:reason], reference: panel[:reference] }
+            rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, KeyError, TypeError,
+                   Legion::Extensions::Eval::Helpers::CheckComparisonError => e
+              handle_exception(e, level: :warn, operation: :confirmation_disposition)
+              nil
+            end
+
             private
 
             # ── Workspace authentication ───────────────────────────────

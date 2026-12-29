@@ -243,7 +243,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
     expect(result).to include(success: true, status: :recorded)
   end
 
-  it 'releases a registered reservation after the native outcome consumer records identical B edits' do
+  it 'releases an identical-edit reservation but withholds the source when no active G1 was recorded' do
     first = described_class.run_growth_cycle
     trial_root = File.join(@test_dir, "validated-#{contract_id}")
     parent = { kind: 'evaluation', id: first.fetch(:verification).fetch(:evaluation_id), record_sha256: '1' * 64 }
@@ -278,8 +278,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'validated
       expect(report[:reserved]).to be_nil
       expect(report[:history].size).to eq(1)
       disposition = report[:history].first[:disposition]
-      expect(disposition[:status].to_sym).to eq(:closed)
-      expect(disposition).to include(reason: 'identical_proposals', reference: a_hash_including(kind: 'successor_terminal'))
+      expect(disposition[:status].to_sym).to eq(:held)
+      expect(disposition[:reason].to_sym).to eq(:restored_parent_unavailable)
+      expect(disposition[:reference]).to include(kind: 'successor_terminal')
+      expect(disposition).not_to have_key(:retained_parent)
+      expect(Legion::JSON.load(outcome_bytes).fetch(:record)).to include(status: 'tie', reason: 'identical_proposals')
       expect(File.binread(outcome[:artifact])).to eq(outcome_bytes)
       expect(File.binread(File.join(@enrolled_root, 'successor-a-held.json'))).to eq(hold_bytes)
     end

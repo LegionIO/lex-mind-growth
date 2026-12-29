@@ -90,7 +90,8 @@ module Legion
               runner_class: recent.last[:runner_class].dup,
               function:     recent.last[:function].dup,
               failures:     failures.size,
-              evidence_ids: recent.map { |row| row[:id].dup }
+              evidence_ids: recent.map { |row| row[:id].dup },
+              jobs:         failures.filter_map { |row| task_observation(row: row)&.fetch(:task_reference)&.values_at(:scope_sha256, :task_id) }.uniq.size
             }
             observations = recent.filter_map { |row| task_observation(row: row) }
             record[:observations] = observations unless observations.empty?

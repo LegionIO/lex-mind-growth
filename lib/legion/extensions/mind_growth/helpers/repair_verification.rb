@@ -31,6 +31,53 @@ module Legion
             refused(reason: :repair_verification_error)
           end
 
+          # Inspect the original review lock. A live reviewer holds the lock
+          # during assessment; an unlocked consumed marker without a result
+          # is a spent slot. An existing result that is not a genuine enrolled
+          # refusal becomes an uncertain scoped hold. Reuses the same prepared
+          # binding that verify_restored_repair writes to the lock, so the
+          # digest comparison authenticates generation+parent+request.
+          def spent_review(parent:, generation_id:, **)
+            @repair_store_root = nil
+            @comparison_binding = nil
+            require 'legion/extensions/mind_growth/helpers/candidate_repair'
+
+            restored = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new.proposal(parent: parent, generation_id: generation_id)
+            return unless restored[:status] == :revision_ready
+
+            proof = self.class.new.execution_evidence(**parent)
+            return unless proof
+
+            prepared = prepare_repair_verification(parent: parent, proof: proof, restored: restored)
+            return unless prepared[:success]
+
+            binding = repair_verification_binding
+            expected_lock = digest(value: binding)
+
+            result_path = File.join(@root, "repair-verification-#{generation_id}.json")
+            lock_path = "#{result_path}.lock"
+            return unless File.file?(lock_path)
+
+            File.open(lock_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |lock|
+              next unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
+              next unless lock.size.positive?
+
+              lock_bytes = lock.read(256)
+              next unless lock_bytes == expected_lock
+
+              if File.exist?(result_path)
+                uncertain_review(path: result_path, binding: binding, lock_bytes: lock_bytes, generation_id: generation_id, parent: parent)
+              else
+                { kind: 'review_lock', id: generation_id,
+                  lock_sha256: Digest::SHA256.hexdigest(lock_bytes),
+                  parent: parent }
+              end
+            end
+          rescue Legion::JSON::ParseError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :inspect_spent_review)
+            nil
+          end
+
           # Both frozen B candidates need independent review before either can
           # run on C. This receipt alone cannot pass comparison_chain?.
           def qualify_comparison(parent:, reference:, store:, candidate_sha256:, **)
@@ -45,6 +92,20 @@ module Legion
           end
 
           private
+
+          def uncertain_review(path:, binding:, lock_bytes:, generation_id:, parent:)
+            bytes = read(path: path, limit: @limits[:input_bytes] * 8)
+            return unless bytes
+
+            record = json_load(bytes)
+            return unless record.is_a?(Hash) && digest(value: record.except(:verification_id)) == record[:verification_id]
+            return unless digest(value: record[:binding]) == digest(value: binding)
+            return if Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.rejected_record?(record: record)
+            return if record[:qualified] == true && record[:approved] == true
+
+            { kind: 'review_uncertain', id: generation_id, verification_id: record[:verification_id],
+              lock_sha256: Digest::SHA256.hexdigest(lock_bytes), result_sha256: Digest::SHA256.hexdigest(bytes), parent: parent }
+          end
 
           def review_comparison(parent:, reference:, store:, comparison:)
             @repair_store_root = nil

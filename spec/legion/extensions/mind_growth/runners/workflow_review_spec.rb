@@ -8,7 +8,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_workfl
   let(:reader) { double('optional Synapse report reader') }
   let(:route) do
     { review_task_id: 109, synapse_id: 22, relationship_id: 9, runner_class: 'Example::Runners::Projects',
-      function: 'submit', failures: 2, task_ids: [17, 23], latest_at: now - 12, proposal_id: 8, challenge_id: 14 }
+      function: 'submit', failures: 2, task_ids: [17, 23], latest_at: now - 12, proposal_id: 8, challenge_id: 14, jobs: 2 }
   end
 
   def supply(checks: [], recoveries: [])
@@ -236,5 +236,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_workfl
     agenda = dream.dream_agenda_items
     expect(agenda[:recoveries]).to contain_exactly(include(description: a_string_including('separate route')))
     expect(agenda[:items].first.dig(:content, :evidence, :relationship_id)).to eq(9)
+  end
+
+  it 'includes authenticated complete episode job count independently of citation truncation' do
+    wide = route.merge(task_ids: [10, 20, 30, 40, 50], failures: 5)
+    supply(checks: [wide])
+    Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { citation_limit: 2 } } }) do
+      report = monitor.review_workflow(now: now)
+      check = report[:checks].first
+      expect(check[:task_ids]).to eq([40, 50])
+      expect(check[:jobs]).to eq(5)
+    end
   end
 end

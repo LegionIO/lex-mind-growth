@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'tmpdir'
+require 'json_schemer'
 require 'legion/extensions/codegen/helpers/statement_editor'
 require 'legion/extensions/eval'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
@@ -96,6 +97,25 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(resumed).to include(success: true, status: :revision_ready)
     expect(resumed.dig(:generation, :candidate_sources).values.first).to include('data = input.to_s')
     expect(repair).to have_received(:llm_structured).once
+  end
+
+  it 'constrains the response to the selected statement, not the indented line in the method excerpt' do
+    request.merge!(source_layout: 'canonical', task_context: task_grant)
+    expect(repair.advance(parent: identity)).to include(status: :revision_generated)
+    expect(repair).to have_received(:llm_structured) do |**arguments|
+      document = Legion::JSON.load(arguments.fetch(:messages).first.fetch(:content))
+      indented = document.dig(:evidence, :task_context, :excerpt).lines.fetch(1).chomp
+      # JSON Schema uses ECMA-262 anchors. Ruby's ^ and $ would accept one
+      # matching line of a multiline replacement instead of the whole value.
+      schema = JSONSchemer.schema(arguments.dig(:schema, :schema), regexp_resolver: 'ecma')
+      expect(schema.valid?({ edits: [edit] })).to be(true)
+      expect(schema.valid?({ edits: [edit.merge(before: indented)] })).to be(false)
+      expect(schema.valid?({ edits: [edit.merge(before: 'data')] })).to be(false)
+      expect(schema.valid?({ edits: [edit, edit] })).to be(false)
+      ['  data = input', 'data = input ', "data = input\ndata", "data = input\r", "data = input\n"].each do |replacement|
+        expect(schema.valid?({ edits: [edit.merge(after: replacement)] })).to be(false), replacement.inspect
+      end
+    end
   end
 
   it 'records a truncated native response without another attempt' do

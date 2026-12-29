@@ -119,10 +119,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SelectedGrowthRequest do
 
     unknown = policy.merge(input_comparison: { mechanism: 'unregistered_observation' })
     expect(resolver.successor(policy: unknown, loaded: @loaded)).to include(success: false, reason: :successor_policy_required)
-    incompatible = policy.merge(input_comparison: { mechanism: 'sibling_literal_exclusion_v1' })
-    expect(resolver.successor(policy: incompatible, loaded: @loaded)).to include(success: false, reason: :unsupported_successor_comparison)
-    changed = policy.merge(input_comparison: { mechanism: 'sibling_literal_exclusion_v1', drop_guards: true })
-    expect(resolver.successor(policy: changed, loaded: @loaded)).to include(success: false, reason: :successor_policy_required)
+    %w[sibling_literal_exclusion_v1 sibling_visibility_exclusion_v1 sibling_alias_declaration_v1].each do |mechanism|
+      incompatible = policy.merge(input_comparison: { mechanism: mechanism })
+      expect(resolver.successor(policy: incompatible, loaded: @loaded)).to include(success: false, reason: :unsupported_successor_comparison)
+      changed = policy.merge(input_comparison: { mechanism: mechanism, drop_guards: true })
+      expect(resolver.successor(policy: changed, loaded: @loaded)).to include(success: false, reason: :successor_policy_required)
+    end
 
     # A later independently approved A can retain an earlier B as its edit
     # base. The native snapshot reader remains the authority for both sources.

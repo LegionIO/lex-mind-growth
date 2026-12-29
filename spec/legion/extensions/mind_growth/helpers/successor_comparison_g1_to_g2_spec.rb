@@ -20,7 +20,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
       { case_id: id, source_file: { path: File.join(@root, id), sha256: Digest::SHA256.hexdigest(id) } }
     end
   end
-  let(:policy) { { request: request, repair: { provider: 'local', model: 'unit' }, cases: controls } }
+  let(:policy) { { request: request, repair: { provider: 'local', instance: 'local-one', model: 'unit' }, cases: controls } }
   let(:driver) { described_class.new(root: @root, policy: policy, parent: parent) }
   let(:inputs) do
     { g0: { statement: 'item.size', retained_checks: %w[one two] },
@@ -48,7 +48,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
   def proof
     @proof ||= parent.merge(request: request.merge(run_id: 'derived', selected_baseline: selected),
                             repair: policy[:repair].merge(scope: scope), sources: { 'target.rb' => source },
-                            limits: { input_bytes: 4096 })
+                            limits: { input_bytes: 4096, output_tokens: 8192 })
   end
 
   def admission(role:, proposal:)
@@ -62,6 +62,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
     { comparison_input: Legion::JSON.dump(inputs[role]), input_sha256: input, input_mechanism: mechanism,
       parent: parent, instructions_sha256: sha('instructions'),
       comparison_execution: { producer_pid: role == :g1 ? 2 : 1, loaded: { reference: role == :g1 ? selected : nil } } }
+  end
+
+  def unit_native_metadata_for(role:)
+    { request_id: pair.fetch(role).fetch(:request_id),
+      routing: policy[:repair].merge(model_revision: 'unscored-control-1'),
+      output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
+      tokens: { output: 32 }, stop: { reason: 'end_turn' } }
   end
 
   def facts
@@ -91,7 +98,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
     allow(helpers::CheckComparisonExecutionReader).to receive(:new).and_return(reader)
     allow(reader).to receive(:proposal) do |reference:, **, &block|
       role, proposal = pair.find { |_, row| row[:reference] == reference }
-      block&.call(admission(role: role, proposal: proposal))
+      block&.call(admission(role: role, proposal: proposal), unit_native_metadata_for(role: role))
       { proof: proposal.slice(:request_id, :input_sha256).merge(implementation_sha256: proposal[:candidate_sha256]) }
     end
 

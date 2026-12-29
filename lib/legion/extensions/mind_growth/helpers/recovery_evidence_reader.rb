@@ -26,7 +26,8 @@ module Legion
               path = ::File.join(root, RECOVERY_FILE)
               return unless artifact == path && ::File.file?(path) && ::File.realpath(path) == path
 
-              record = json_load(::File.binread(path))
+              bytes = ::File.binread(path)
+              record = json_load(bytes)
               return unless validate_structure(record: record)
               return unless validate_behavioral_chain(record: record)
               return unless validate_all_pids_distinct(record: record)
@@ -37,7 +38,9 @@ module Legion
               # Authenticate each invocation artifact's content, PID and mechanism
               return unless validate_invocation(root: root, stage: record[:activation], record: record, role: :activation)
               return unless validate_invocation(root: root, stage: record[:restart], record: record, role: :restart)
-              return unless validate_invocation(root: root, stage: record[:restoration], record: record, role: :restoration)
+
+              restoration = validate_invocation(root: root, stage: record[:restoration], record: record, role: :restoration)
+              return unless restoration
 
               # Authenticate the independent approval via CandidateVerification
               verified = authenticate_verification(verification_id: verification_id, record: record)
@@ -52,6 +55,9 @@ module Legion
                 verified:                verified,
                 successor_generation_id: record.dig(:successor, :reference, :generation_id),
                 source_set_sha256:       record.dig(:successor, :source_set_sha256),
+                successor_reference:     record.dig(:successor, :reference),
+                restoration_reference:   restoration[:reference],
+                recovery_sha256:         Digest::SHA256.hexdigest(bytes),
                 rollback:                record[:rollback]
               }
             rescue IOError, SystemCallError, Legion::JSON::ParseError, KeyError, TypeError => e
@@ -145,7 +151,7 @@ module Legion
               # Restoration: must reference the rollback generation
               return false if (role == :restoration) && artifact[:source_set_sha256] != record.dig(:rollback, :source_set_sha256)
 
-              true
+              artifact
             end
 
             def authenticate_verification(verification_id:, record:)

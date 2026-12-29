@@ -115,13 +115,24 @@ module Legion
 
           def render_read_context(definition:, selected:)
             variables = nodes(root: definition, type: Prism::InstanceVariableReadNode).map(&:name) + [:@permitted_local_context]
+            calls = read_context_calls(selected: selected)
+            mutable = mutable_local_names(context: definition).uniq
+            if mutable.any?
+              # Callable does not imply a safe outer assignment. Both lists
+              # come from the same rules that check the returned statement.
+              rebinding = <<~TEXT
+                Locals mutated by this method: #{display_names(values: mutable)}.
+                A replacement may assign these only to themselves, a literal Array or Hash, or a call whose OUTERMOST name is one of:
+                #{display_names(values: calls & FRESH_CALLS)}. Other admitted calls may occur inside the expression, not as its final result.
+              TEXT
+            end
             READ_CONTEXT_INSTRUCTIONS + <<~TEXT
               Existing local identifiers in this approved method: #{display_names(values: definition.locals)}.
               Authorized read-only instance variables: #{display_names(values: variables)}.
-              Admitted non-mutating call names: #{display_names(values: read_context_calls(selected: selected))}.
+              Admitted non-mutating call names: #{display_names(values: calls)}.
               Existing constant references: #{display_names(values: read_context_constants(selected: selected))}.
               Selected local mutator operations retained by the grammar: #{display_names(values: read_context_mutators(selected: selected))}.
-              Each replacement must be one complete statement accepted by the native statement editor; only listed statements may change.
+              #{rebinding}Each replacement must be one complete statement accepted by the native statement editor; only listed statements may change.
               Replacement code must contain no CR or LF characters, no semicolon, and no leading or trailing whitespace.
               New local temporaries are permitted. Existing signatures, all other source bytes and all protected state remain unchanged.
             TEXT

@@ -52,6 +52,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
   let(:successor_ref) { { generation_id: '2' * 64 } }
   let(:successor_source_set) { '6' * 64 }
   let(:rollback_source_set) { '1' * 64 }
+  let(:restoration_reference) do
+    { generation_id: 'c' * 64, selection_id: sha('rollback-selection'), manifest_sha256: 'e' * 64, worker_id: 'test-worker' }
+  end
   let(:selected_generation) { sha('selected-generation') }
   let(:original_input_sha) { sha('original-input') }
   let(:successor_input_sha) { sha('successor-input') }
@@ -101,7 +104,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     rst_name, rst_bytes = build_invocation(pid: 200, input_sha256: successor_input_sha,
                                            reference: successor_ref, source_set_sha256: successor_source_set)
     res_name, res_bytes = build_invocation(pid: 300, input_sha256: original_input_sha,
-                                           reference: { generation_id: 'c' * 64 }, source_set_sha256: rollback_source_set)
+                                           reference: restoration_reference, source_set_sha256: rollback_source_set)
 
     require 'legion/extensions/mind_growth/lineage'
     ledger_path = File.join(@root, 'lineage.jsonl')
@@ -297,6 +300,56 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     )
     result = described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)
     expect(result).to include(success: true, decision: 'declined', reason: 'regression')
+  end
+
+  context 'when a failed confirmation leaves G1 selected' do
+    let(:snapshot) do
+      { feature_set: materials[:feature_set], reference: restoration_reference, source_set_sha256: rollback_source_set }
+    end
+    let(:adopter) { instance_double(helpers::LocalAdoption) }
+    let(:use) { helpers::RetainedRepairUse }
+
+    before do
+      write_recovery!
+      rows = scored_panel[:case_results].map { |row| row.merge(protected_losses: 1) }
+      allow(helpers::SuccessorConfirmation).to receive(:new).and_return(
+        instance_double(helpers::SuccessorConfirmation, advance: nil, read: scored_panel.merge(case_results: rows))
+      )
+      allow(use).to receive(:context).and_return(retained_context)
+      allow(helpers::LocalAdoption).to receive(:new).and_return(adopter)
+      allow(adopter).to receive(:rollback_snapshot).with(
+        reference: restoration_reference, successor_reference: successor_ref
+      ).and_return(snapshot)
+      expect(described_class.advance(root: @root, enrollment: enrollment, recovery: recovery)).to include(decision: 'declined')
+    end
+
+    it 'carries the restoration selection across roots without authorizing winner credit' do
+      descriptor = use.restored_parent_descriptor(root: @root)
+      expect(descriptor).to include(kind: 'restored_g1', reference: restoration_reference)
+      expect(use.authenticate_parent(descriptor: descriptor, feature_set: materials[:feature_set])).to include(snapshot: snapshot)
+      expect(use.parent_descriptor(root: @root)).to be_nil
+      expect(described_class.gain_reported?(root: @root)).to include(reported: false, reason: :not_retained)
+      stale = descriptor.merge(reference: restoration_reference.merge(selection_id: sha('original-selection')))
+      expect(use.authenticate_parent(descriptor: stale, feature_set: materials[:feature_set])).to be_nil
+    end
+
+    it 'rejects a substituted source vector, a missing selection and missing recovery' do
+      allow(adopter).to receive(:rollback_snapshot).and_return(snapshot.merge(source_set_sha256: sha('other')), nil, snapshot)
+      expect(use.restored_parent_descriptor(root: @root)).to be_nil
+      expect(use.restored_parent_descriptor(root: @root)).to be_nil
+      File.unlink(recovery[:artifact])
+      expect(use.restored_parent_descriptor(root: @root)).to be_nil
+    end
+
+    it 'refuses a re-addressed decision inconsistent with the frozen verdict' do
+      decision = described_class.read(root: @root).except(:decision_id).merge(decision: 'deferred', reason: 'incomplete_evidence')
+      decision[:decision_id] = sha(Legion::JSON.dump(decision))
+      path = File.join(@root, described_class::DECISION_RECEIPT)
+      File.chmod(0o600, path)
+      File.binwrite(path, Legion::JSON.dump(decision))
+      expect(described_class.read(root: @root)).to eq(decision)
+      expect(use.restored_parent_descriptor(root: @root)).to be_nil
+    end
   end
 
   # ── Recovery corruption negatives ───────────────────────────────
@@ -697,8 +750,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RetentionDecision do
     expect(result[:host_parent]).to eq(result[:loaded_parent])
     expect(result[:source_store]).not_to eq(result[:verification_root])
     review = result.fetch(:independent_review)
-    expect(review).to include(qualified: true, approved: true, review_calls: 1, dispatch_recorded: true, proposer_loaded: false,
+    expect(review).to include(success: true, qualified: true, approved: true, review_calls: 1,
+                              dispatch_recorded: true, proposer_loaded: false,
                               generation_id: result[:next_generation])
+    expect(review.dig(:adoption, :success)).to be(true)
+    expect(review.dig(:adoption, :status).to_s).to eq('selected')
+    expect(review.dig(:adoption, :reference)).not_to eq(result[:loaded_parent])
+    expect(review.dig(:adoption, :parent_generation_id)).to eq(result[:loaded_parent][:generation_id])
+    expect(review.dig(:handoff, :status).to_s).to eq('restart_required')
+    expect(review[:transition]).to include(feature: 'feedback', parent_reference: result[:loaded_parent])
+    expect(review[:parent_reference]).to eq(result[:loaded_parent])
     expect([result[:host_pid], result[:baseline_worker_pid], result[:producer_pid], result[:measurement_pid],
             review[:primary_pid], review[:before_pid], review[:candidate_pid]].uniq.size).to eq(7)
   end

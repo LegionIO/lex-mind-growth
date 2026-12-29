@@ -52,6 +52,50 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
     expect(report[:checks].first[:observations].first.dig(:task_reference, :attempt_id)).to eq('attempt-1')
   end
 
+  it 'counts distinct authenticated task references by scope and task_id independently of attempt_id' do
+    scope_a = 'a' * 64
+    scope_b = 'b' * 64
+    rows = [
+      receipt(id: 1).merge(task_reference: { task_id: 10, attempt_id: 'first',  scope_sha256: scope_a }),
+      receipt(id: 2).merge(task_reference: { task_id: 10, attempt_id: 'second', scope_sha256: scope_a }),
+      receipt(id: 3).merge(task_reference: { task_id: 20, attempt_id: 'first',  scope_sha256: scope_a }),
+      receipt(id: 4).merge(task_reference: { task_id: 10, attempt_id: 'first',  scope_sha256: scope_b })
+    ]
+    supply(outcomes: rows)
+    report = monitor.review_outcomes(now: 101)
+    check = report[:checks].first
+    # 3 distinct (scope, task_id) pairs: (a, 10), (a, 20), (b, 10)
+    expect(check[:jobs]).to eq(3)
+    # evidence_ids still bounded by citation_limit (default 4)
+    expect(check[:evidence_ids].size).to eq(4)
+  end
+
+  it 'reports zero jobs when failures have no authenticated task references' do
+    supply(outcomes: [receipt(id: 1), receipt(id: 2)])
+    report = monitor.review_outcomes(now: 101)
+    check = report[:checks].first
+    expect(check[:jobs]).to eq(0)
+    expect(check[:failures]).to eq(2)
+    expect(check[:evidence_ids].size).to eq(2)
+  end
+
+  it 'counts jobs across the full episode not just the citation window' do
+    scope = 'c' * 64
+    rows = (1..6).map do |id|
+      receipt(id: id).merge(task_reference: { task_id: id, attempt_id: 'a', scope_sha256: scope })
+    end
+    supply(outcomes: rows)
+    Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { citation_limit: 2 } } }) do
+      report = monitor.review_outcomes(now: 101)
+      check = report[:checks].first
+      # Only 2 evidence_ids due to citation_limit
+      expect(check[:evidence_ids].size).to eq(2)
+      # But jobs counts across all 6 failures
+      expect(check[:jobs]).to eq(6)
+      expect(check[:failures]).to eq(6)
+    end
+  end
+
   it 'does not forward arbitrary diagnostic payloads or merge conflicting task references' do
     first = receipt(id: 1).merge(task_reference: { error: 'private diagnostic body' })
     second = receipt(id: 2).merge(outcome_code:   'validation_failed',
@@ -84,7 +128,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_outcom
     agenda = dreams.dream_agenda_items
     expect(agenda).to include(items: [], count: 0, reason: :verified_recovery)
     expect(agenda[:recoveries]).to contain_exactly(
-      runner_class: source, function: 'grow', failures: 2, evidence_ids: failures.map { |row| row[:id] }, recovery_id: success[:id],
+      runner_class: source, function: 'grow', failures: 2, jobs: 0, evidence_ids: failures.map { |row| row[:id] }, recovery_id: success[:id],
       description: a_string_including('succeeded after 2 consecutive failures')
     )
     allow(client).to receive(:technical_outcomes).and_return(success: true, outcomes: [*failures, success, next_success])
