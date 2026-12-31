@@ -28,6 +28,7 @@ module Legion
           class << self
             include Legion::JSON::Helper
             include Legion::Logging::Helper
+            include Legion::Settings::Helper
 
             # ── Lifecycle entry point ────────────────────────────────────
             # Authenticates recovery evidence on disk, drives confirmation
@@ -218,7 +219,7 @@ module Legion
               workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
               return unless workspace[:success] && workspace[:path] == root_path
 
-              enrollment = Legion::Settings.dig(:extensions, :mind_growth, :local_verification, :enrollment)
+              enrollment = settings.dig(:local_verification, :enrollment)
               return unless enrollment.is_a?(Hash)
 
               recovery_artifact = ::File.join(root_path, Legion::Extensions::MindGrowth::Helpers::RecoveryEvidenceReader::RECOVERY_FILE)

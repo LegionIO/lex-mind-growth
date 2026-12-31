@@ -13,6 +13,7 @@ Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: false } }) d
 end
 require 'legion/extensions/mind_growth/helpers/successor_worker'
 require 'legion/extensions/mind_growth/helpers/growth_reactor'
+require_relative '../native_structured_transport'
 
 input = Legion::JSON.load(File.binread(ARGV.fetch(0)))
 helpers = Legion::Extensions::MindGrowth::Helpers
@@ -22,16 +23,22 @@ route = job.dig(:local_verification, :enrollment, :route)
 limit = job.dig(:canary_limits, :output_tokens)
 reviews = []
 Legion::LLM.define_singleton_method(:started?) { true }
-Legion::LLM.define_singleton_method(:structured) do |**arguments|
+transport = NativeStructuredTransport.new(route: route, limit: limit) do |arguments|
   raise 'primary attempted another generation' if arguments.dig(:caller, :operation).to_s == 'local_verification_repair'
 
   reviews << arguments
   raise 'primary attempted another independent review' unless reviews.one?
 
-  { valid:    true,
-    data:     { recommendation: 'approve', confidence: 1.0, issues: [], explanation: 'Deterministic independent review boundary.' },
-    metadata: { request_id: 'retained-next-independent-review', routing: route, stop: { reason: 'end_turn' },
-                output_limit: { requested_max_tokens: limit, effective_max_tokens: limit }, tokens: { output: 32 } } }
+  unless arguments.slice(:provider, :instance, :model) == route && arguments[:maximum_attempts] == 1 && arguments[:max_tokens] == limit
+    raise 'primary review changed its pinned policy'
+  end
+
+  { data:       { recommendation: 'approve', confidence: 1.0, issues: [], explanation: 'Deterministic independent review boundary.' },
+    fixture_id: 'retained-next-independent-review' }
+end
+native_structured = Legion::LLM.method(:structured)
+Legion::LLM.define_singleton_method(:structured) do |**arguments|
+  transport.invoke(arguments: arguments) { native_structured.call(**arguments) }
 end
 
 result = Legion::Settings.with_overlay(input.fetch(:profile)) do
@@ -113,4 +120,5 @@ result = Legion::Settings.with_overlay(input.fetch(:profile)) do
       proposer_loaded: helpers::LocalAdoption.loaded&.dig(:loaded) == true }
   end
 end
+transport.close
 puts Legion::JSON.dump(result)

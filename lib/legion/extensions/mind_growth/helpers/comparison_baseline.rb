@@ -26,7 +26,7 @@ module Legion
           def initialize(root:, parent:)
             @root = File.realpath(root)
             @parent = json_load(json_dump(parent))
-            @attempt = CheckComparisonAttempt.new
+            @attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
             @limits = Legion::Extensions::Eval.settings[:comparison]
             @store_class = Legion::Extensions::Eval::Helpers::ComparisonStore
           end
@@ -44,10 +44,8 @@ module Legion
 
             key = slot(case_id: control[:case_id])
             store = @store_class.new(root: store_root, bytes: @limits[:record_bytes])
-            record = store.synchronize do
-              store.read(name: "baseline-#{key}.json") ||
-                measure(store: store, key: key, control: control, documents: documents)
-            end
+            record = store.synchronize { store.read(name: "baseline-#{key}.json") }
+            record ||= measure(store: store, key: key, control: control, documents: documents)
             return held.merge(stage: :execution, native_evaluation: @native_failure) unless record
 
             reference = { kind: 'comparison_baseline', id: record[:id], case_id: control[:case_id], parent: @parent.dup }
@@ -138,10 +136,14 @@ module Legion
 
           def measure(store:, key:, control:, documents:)
             reservation = "attempt-#{key}.json"
-            return if store.exists?(name: reservation)
-
             binding = { parent: @parent, control: control, source_sha256: documents[:source_sha256] }
-            claim = store.write(name: reservation, payload: binding)
+            claim = store.synchronize do
+              next if store.exists?(name: reservation)
+
+              store.write(name: reservation, payload: binding)
+            end
+            return unless claim
+
             result = vector(control: control).evaluate(source: documents[:source], prelude: documents[:prelude],
                                                        spec_code: documents[:spec_code], mapping: documents[:mapping],
                                                        spec_sha256: documents[:spec_sha256],
@@ -151,7 +153,7 @@ module Legion
 
             payload = { input_digest: claim[:id], native_evaluation_json: result[:native_evaluation_json],
                         source: documents[:source], scope: documents[:scope], path: control[:source_path] }
-            store.write(name: "baseline-#{key}.json", payload: payload)
+            store.synchronize { store.write(name: "baseline-#{key}.json", payload: payload) }
           end
 
           def restore(reference:, control:)

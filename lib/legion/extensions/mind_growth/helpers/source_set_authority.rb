@@ -12,10 +12,12 @@ module Legion
         # Ancestor contexts are accepted only when they match the descriptor
         # chain derived from the authenticated parent context.
         class SourceSetAuthority
+          include Legion::Settings::Helper
+
           def initialize(parent_context: nil, **)
             @local = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
             @local_context = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.context(
-              root: Legion::Settings.dig(:extensions, :mind_growth, :base_path)
+              root: settings[:base_path]
             )
             @parent_context = parent_context
             @contexts = {}

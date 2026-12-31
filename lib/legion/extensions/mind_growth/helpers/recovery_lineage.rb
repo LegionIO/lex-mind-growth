@@ -24,13 +24,14 @@ module Legion
           class << self
             include Legion::JSON::Helper
             include Legion::Logging::Helper
+            include Legion::Settings::Helper
 
             # A later episode owns its measurements, not a new ancestry ledger.
             # Resolve through the same authenticated parent as native adoption.
             def ledger_path(root:)
               root_path = ::File.realpath(root)
-              growth = Legion::Settings[:extensions]&.dig(:mind_growth)
-              policy = growth&.fetch(:local_adoption, nil)
+              growth = settings
+              policy = growth[:local_adoption]
               if policy.is_a?(Hash) && policy[:retained_parent]
                 raise IOError, 'Lineage workspace does not match its active policy' unless growth[:base_path] == root_path
 

@@ -39,19 +39,19 @@ module Legion
                   objective: 'Check stock availability via the sibling and return sufficient or reorder. ' \
                              'Central warehouse adds 20 units to the base derived from SKU byte sum modulo 50.',
                   failures: [
-                    { input: { sku: 'AXLE', warehouse: 'central', reorder_point: 55, mode: 'solve' },
+                    { input:    { sku: 'AXLE', warehouse: 'central', reorder_point: 55, mode: 'solve' },
                       expected: 'sufficient' },
-                    { input: { sku: 'BOX', warehouse: 'central', reorder_point: 45, mode: 'solve' },
+                    { input:    { sku: 'BOX', warehouse: 'central', reorder_point: 45, mode: 'solve' },
                       expected: 'sufficient' }
                   ],
                   protected_groups: [
-                    [{ input: { sku: 'HELLO', warehouse: 'depot', reorder_point: 0, mode: 'audit' },
+                    [{ input:    { sku: 'HELLO', warehouse: 'depot', reorder_point: 0, mode: 'audit' },
                        expected: 'HELLO' },
-                     { input: { sku: 'x', warehouse: 'central', reorder_point: 0, mode: 'audit' },
+                     { input:    { sku: 'x', warehouse: 'central', reorder_point: 0, mode: 'audit' },
                        expected: 'X' }],
-                    [{ input: { sku: 'AXLE', warehouse: 'depot', reorder_point: 0, mode: 'length' },
+                    [{ input:    { sku: 'AXLE', warehouse: 'depot', reorder_point: 0, mode: 'length' },
                        expected: 4 },
-                     { input: { sku: 'BOX', warehouse: 'central', reorder_point: 0, mode: 'length' },
+                     { input:    { sku: 'BOX', warehouse: 'central', reorder_point: 0, mode: 'length' },
                        expected: 3 }]
                   ]
                 )
@@ -88,19 +88,19 @@ module Legion
                              'standard is 200; add 50 cents per started 100-gram increment. ' \
                              'Return a hash with zone, items and cost.',
                   failures: [
-                    { input: { weight_grams: 300, zone: 'express', items: ['A'], mode: 'ship' },
+                    { input:    { weight_grams: 300, zone: 'express', items: ['A'], mode: 'ship' },
                       expected: { zone: 'express', items: ['A'], cost: 650 } },
-                    { input: { weight_grams: 250, zone: 'standard', items: ['X'], mode: 'ship' },
+                    { input:    { weight_grams: 250, zone: 'standard', items: ['X'], mode: 'ship' },
                       expected: { zone: 'standard', items: ['X'], cost: 350 } }
                   ],
                   protected_groups: [
-                    [{ input: { weight_grams: 0, zone: 'express', items: [], mode: 'label' },
+                    [{ input:    { weight_grams: 0, zone: 'express', items: [], mode: 'label' },
                        expected: 'Express' },
-                     { input: { weight_grams: 0, zone: 'standard', items: [], mode: 'label' },
+                     { input:    { weight_grams: 0, zone: 'standard', items: [], mode: 'label' },
                        expected: 'Standard' }],
-                    [{ input: { weight_grams: 0, zone: 'express', items: %w[A B C], mode: 'count' },
+                    [{ input:    { weight_grams: 0, zone: 'express', items: %w[A B C], mode: 'count' },
                        expected: 3 },
-                     { input: { weight_grams: 0, zone: 'standard', items: [], mode: 'count' },
+                     { input:    { weight_grams: 0, zone: 'standard', items: [], mode: 'count' },
                        expected: 0 }]
                   ]
                 )

@@ -33,7 +33,8 @@ module Legion
               File.binwrite(entry, File.binread(ENTRY))
               execution = Legion::Extensions::Exec::Helpers::IsolatedRuby.new.launch(
                 dir: root, entry: entry, input: json_generate({ role: role, inputs: inputs }),
-                load_paths: [root], timeout: 15, output_bytes: 1_048_576, protected_paths: [File.realpath(Dir.pwd)]
+                load_paths: [root, *%w[legion-json multi_json].flat_map { |name| Gem.loaded_specs.fetch(name).full_require_paths }],
+                timeout: 15, output_bytes: 1_048_576, protected_paths: [File.realpath(Dir.pwd)]
               )
               raise IOError, 'sibling candidate source changed' unless Digest::SHA256.file(path).hexdigest == sha
 

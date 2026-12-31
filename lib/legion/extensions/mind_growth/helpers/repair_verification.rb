@@ -31,9 +31,8 @@ module Legion
             refused(reason: :repair_verification_error)
           end
 
-          # Inspect the original review lock. A live reviewer holds the lock
-          # during assessment; an unlocked consumed marker without a result
-          # is a spent slot. An existing result that is not a genuine enrolled
+          # Inspect the original review claim. Its marker without a result
+          # remains a spent slot. An existing result that is not a genuine enrolled
           # refusal becomes an uncertain scoped hold. Reuses the same prepared
           # binding that verify_restored_repair writes to the lock, so the
           # digest comparison authenticates generation+parent+request.
@@ -204,7 +203,9 @@ module Legion
             feedback_path = authenticated_feedback_path(proof: proof)
             return false unless feedback_path && request[:path] == feedback_path
 
-            return false unless reference.is_a?(Hash) && reference.keys.sort == CheckComparisonExecutionReader::GENERATION_FIELDS
+            unless reference.is_a?(Hash) && reference.keys.sort == Legion::Extensions::MindGrowth::Helpers::CheckComparisonExecutionReader::GENERATION_FIELDS
+              return false
+            end
             return false unless reference[:kind] == 'repair_generation' && reference[:parent] == parent
             return false unless reference[:arm_id].is_a?(String) && reference[:arm_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/)
 
@@ -279,7 +280,7 @@ module Legion
               Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET
             end
           rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :authenticated_feedback_path)
+            handle_exception(e, level: :warn, operation: :authenticated_feedback_path)
             nil
           end
 
@@ -355,33 +356,29 @@ module Legion
           def verify_restored_repair(restored:)
             binding = repair_verification_binding
             path = File.join(@root, "repair-verification-#{restored[:generation][:generation_id]}.json")
-            File.open("#{path}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-              return refused(reason: :verification_busy) unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
+            refusal = restore_canonical_before_refusal(binding: binding)
+            return refusal if refusal
+            return restore_repair_result(path: path, binding: binding) if File.exist?(path)
 
+            enrollment = settings.dig(:local_verification, :enrollment)
+            if !fixture_repair? && enrollment &&
+               !Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(
+                 validation: @policy[:validation], route: enrollment[:route], limit: @limits[:output_tokens]
+               )
+              return refused(reason: :unpinned_independent_review)
+            end
+
+            unless claim_verification(path: "#{path}.lock", binding: binding)
               refusal = restore_canonical_before_refusal(binding: binding)
               return refusal if refusal
               return restore_repair_result(path: path, binding: binding) if File.exist?(path)
 
-              if fixture_repair?
-                assess_fixture_repair(path: path, binding: binding)
-              else
-                enrollment = settings.dig(:local_verification, :enrollment)
-                if enrollment
-                  unless SuccessorEnrollment.review_pinned?(validation: @policy[:validation], route: enrollment[:route], limit: @limits[:output_tokens])
-                    return refused(reason: :unpinned_independent_review)
-                  end
-
-                  # A crash after dispatch consumes the review slot even when
-                  # the final receipt did not reach disk.
-                  return refused(reason: :review_already_attempted) if lock.size.positive?
-
-                  lock.write(digest(value: binding))
-                  lock.flush
-                  lock.fsync
-                end
-                assess(path: path, binding: binding, classification: 'model_generated_repair')
-              end
+              return refused(reason: :review_already_attempted)
             end
+
+            return assess_fixture_repair(path: path, binding: binding) if fixture_repair?
+
+            assess(path: path, binding: binding, classification: 'model_generated_repair')
           end
 
           def fixture_repair?

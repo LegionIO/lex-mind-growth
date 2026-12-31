@@ -10,8 +10,11 @@ module Legion
         #
         # A record is a frozen Hash with symbol keys. The canonical byte form is
         # the record's fields (excluding :record_hash) with keys sorted, generated
-        # with JSON.generate, and its SHA256 hex digest is :record_hash.
+        # with Legion::JSON.generate, preserving the original Ruby JSON bytes,
+        # and its SHA256 hex digest is :record_hash.
         class Record
+          extend Legion::JSON::Helper
+
           FIELDS = %i[
             schema_version
             generation_id
@@ -91,7 +94,7 @@ module Legion
 
             def canonical_bytes(record)
               sorted = record.transform_keys(&:to_s).sort.to_h
-              ::JSON.generate(sorted)
+              json_generate(sorted)
             end
 
             def validate_record(record)
@@ -117,7 +120,7 @@ module Legion
               keys.each { |key| canonical_fields[key] = fields.fetch(key) }
               canonical_fields[:schema_version] = fields.fetch(:schema_version)
               sorted = canonical_fields.transform_keys(&:to_s).sort.to_h
-              Digest::SHA256.hexdigest(::JSON.generate(sorted))
+              Digest::SHA256.hexdigest(json_generate(sorted))
             end
 
             def process_fields(**fields) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity

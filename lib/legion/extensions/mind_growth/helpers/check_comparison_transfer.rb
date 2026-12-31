@@ -22,7 +22,8 @@ module Legion
             @cases = cases
             @case_controls = case_controls
             @transfer_repair_opts = transfer_repair_opts
-            @reader = CheckComparisonExecutionReader.new(cases: cases, stores: stores, transfer_repair_opts: transfer_repair_opts)
+            @reader = Legion::Extensions::MindGrowth::Helpers::CheckComparisonExecutionReader.new(cases: cases, stores: stores,
+                                                                                                  transfer_repair_opts: transfer_repair_opts)
           end
 
           def freeze(plan:, **)

@@ -168,14 +168,14 @@ module Legion
                   objective: 'Sum quantities per category. Each item has :category and :qty. ' \
                              'Return a hash mapping each category to its total quantity.',
                   failures: [
-                    { input: { items: [{ category: 'fiction', qty: 3 }, { category: 'science', qty: 2 },
-                                       { category: 'fiction', qty: 1 }], mode: 'solve' },
+                    { input:    { items: [{ category: 'fiction', qty: 3 }, { category: 'science', qty: 2 },
+                                          { category: 'fiction', qty: 1 }], mode: 'solve' },
                       expected: { 'fiction' => 4, 'science' => 2 } },
-                    { input: { items: [{ category: 'math', qty: 5 }], mode: 'solve' },
+                    { input:    { items: [{ category: 'math', qty: 5 }], mode: 'solve' },
                       expected: { 'math' => 5 } }
                   ],
                   protected_groups: [
-                    [{ input: { items: [{ category: 'a', qty: 2 }, { category: 'b', qty: 3 }], mode: 'total' },
+                    [{ input:    { items: [{ category: 'a', qty: 2 }, { category: 'b', qty: 3 }], mode: 'total' },
                        expected: 5 },
                      { input: { items: [], mode: 'total' }, expected: 0 }],
                     [{ input: { items: [{ category: 'a', qty: 1 }], mode: 'lines' }, expected: 1 },
@@ -212,19 +212,19 @@ module Legion
                   objective: 'Calculate event budget surplus: total income minus total expenses. ' \
                              'Both are arrays of integers. Result may be negative.',
                   failures: [
-                    { input: { income_items: [1000, 500], expense_items: [300, 200], mode: 'solve' },
+                    { input:    { income_items: [1000, 500], expense_items: [300, 200], mode: 'solve' },
                       expected: 1000 },
-                    { input: { income_items: [100], expense_items: [150], mode: 'solve' },
+                    { input:    { income_items: [100], expense_items: [150], mode: 'solve' },
                       expected: -50 }
                   ],
                   protected_groups: [
-                    [{ input: { income_items: [100], expense_items: [50, 25], mode: 'expenses' },
+                    [{ input:    { income_items: [100], expense_items: [50, 25], mode: 'expenses' },
                        expected: 75 },
-                     { input: { income_items: [], expense_items: [], mode: 'expenses' },
+                     { input:    { income_items: [], expense_items: [], mode: 'expenses' },
                        expected: 0 }],
-                    [{ input: { income_items: [1, 2], expense_items: [3], mode: 'entries' },
+                    [{ input:    { income_items: [1, 2], expense_items: [3], mode: 'entries' },
                        expected: 3 },
-                     { input: { income_items: [], expense_items: [], mode: 'entries' },
+                     { input:    { income_items: [], expense_items: [], mode: 'entries' },
                        expected: 0 }]
                   ]
                 )

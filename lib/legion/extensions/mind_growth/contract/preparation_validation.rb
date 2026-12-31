@@ -468,11 +468,12 @@ module Legion
             causal = preparation[:causal]
             return failure(reason: :missing_causal) unless causal.is_a?(Hash)
             return failure(reason: :causal_incomplete) unless causal_fields_present?(causal: causal)
+
             if causal[:fact_path] == %w[evidence sibling_api]
               fact = causal[:expected_fact]
               mechanism = contract.dig(:manifest, :input_comparison, :mechanism)
-              if fact.is_a?(Hash) || mechanism
-                return failure(reason: :causal_mechanism_mismatch) unless mechanism.is_a?(String) && fact.is_a?(Hash) && fact[:mechanism] == mechanism
+              if (fact.is_a?(Hash) || mechanism) && !(mechanism.is_a?(String) && fact.is_a?(Hash) && fact[:mechanism] == mechanism)
+                return failure(reason: :causal_mechanism_mismatch)
               end
             end
 

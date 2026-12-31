@@ -4,8 +4,6 @@ require 'digest/sha2'
 require 'tmpdir'
 require 'legion/json/helper'
 require 'legion/logging'
-require 'legion/extensions/eval/helpers/source_snapshot'
-require 'legion/extensions/exec/helpers/isolated_ruby'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/sibling_transfer_entry'
 
@@ -50,7 +48,7 @@ module Legion
           def self.contract_version_for_feature_set(feature_set:)
             return if feature_set.nil?
 
-            features = ApprovedSourceSet.features(feature_set: feature_set)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
             contract_version(context: features.fetch('context'), feedback: features.fetch('feedback'))
           end
 
@@ -155,10 +153,10 @@ module Legion
             return false unless mechanism[:schema_version] == 3
             return false unless mechanism[:code_sha256] == @task[:raw_source_sha256]
 
-            a_owner = SiblingTransferEntry::A_OWNER
-            a_method = SiblingTransferEntry::A_ENTRY_METHOD
-            b_owner = SiblingTransferEntry::B_OWNER
-            b_method = SiblingTransferEntry::B_ENTRY_METHOD
+            a_owner = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::A_OWNER
+            a_method = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::A_ENTRY_METHOD
+            b_owner = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::B_OWNER
+            b_method = Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::B_ENTRY_METHOD
             a = mechanism[:sibling_api_contract]
             b = mechanism[:cross_file_api_mismatches]
             return false unless a in { owner: ^a_owner, method: ^a_method, path: String, sha256: String, output_sha256: String, ** }
@@ -172,13 +170,15 @@ module Legion
           end
 
           def source_snapshot(source:)
+            require 'legion/extensions/eval/helpers/source_snapshot'
+
             if @contract_version == :codegen_sibling_v1
               entry = File.binread(File.expand_path('sibling_transfer_entry.rb', __dir__))
               evidence = @sibling_evidence_source
               readonly = {
-                @b_path                             => { source: source, sha256: Digest::SHA256.hexdigest(source) },
-                SIBLING_ENTRY_PATH                  => { source: entry, sha256: Digest::SHA256.hexdigest(entry) },
-                SiblingTransferEntry::EVIDENCE_PATH => { source: evidence, sha256: Digest::SHA256.hexdigest(evidence) }
+                @b_path                                                                      => { source: source, sha256: Digest::SHA256.hexdigest(source) },
+                SIBLING_ENTRY_PATH                                                           => { source: entry, sha256: Digest::SHA256.hexdigest(entry) },
+                Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry::EVIDENCE_PATH => { source: evidence, sha256: Digest::SHA256.hexdigest(evidence) }
               }
               return Legion::Extensions::Eval::Helpers::SourceSnapshot.new(snapshot: { target_path: @a_path, readonly_sources: readonly })
             end
@@ -191,6 +191,8 @@ module Legion
           end
 
           def launch(dir:, payload:)
+            require 'legion/extensions/exec/helpers/isolated_ruby'
+
             entry_path = @contract_version == :codegen_sibling_v1 ? SIBLING_ENTRY_PATH : ENTRY_PATH
             load_paths = [File.join(File.realpath(dir), 'lib')] + dependency_paths
             opts = { dir: File.realpath(dir), entry: File.join(File.realpath(dir), entry_path), input: payload,

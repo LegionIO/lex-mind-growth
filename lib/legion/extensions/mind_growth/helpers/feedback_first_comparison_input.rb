@@ -79,12 +79,13 @@ module Legion
             return unless scope.is_a?(Hash) && scope[:local_context].is_a?(Hash)
 
             sources = parent[:sources].transform_keys(&:to_s)
-            point = CandidateRepairScope.new.descriptors(sources: sources, scope: scope)&.first
+            point = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new.descriptors(sources: sources, scope: scope)&.first
             return unless point
 
-            PermittedLocalContext.new.build(source: sources.fetch(scope[:path]), path: scope[:path], source_sha256: scope[:source_sha256],
-                                            method_name: point[:method], statement: point[:statement], input_byte_limit: parent[:limits][:input_bytes],
-                                            **scope[:local_context])
+            Legion::Extensions::MindGrowth::Helpers::PermittedLocalContext.new.build(
+              source: sources.fetch(scope[:path]), path: scope[:path], source_sha256: scope[:source_sha256],
+              method_name: point[:method], statement: point[:statement], input_byte_limit: parent[:limits][:input_bytes], **scope[:local_context]
+            )
           end
 
           def relevant_bindings(facts)

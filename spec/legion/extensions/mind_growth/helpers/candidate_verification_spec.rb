@@ -64,6 +64,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
     expect(evaluator).not_to have_received(:review_generated)
   end
 
+  it 'releases the durable claim before review and holds an interrupted original review without repeating it' do
+    allow(evaluator).to receive(:review_generated) do
+      claim = Dir.glob(File.join(@root, 'verification-*.lock')).fetch(0)
+      File.open(claim, File::RDONLY | File::NOFOLLOW) do |file|
+        expect(file.flock(File::LOCK_EX | File::LOCK_NB)).to be_truthy
+      end
+      expect(verify).to include(success: false, reason: :verification_return_unavailable)
+      raise SystemExit, 1
+    end
+
+    expect { verify }.to raise_error(SystemExit)
+    expect(verify).to include(success: false, reason: :verification_return_unavailable)
+    expect(evaluator).to have_received(:review_generated).once
+  end
+
   it 'uses identical frozen specs on exact original and Codegen-materialized bytes' do
     result = verify
     expect(result).to include(success: true, qualified: true, approved: true)
@@ -104,6 +119,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification do
   it 'rejects a timeout as baseline qualification evidence' do
     baseline_review[:stages][:specs].merge!(exit_code: -1, output: 'specs timed out')
     expect(verify).to include(success: false, qualified: false)
+  end
+
+  it 'keeps an unsupported native review unassessed without approval or automatic retry' do
+    baseline_review[:stages] = { llm_review: { passed: false, status: :unsupported, reason: 'native_review_controls_unsupported' } }
+    expect(verify).to include(success: false, status: :held, reason: :independent_review_unavailable,
+                              assessment_status: :unassessed, qualified: false, approved: false)
+    expect(verify).to include(status: :held, reason: :verification_return_unavailable)
+    expect(evaluator).to have_received(:review_generated).once
+    expect(Dir.glob(File.join(@root, 'verification-*.json'))).to be_empty
   end
 
   it 'rejects a candidate that loses frozen examples despite a passing verdict' do

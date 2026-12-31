@@ -82,7 +82,7 @@ module Legion
             return unavailable(reason: :invalid_confirmation_parent) unless parent_reference?(parent)
             return unavailable(reason: :invalid_confirmation_enrollment) unless enrollment.is_a?(Hash) && enrollment[:trial_id].is_a?(String)
 
-            materials = SuccessorEnrollment.retention_materials(enrollment: enrollment)
+            materials = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.retention_materials(enrollment: enrollment)
             rule = materials[:rule]
             rule_pin = materials[:rule_pin]
             cases = materials[:cases]
@@ -101,17 +101,15 @@ module Legion
             original_case_ids = Array(rule.dig(:native_path, :sealed_case_ids))
             return unavailable(reason: :confirmation_cases_overlap_original, rule: rule, rule_pin: rule_pin) if panel_ids.intersect?(original_case_ids)
 
-            outcome = SuccessorOutcome.new(root: @root).winner(parent: parent)
+            outcome = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: @root).winner(parent: parent)
             return unavailable(reason: :confirmation_requires_winner, rule: rule, rule_pin: rule_pin) unless outcome[:success] && outcome[:promotable]
 
             evidence = load_evidence(parent: parent)
             return unavailable(reason: :confirmation_evidence_unavailable, rule: rule, rule_pin: rule_pin) unless evidence
 
             private_store = STORE.new(root: private_root, bytes: @bytes)
-            trial = private_store.synchronize do
-              load_or_create_trial(private_store: private_store, parent: parent, evidence: evidence,
-                                   cases: cases, enrollment: enrollment, materials: materials)
-            end
+            trial = load_or_create_trial(private_store: private_store, parent: parent, evidence: evidence,
+                                         cases: cases, enrollment: enrollment, materials: materials)
             return trial.merge(rule: rule, rule_pin: rule_pin) if trial[:success] == false
 
             trial = normalize_trial(trial: trial)
@@ -125,14 +123,14 @@ module Legion
             return unavailable(reason: :invalid_confirmation_parent) unless parent_reference?(parent)
             return unavailable(reason: :invalid_confirmation_enrollment) unless enrollment.is_a?(Hash) && enrollment[:trial_id].is_a?(String)
 
-            materials = SuccessorEnrollment.retention_materials(enrollment: enrollment)
+            materials = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.retention_materials(enrollment: enrollment)
             rule = materials[:rule]
             rule_pin = materials[:rule_pin]
 
             return unavailable(reason: :panel_unavailable_at_freeze, rule: rule, rule_pin: rule_pin) unless rule.dig(:winner_confirmation, :planned) == true
 
             # Authenticate the original winner still exists and is valid
-            outcome = SuccessorOutcome.new(root: @root).winner(parent: parent)
+            outcome = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: @root).winner(parent: parent)
             return unavailable(reason: :confirmation_requires_winner, rule: rule, rule_pin: rule_pin) unless outcome[:success] && outcome[:promotable]
 
             unless File.directory?(private_root) && File.directory?(public_root)
@@ -237,7 +235,7 @@ module Legion
 
           def load_or_create_trial(private_store:, parent:, evidence:, cases:, enrollment:, materials:)
             binding_digest = confirmation_binding(parent: parent, enrollment: enrollment, materials: materials, evidence: evidence)
-            existing = private_store.read(name: 'trial.json')
+            existing = private_store.synchronize { private_store.read(name: 'trial.json') }
             if existing
               CODEC.reject!(reason: :confirmation_enrollment_changed) unless existing[:payload][:binding] == binding_digest
               return existing[:payload]
@@ -249,20 +247,24 @@ module Legion
 
           def create_confirmation_trial(private_store:, parent:, evidence:, cases:, binding_digest:)
             implementations = evidence[:implementations]
-            saved_aliases = private_store.read(name: 'alias-mapping.json')
-            if saved_aliases
-              alias_record = normalize_alias_record(record: saved_aliases[:payload])
-              CODEC.reject!(reason: :confirmation_enrollment_changed) unless alias_record[:binding] == binding_digest
-              arm_mapping = alias_record.fetch(:original_to_confirmation)
-            else
-              arm_mapping = implementations.keys.sort.to_h { |original| [original, SecureRandom.hex(16)] }
-              alias_record = build_alias_record(implementations: implementations, arm_mapping: arm_mapping).merge(binding: binding_digest)
-              private_store.write(name: 'alias-mapping.json', payload: alias_record)
+            alias_record = private_store.synchronize do
+              saved_aliases = private_store.read(name: 'alias-mapping.json')
+              if saved_aliases
+                record = normalize_alias_record(record: saved_aliases[:payload])
+                CODEC.reject!(reason: :confirmation_enrollment_changed) unless record[:binding] == binding_digest
+                next record
+              end
+
+              mapping = implementations.keys.sort.to_h { |original| [original, SecureRandom.hex(16)] }
+              record = build_alias_record(implementations: implementations, arm_mapping: mapping).merge(binding: binding_digest)
+              private_store.write(name: 'alias-mapping.json', payload: record)
+              record
             end
+            arm_mapping = alias_record.fetch(:original_to_confirmation)
             confirmation_arms = arm_mapping.values.sort
             ids = build_trial_ids(role_mapping: alias_record[:role_mapping])
 
-            baseline = ComparisonBaseline.new(root: @root, parent: parent)
+            baseline = Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline.new(root: @root, parent: parent)
             trial_cases = cases.map do |control|
               result = baseline.prepare(control: control)
               unless result[:success]
@@ -283,7 +285,15 @@ module Legion
                       arm_aliases: alias_record[:confirmation_to_original], alias_record: alias_record, ids: ids,
                       cases: trial_cases, case_ids: trial_cases.map { |row| row[:case_id] },
                       original_evidence_plan_id: evidence[:plan_id] }
-            private_store.write(name: 'trial.json', payload: trial)[:payload]
+            private_store.synchronize do
+              existing = private_store.read(name: 'trial.json')
+              if existing
+                CODEC.reject!(reason: :confirmation_enrollment_changed) unless existing[:payload][:binding] == binding_digest
+                next existing[:payload]
+              end
+
+              private_store.write(name: 'trial.json', payload: trial)[:payload]
+            end
           end
 
           def build_alias_record(implementations:, arm_mapping:)
@@ -399,7 +409,7 @@ module Legion
           end
 
           def execute_transfer(context:, slot:, trial_case:, public_control:, impl_ref:, arm_store:)
-            repair = TransferRepair.new(root: @root, **transfer_repair_opts(trial: context[:trial]))
+            repair = Legion::Extensions::MindGrowth::Helpers::TransferRepair.new(root: @root, **transfer_repair_opts(trial: context[:trial]))
             result = repair.advance(
               plan_id: confirmation_plan_id, arm_id: slot[:arm_id], case_id: slot[:case_id],
               parent: context[:parent], baseline: trial_case[:baseline], implementation: impl_ref,
@@ -659,7 +669,7 @@ module Legion
                           vector[:payload][:assessment_status] == 'unassessed' &&
                           attempt[:payload].slice(:arm_id, :case_id, :plan_id) == slot.merge(plan_id: context[:plan][:id])
 
-            repair = TransferRepair.new(root: @root, **transfer_repair_opts(trial: context[:trial]))
+            repair = Legion::Extensions::MindGrowth::Helpers::TransferRepair.new(root: @root, **transfer_repair_opts(trial: context[:trial]))
             admitted = repair.read(reference: payload[:reference])
             return unless admitted && attempt[:payload][:input_digest] == CODEC.digest(value: { source: admitted[:source], reference: payload[:reference] })
 
@@ -679,7 +689,7 @@ module Legion
           rescue Legion::Extensions::Eval::Helpers::CheckComparisonError => e
             raise unless e.reason == 'comparison_record_missing'
 
-            handle_exception(e, level: :debug, operation: :read_pending_confirmation_record)
+            handle_exception(e, level: :warn, operation: :read_pending_confirmation_record)
             nil
           end
 
@@ -696,8 +706,10 @@ module Legion
             reader_cases = trial[:cases].map { |row| row.slice(:case_id, :baseline, :common_pins, :reset_sha256).merge(parent: parent) }
             stores = trial[:arms].to_h { |arm| [arm, File.join(@root, ARM_PREFIX, arm)] }
 
-            CheckComparisonTransfer.new(root: public_root, cases: reader_cases, stores: stores,
-                                        case_controls: context[:cases], transfer_repair_opts: transfer_repair_opts(trial: trial))
+            Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer.new(
+              root: public_root, cases: reader_cases, stores: stores,
+              case_controls: context[:cases], transfer_repair_opts: transfer_repair_opts(trial: trial)
+            )
           end
 
           def build_case_results(trial:)

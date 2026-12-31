@@ -106,7 +106,7 @@ module Legion
             begin
               File.open(path, 'wx', 0o600) { |file| file.write(json_dump(produced[:receipt])) }
             rescue Errno::EEXIST => e
-              new.handle_exception(e, level: :debug, operation: :write_validation_receipt)
+              new.handle_exception(e, level: :warn, operation: :write_validation_receipt)
               raced = read_receipt(path: path, contract: contract)
               return { success: true, receipt: raced, existing: true } if raced
 
@@ -364,7 +364,7 @@ module Legion
                                                              enabled: true, input_action: input_action } }
           end
 
-          def self.registered_contract(manifest_path:, gem_root:)
+          def self.registered_contract(manifest_path:, gem_root:, source_root: nil, **)
             package = File.dirname(manifest_path)
             checked = Legion::Extensions::MindGrowth::Contract::Author.verify_digests(root: package)
             raise ArgumentError, "contract package digests do not verify: #{checked[:errors]}" unless checked[:success]
@@ -372,9 +372,15 @@ module Legion
             manifest = checked[:manifest]
             role = resolve_contract_role(manifest: manifest)
             validate_contract_pins!(manifest: manifest)
-            source_root = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
-              feature_set: manifest.fetch(:feature_set), fallback: gem_root
-            )
+            source_root = if source_root
+                            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+                              feature_set: manifest.fetch(:feature_set), fallback: gem_root, project_root: source_root
+                            )
+                          else
+                            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(
+                              feature_set: manifest.fetch(:feature_set), fallback: gem_root
+                            )
+                          end
             if manifest.key?(:retained_parent)
               require 'legion/extensions/mind_growth/helpers/retained_repair_use'
               source_root = Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.source_root(

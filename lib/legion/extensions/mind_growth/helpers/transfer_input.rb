@@ -26,15 +26,15 @@ module Legion
           # Match the complete role pair to a native child protocol. A method
           # name alone cannot make an unrelated owner transfer-compatible.
           def self.transfer_compatible?(feature_set:)
-            !TransferWorker.contract_version_for_feature_set(feature_set: feature_set).nil?
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :transfer_compatible)
+            !Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: feature_set).nil?
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :transfer_compatible)
             false
           end
 
           def initialize(root:)
             @root = root
-            @attempt = CheckComparisonAttempt.new
+            @attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
           end
 
           def build(source:, implementation_sha256:, case_id:, baseline:, control:, parent:, current:)
@@ -43,7 +43,7 @@ module Legion
             job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: current)
             return held unless job
 
-            TransferWorker.new(**job).invoke(source: source, implementation_sha256: implementation_sha256) || held
+            Legion::Extensions::MindGrowth::Helpers::TransferWorker.new(**job).invoke(source: source, implementation_sha256: implementation_sha256) || held
           rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :build_transfer_input)
             held
@@ -55,8 +55,8 @@ module Legion
             job = resolve(parent: parent, baseline: baseline, control: control, case_id: case_id, current: false)
             return false unless job
 
-            TransferWorker.new(**job).valid?(mechanism: mechanism, input_sha256: input_sha256,
-                                             implementation_sha256: implementation_sha256)
+            Legion::Extensions::MindGrowth::Helpers::TransferWorker.new(**job).valid?(mechanism: mechanism, input_sha256: input_sha256,
+                                                                                      implementation_sha256: implementation_sha256)
           rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :read_transfer_input)
             false
@@ -81,12 +81,14 @@ module Legion
             )
             job = { practice: practice, input_bytes: target.dig(:limits, :input_bytes), task: task }
             feature_set = target.dig(:selected_baseline, :feature_set)
-            return job unless TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+            unless Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+              return job
+            end
 
             # ComparisonBaseline reopened the pinned scope and independently graded
             # this client. Neither the scope nor the control catalogue crosses stdin.
             task[:public_siblings] = grade[:scope][:public_siblings]
-            return unless SiblingTransferEntry.valid_task?(task: task)
+            return unless Legion::Extensions::MindGrowth::Helpers::SiblingTransferEntry.valid_task?(task: task)
 
             job.merge(protected_paths: sibling_protected_paths(control: control))
           end
@@ -94,7 +96,7 @@ module Legion
           def sibling_protected_paths(control:)
             package = settings.dig(:local_verification, :enrollment, :package_root)
             sealed = control.dig(:sealed_data_file, :path)
-            project = ApprovedSourceSet::PROJECT_ROOT
+            project = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT
             paths = [@root]
             paths << package if package.is_a?(String)
             paths << File.dirname(sealed) if sealed.is_a?(String)
@@ -121,19 +123,19 @@ module Legion
 
             selected = target.dig(:selected_baseline, :feature_set)
             if selected != feature_set
-              versions = [selected, feature_set].map { |name| TransferWorker.contract_version_for_feature_set(feature_set: name) }
+              versions = [selected, feature_set].map { |name| Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: name) }
               return if versions.include?(:codegen_sibling_v1)
             end
 
-            expected = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
+            expected = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')[:path]
             target if target.dig(:request, :path) == expected
-          rescue ApprovedSourceSet::Rejected, IOError, SystemCallError, Legion::JSON::ParseError, KeyError => e
-            handle_exception(e, level: :debug, operation: :transfer_feature_set)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, IOError, SystemCallError, Legion::JSON::ParseError, KeyError => e
+            handle_exception(e, level: :warn, operation: :transfer_feature_set)
             nil
           end
 
           def transfer_grade(baseline:, control:, case_id:, parent:, target:)
-            grade = ComparisonBaseline.new(root: @root, parent: parent).read(reference: baseline, control: control)
+            grade = Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline.new(root: @root, parent: parent).read(reference: baseline, control: control)
             return unless grade && grade[:id] == baseline[:id] && grade[:case_id] == case_id && public_grade?(grade: grade)
             return unless grade_pins_match?(grade: grade, target: target)
             return unless grade_source_match?(grade: grade, control: control)
@@ -174,8 +176,8 @@ module Legion
             reference = target.dig(:request, :selected_baseline)
             return unless reference.is_a?(Hash)
 
-            snapshot = LocalAdoption.new.snapshot(reference: reference, current: current)
-            metadata = SelectedBaselineCustody.new.metadata(snapshot: snapshot)
+            snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: reference, current: current)
+            metadata = Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: snapshot)
             return unless metadata && @attempt.digest(metadata) == @attempt.digest(target[:selected_baseline])
 
             context, feedback = contract_targets(feature_set: metadata[:feature_set])
@@ -194,10 +196,10 @@ module Legion
           # Both roles come from the authenticated selected source set. Feedback
           # can carry a verified gain retained from an earlier trial.
           def contract_targets(feature_set:)
-            features = ApprovedSourceSet.features(feature_set: feature_set)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
             [features.fetch('context'), features.fetch('feedback')]
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :transfer_contract_targets)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :transfer_contract_targets)
             nil
           end
 
@@ -212,10 +214,10 @@ module Legion
 
             enrollment = settings.dig(:local_verification, :enrollment)
             package_trial = enrollment.is_a?(Hash) && enrollment.key?(:trial_id) ? enrollment[:trial_id] : trial_id
-            resolved = SuccessorEnrollment.resolve_package(trial_id: package_trial, enrollment: enrollment || {})
+            resolved = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.resolve_package(trial_id: package_trial, enrollment: enrollment || {})
             resolved[:feature_set]
           rescue ArgumentError, IOError, SystemCallError, Legion::JSON::ParseError => e
-            handle_exception(e, level: :debug, operation: :contract_feature_set)
+            handle_exception(e, level: :warn, operation: :contract_feature_set)
             # A prepared enrollment that fails validation must hold, not fallback.
             enrollment&.key?(:package_root) ? nil : FEATURE_SET_FALLBACK
           end

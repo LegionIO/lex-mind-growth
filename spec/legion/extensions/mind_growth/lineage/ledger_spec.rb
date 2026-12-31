@@ -36,6 +36,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::Ledger do
     expect(File.readlines(path).length).to eq(2)
   end
 
+  it 'preserves the original sorted Ruby JSON byte representation' do
+    bytes = Legion::Extensions::MindGrowth::Lineage::Record.canonical_bytes({ z: "line\n/", a: nil })
+    expect(bytes).to eq('{"a":null,"z":"line\n/"}')
+  end
+
   it 'validates a G0 to G1 to G2 chain with matching parent and hash links' do
     append(generation_id: 'G0')
     append(generation_id: 'G1', parent_generation_id: 'G0')
@@ -58,9 +63,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::Ledger do
 
   it 'rejects a tampered record hash' do
     append(generation_id: 'G0')
-    line = JSON.parse(File.read(path))
-    line['actor'] = 'tampered'
-    File.write(path, "#{JSON.generate(line)}\n")
+    line = Legion::JSON.load(File.read(path))
+    line[:actor] = 'tampered'
+    File.write(path, "#{Legion::JSON.dump(line)}\n")
 
     error = catch_chain_error { ledger.validate! }
     expect(error.reason).to eq(:hash_mismatch)
@@ -70,10 +75,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::Ledger do
     append(generation_id: 'G0')
     append(generation_id: 'G1', parent_generation_id: 'G0')
     lines = File.readlines(path)
-    second = JSON.parse(lines.fetch(1))
-    second['prev_record_hash'] = 'b' * 64
-    second['record_hash'] = Legion::Extensions::MindGrowth::Lineage::Record.compute_hash(second)
-    lines[1] = "#{JSON.generate(second)}\n"
+    second = Legion::JSON.load(lines.fetch(1))
+    second[:prev_record_hash] = 'b' * 64
+    second[:record_hash] = Legion::Extensions::MindGrowth::Lineage::Record.compute_hash(second)
+    lines[1] = "#{Legion::JSON.dump(second)}\n"
     File.write(path, lines.join)
 
     error = catch_chain_error { ledger.validate! }
@@ -84,11 +89,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::Ledger do
     append(generation_id: 'G0')
     append(generation_id: 'G1', parent_generation_id: 'G0')
     lines = File.readlines(path)
-    duplicate = JSON.parse(lines.fetch(1))
-    duplicate['generation_id'] = 'G0'
-    duplicate['parent_generation_id'] = 'G0'
-    duplicate['record_hash'] = Legion::Extensions::MindGrowth::Lineage::Record.compute_hash(duplicate)
-    lines << "#{JSON.generate(duplicate)}\n"
+    duplicate = Legion::JSON.load(lines.fetch(1))
+    duplicate[:generation_id] = 'G0'
+    duplicate[:parent_generation_id] = 'G0'
+    duplicate[:record_hash] = Legion::Extensions::MindGrowth::Lineage::Record.compute_hash(duplicate)
+    lines << "#{Legion::JSON.dump(duplicate)}\n"
     File.write(path, lines.join)
 
     error = catch_chain_error { ledger.validate! }

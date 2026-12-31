@@ -18,8 +18,8 @@ module Legion
           STATIC_VALUES = [Prism::TrueNode, Prism::FalseNode, Prism::NilNode, Prism::IntegerNode,
                            Prism::FloatNode, Prism::StringNode, Prism::SymbolNode].freeze
 
-          def self.declaration_delta?(before:, after:, declaration:, facts:)
-            return false unless before.is_a?(Hash) && after.is_a?(Hash) && declaration.is_a?(String) && facts.is_a?(Hash)
+          def self.declaration_delta?(before:, after:, declaration:, facts:, **)
+            return false unless declaration_inputs?(before: before, after: after, declaration: declaration, facts: facts)
 
             names = DECLARATION.match(declaration)
             return false unless names
@@ -32,47 +32,88 @@ module Legion
             return false unless evidence.is_a?(Hash) && updated.is_a?(Hash)
             return false unless evidence[:sibling_client] == facts[:code] && evidence[:missing_methods] == [names[1]]
 
-            old_api, api = evidence[:sibling_api], updated[:sibling_api]
-            return false unless old_api.is_a?(String) && api.is_a?(String)
-            return false unless old_api.lines(chomp: true).count("Sibling file: #{owner[:path]}") == 1
-            return false unless old_api.lines(chomp: true).count(owner[:definition]) == 1
+            return false unless original_api?(api: evidence[:sibling_api], owner: owner)
             return false if disclosed_alias?(document: before, destination: names[1], original: names[2])
-            return false unless api.lines(chomp: true).count(declaration) == 1
+
+            api = updated[:sibling_api]
+            return false unless api.is_a?(String) && api.lines(chomp: true).count(declaration) == 1
 
             stripped = api.lines.reject { |line| line.chomp == declaration }.join
             after.merge(evidence: updated.merge(sibling_api: stripped)) == before
           end
 
+          def self.declaration_inputs?(before:, after:, declaration:, facts:)
+            before.is_a?(Hash) && after.is_a?(Hash) && declaration.is_a?(String) && facts.is_a?(Hash)
+          end
+          private_class_method :declaration_inputs?
+
+          def self.original_api?(api:, owner:)
+            api.is_a?(String) && api.lines(chomp: true).count("Sibling file: #{owner[:path]}") == 1 &&
+              api.lines(chomp: true).count(owner[:definition]) == 1
+          end
+          private_class_method :original_api?
+
           def self.static_alias(source_facts:, declaration:, destination:, original:)
-            siblings = source_facts[:siblings]
+            sibling = single_sibling(facts: source_facts)
+            return unless sibling
+
+            owner = singleton_owner(source: sibling[:source])
+            return unless owner
+
+            singleton = owner.body.body.first
+            return unless singleton.body&.body in [Prism::DefNode => definition, Prism::AliasMethodNode => binding]
+            return unless static_definition?(definition: definition, original: original)
+            return unless static_binding?(binding: binding, definition: definition, declaration: declaration,
+                                          destination: destination, original: original)
+            return unless sibling_path?(path: sibling[:path], owner: owner.constant_path.name)
+
+            { name: owner.constant_path.name, path: sibling[:path], definition: definition.slice.lines.first.strip }
+          end
+          private_class_method :static_alias
+
+          def self.single_sibling(facts:)
+            siblings = facts[:siblings]
             return unless siblings.is_a?(Array) && siblings.one? && siblings.first.is_a?(Hash)
 
             sibling = siblings.first
-            return unless sibling.keys.sort == %i[path source] && sibling[:source].is_a?(String) && sibling[:path].is_a?(String)
+            sibling if sibling.keys.sort == %i[path source] && sibling[:source].is_a?(String) && sibling[:path].is_a?(String)
+          end
+          private_class_method :single_sibling
 
-            parsed = Prism.parse(sibling[:source])
+          def self.singleton_owner(source:)
+            parsed = Prism.parse(source)
             return unless parsed.success?
             return unless parsed.value.statements&.body in [Prism::ModuleNode => owner]
             return unless owner.constant_path.is_a?(Prism::ConstantReadNode)
             return unless owner.body&.body in [Prism::SingletonClassNode => singleton]
-            return unless singleton.expression.is_a?(Prism::SelfNode)
-            return unless singleton.body&.body in [Prism::DefNode => definition, Prism::AliasMethodNode => binding]
-            return unless definition.receiver.nil? && definition.parameters.nil? && definition.name.to_s == original
-            return if DYNAMIC_NAMES.include?(definition.name) || DYNAMIC_NAMES.include?(destination.to_sym)
-            return unless definition.body&.body&.one? && STATIC_VALUES.any? { |type| definition.body.body.first.is_a?(type) }
-            return unless binding.new_name.is_a?(Prism::SymbolNode) && binding.new_name.slice == destination
-            return unless binding.old_name.is_a?(Prism::SymbolNode) && binding.old_name.slice == original
-            return unless binding.slice == declaration && binding.location.start_line == binding.location.end_line
-            return unless definition.location.end_line < binding.location.start_line && destination != original
-            return if ::Module.method_defined?(destination) || ::Module.private_method_defined?(destination)
 
-            path = sibling[:path]
-            basename = owner.constant_path.name.to_s.gsub(/([a-z\d])([A-Z])/, '\\1_\\2').downcase
-            return unless path.match?(/\Alib\/(?:[a-z_]\w*\/)*[a-z_]\w*\.rb\z/) && File.basename(path) == "#{basename}.rb"
-
-            { name: owner.constant_path.name, path: path, definition: definition.slice.lines.first.strip }
+            owner if singleton.expression.is_a?(Prism::SelfNode)
           end
-          private_class_method :static_alias
+          private_class_method :singleton_owner
+
+          def self.static_definition?(definition:, original:)
+            definition.receiver.nil? && definition.parameters.nil? && definition.name.to_s == original &&
+              !DYNAMIC_NAMES.include?(definition.name) && definition.body&.body&.one? &&
+              STATIC_VALUES.any? { |type| definition.body.body.first.is_a?(type) }
+          end
+          private_class_method :static_definition?
+
+          def self.static_binding?(binding:, definition:, declaration:, destination:, original:)
+            return false if DYNAMIC_NAMES.include?(destination.to_sym) || destination == original
+            return false if ::Module.method_defined?(destination) || ::Module.private_method_defined?(destination)
+            return false unless binding.new_name.is_a?(Prism::SymbolNode) && binding.new_name.slice == destination
+            return false unless binding.old_name.is_a?(Prism::SymbolNode) && binding.old_name.slice == original
+
+            binding.slice == declaration && binding.location.start_line == binding.location.end_line &&
+              definition.location.end_line < binding.location.start_line
+          end
+          private_class_method :static_binding?
+
+          def self.sibling_path?(path:, owner:)
+            basename = owner.to_s.gsub(/([a-z\d])([A-Z])/, '\\1_\\2').downcase
+            path.match?(%r{\Alib/(?:[a-z_]\w*/)*[a-z_]\w*\.rb\z}) && File.basename(path) == "#{basename}.rb"
+          end
+          private_class_method :sibling_path?
 
           def self.alias_client_call?(code:, owner:, name:)
             return false unless code.is_a?(String)
@@ -81,16 +122,30 @@ module Legion
             return false unless parsed.success? && parsed.value.statements&.body&.one?
 
             client = parsed.value.statements.body.first
-            return false unless client.is_a?(Prism::ModuleNode) && client.constant_path.is_a?(Prism::ConstantReadNode)
-            return false if client.constant_path.name == owner
+            return false unless client_owner?(client: client, owner: owner)
             return false unless client.body&.body in [Prism::DefNode => entry]
-            return false unless entry.receiver.is_a?(Prism::SelfNode) && entry.parameters.nil? && !DYNAMIC_NAMES.include?(entry.name)
+            return false unless client_entry?(entry: entry)
             return false unless entry.body&.body in [Prism::CallNode => call]
 
+            alias_target_call?(call: call, name: name, owner: owner)
+          end
+          private_class_method :alias_client_call?
+
+          def self.alias_target_call?(call:, name:, owner:)
             call.name == name && call.receiver.is_a?(Prism::ConstantReadNode) && call.receiver.name == owner &&
               call.arguments.nil? && call.block.nil? && call.call_operator_loc&.slice == '.'
           end
-          private_class_method :alias_client_call?
+          private_class_method :alias_target_call?
+
+          def self.client_owner?(client:, owner:)
+            client.is_a?(Prism::ModuleNode) && client.constant_path.is_a?(Prism::ConstantReadNode) && client.constant_path.name != owner
+          end
+          private_class_method :client_owner?
+
+          def self.client_entry?(entry:)
+            entry.receiver.is_a?(Prism::SelfNode) && entry.parameters.nil? && !DYNAMIC_NAMES.include?(entry.name)
+          end
+          private_class_method :client_entry?
 
           def self.disclosed_alias?(document:, destination:, original:)
             text = json_dump(document)

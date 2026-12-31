@@ -70,6 +70,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     end
   end
 
+  it 'releases the admission lock before inference and preserves an uncertain original attempt without redispatch' do
+    allow(repair).to receive(:llm_structured) do
+      marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
+      File.open(marker, File::RDONLY | File::NOFOLLOW) do |file|
+        expect(file.flock(File::LOCK_EX | File::LOCK_NB)).to be_truthy
+      end
+      expect(described_class.new.advance(parent: identity)).to include(reason: :repair_already_attempted)
+      raise SystemExit, 1
+    end
+
+    expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
+    expect(described_class.new.advance(parent: identity)).to include(reason: :repair_already_attempted)
+    expect(repair).to have_received(:llm_structured).once
+  end
+
   it 'admits one normal-default model request and preserves an inert child across replay' do
     inputs = []
     trace = TracePoint.new(:return) do |event|
@@ -90,6 +105,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(seen.keys & %i[provider instance model tier thinking seed temperature top_p]).to be_empty
     expect(Dir.glob(File.join(@root, '*.rb'))).to be_empty
 
+    expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).not_to receive(:pinned_generation_supported?)
     checked = repair.proposal(parent: identity, generation_id: first[:generation_id])
     expect(checked).to include(success: true, status: :revision_ready, artifact_sha256: match(/\A[a-f0-9]{64}\z/))
 
@@ -97,6 +113,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(resumed).to include(success: true, status: :revision_ready)
     expect(resumed.dig(:generation, :candidate_sources).values.first).to include('data = input.to_s')
     expect(repair).to have_received(:llm_structured).once
+  end
+
+  context 'with an explicitly pinned generation route' do
+    let(:route) { { provider: 'vllm', instance: 'native-control', model: 'fixed-model' } }
+    let(:policy) { super().merge(route) }
+
+    it 'holds unsupported native controls before creating an attempt or calling the model' do
+      expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).to receive(:pinned_generation_supported?).with(route: route).and_return(false)
+      expect(repair).not_to receive(:llm_connected?)
+      expect(repair).not_to receive(:llm_structured)
+
+      expect(repair.advance(parent: identity)).to include(
+        success: false, status: :held, reason: :native_generation_controls_unsupported, assessment_status: :unassessed
+      )
+      expect(File).not_to exist(File.join(@root, "repair-attempt-#{identity[:id]}.json"))
+      expect(File).not_to exist(File.join(@root, "repair-#{identity[:id]}.json"))
+    end
   end
 
   it 'constrains the response to the selected statement, not the indented line in the method excerpt' do

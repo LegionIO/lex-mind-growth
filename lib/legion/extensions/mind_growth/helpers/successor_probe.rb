@@ -36,7 +36,7 @@ module Legion
             return false unless legacy_v1_output_valid?(loaded: loaded, mechanism: mechanism, input_sha256: input_sha256)
 
             sources.values.all? { |row| source_mechanism_covered?(row: row, mechanism: mechanism, pid: loaded[:pid]) }
-          rescue ApprovedSourceSet::Rejected, KeyError, TypeError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, KeyError, TypeError => e
             handle_exception(e, level: :warn, operation: :verify_successor_source_identity)
             false
           end
@@ -55,7 +55,7 @@ module Legion
             return false unless digests.is_a?(Hash)
 
             digests = digests.transform_keys(&:to_s)
-            features = ApprovedSourceSet.features(feature_set: feature_set)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
             return false unless sources.size >= features.size && digests.size >= features.size
 
             features.each_value.all? { |feature| schema2_feature_valid?(feature: feature, sources: sources, digests: digests) }

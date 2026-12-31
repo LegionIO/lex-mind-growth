@@ -137,7 +137,7 @@ module Legion
             outcome = create_and_build
             outcome[:status] == 'task.delayed' ? pending_result(outcome) : save_outcome(outcome)
           rescue Errno::EEXIST => e
-            handle_exception(e, level: :debug, operation: :claim_operator_build)
+            handle_exception(e, level: :warn, operation: :claim_operator_build)
             rejected(:operator_build_busy)
           end
 
@@ -190,7 +190,7 @@ module Legion
             write_once(@claim_path.sub(/\.json\z/, '-resume.json'), { command_sha256: @command_sha256, pid: ::Process.pid })
             save_outcome(decide_and_build(proposal: proposal))
           rescue Errno::EEXIST => e
-            handle_exception(e, level: :debug, operation: :resume_operator_build)
+            handle_exception(e, level: :warn, operation: :resume_operator_build)
             rejected(:operator_build_incomplete)
           end
 

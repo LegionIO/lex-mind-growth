@@ -24,7 +24,7 @@ module Legion
           GENERATION_FIELDS = %i[admission_sha256 arm_id artifact_sha256 generation_id kind parent].freeze
 
           def initialize(cases:, stores:, transfer_repair_opts: {}, **)
-            @attempt = CheckComparisonAttempt.new
+            @attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
             raise ArgumentError, 'native comparison cases are required' unless case_catalogue?(cases: cases)
             raise ArgumentError, 'native arm stores are required' unless stores.is_a?(Hash) && !stores.empty?
             raise ArgumentError, 'invalid native arm stores' unless stores.all? { |arm, path| identifier?(arm) && path.is_a?(String) }
@@ -85,13 +85,13 @@ module Legion
           def transfer_proposal(reference:, row:)
             return unless defined?(TransferRepair)
 
-            workspace = BuildWorkspace.new.resolve
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return unless workspace[:success]
 
             parent = @attempt.authenticated_parent(reference: row[:parent])
             return unless parent && controls_match?(row: row, parent: parent)
 
-            admitted = TransferRepair.new(root: workspace[:path], **@transfer_repair_opts).read(reference: reference)
+            admitted = Legion::Extensions::MindGrowth::Helpers::TransferRepair.new(root: workspace[:path], **@transfer_repair_opts).read(reference: reference)
             return unless admitted.is_a?(Hash) && admitted[:source].is_a?(String) && admitted[:proof].is_a?(Hash)
 
             proof = admitted[:proof]
@@ -125,10 +125,10 @@ module Legion
           end
 
           def comparison_baseline(row:)
-            workspace = BuildWorkspace.new.resolve
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return unless workspace[:success]
 
-            reader = ComparisonBaseline.new(root: workspace[:path], parent: row[:parent])
+            reader = Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline.new(root: workspace[:path], parent: row[:parent])
             proof = reader.read(reference: row[:baseline])
             return unless proof && proof[:reset_sha256] == row[:reset_sha256] &&
                           @attempt.digest(proof[:common_pins]) == @attempt.digest(row[:common_pins])
@@ -175,7 +175,7 @@ module Legion
             path = @stores[arm]
             return unless path
 
-            workspace = BuildWorkspace.new.resolve(base_path: path)
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve(base_path: path)
             workspace[:path] if workspace[:success] && workspace[:path] == File.realpath(path)
           end
 
@@ -199,7 +199,7 @@ module Legion
             return false unless @attempt.mechanism_bound?(context: context, binding: proposal[:binding], feature_set: feature_set)
             return false unless valid_observation?(admission: native[:admission])
 
-            RepairProposalCustody.new.valid?(
+            Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new.valid?(
               proposal: proposal, admission: native[:admission], parent: parent, sources: proposal[:candidate_sources]
             )
           end

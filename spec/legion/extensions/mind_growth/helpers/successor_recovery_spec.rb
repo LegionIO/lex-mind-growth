@@ -34,6 +34,37 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorRecovery do
     expect(second).to eq(first)
   end
 
+  it 'releases the state claim during observation and holds an uncertain original invocation' do
+    recovery = described_class.new(root: @root)
+    loaded = { pid: Process.pid, reference: reference }
+    allow(recovery).to receive(:advance_locked) do
+      File.open(File.join(@root, 'successor-recovery.json.lock'), File::RDONLY | File::NOFOLLOW) do |file|
+        expect(file.flock(File::LOCK_EX | File::LOCK_NB)).to be_truthy
+      end
+      expect(described_class.new(root: @root).advance(loaded: loaded)).to include(reason: :recovery_return_unavailable, terminal: false)
+      raise SystemExit, 1
+    end
+
+    expect { recovery.advance(loaded: loaded) }.to raise_error(SystemExit)
+    expect(described_class.new(root: @root).advance(loaded: loaded)).to include(reason: :recovery_return_unavailable, terminal: false)
+    expect(recovery).to have_received(:advance_locked).once
+  end
+
+  [true, false].each do |complete|
+    it "#{complete ? 'reconciles final' : 'preserves intermediate'} state written before claim completion" do
+      attempt = 'e' * 24
+      state = { status: 'restart_required', terminal: false, reason: 'activation_recorded',
+                recovery_claim: { attempt_id: attempt, complete: complete } }
+      path = File.join(@root, 'successor-recovery.json')
+      bytes = Legion::JSON.dump(state)
+      File.binwrite(path, bytes)
+      File.binwrite("#{path}.lock", Legion::JSON.dump({ schema_version: 1, attempt_id: attempt, state_sha256: 'a' * 64 }))
+      result = described_class.new(root: @root).advance(loaded: { loaded: false })
+      expect(result).to include(reason: complete ? :invalid_cold_worker : :recovery_return_unavailable, terminal: complete)
+      expect(File.binread(path)).to eq(bytes) unless complete
+    end
+  end
+
   it 'rejects a selected successor whose parent generation is not the real B parent' do
     verification = instance_double(Legion::Extensions::MindGrowth::Helpers::CandidateVerification)
     attempt = instance_double(Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt)

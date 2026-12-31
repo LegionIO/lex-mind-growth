@@ -14,6 +14,7 @@ require 'legion/extensions/mind_growth/helpers/rejected_repair_history'
 require 'legion/extensions/mind_growth/helpers/task_method_context'
 require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
+require 'legion/extensions/mind_growth/helpers/successor_settings'
 module Legion
   module Extensions
     module MindGrowth
@@ -107,18 +108,13 @@ module Legion
             return unless comparison_receipt_bound?(binding: binding, enrollment: enrollment)
             return unless binding.dig(:comparison_execution, :loaded, :reference) == enrollment[:selected_reference]
 
-            receipt_bytes = comparison_read(path: File.join(root, "repair-receipt-#{id}.json"))
-            receipt = receipt_bytes && json_load(receipt_bytes)
-            return unless receipt in { status: 'receipt', raw: String, binding: ^binding }
-            return unless receipt[:call_id] == admission[:call_id] && receipt[:admission_sha256] == record[:admission_sha256]
-            return unless receipt[:native_metadata] == record[:native_metadata] && receipt[:raw_sha256] == record[:raw_sha256] &&
-                          Digest::SHA256.hexdigest(receipt[:raw]) == record[:raw_sha256]
-            return unless terminal_receipt?(reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] })
+            return unless comparison_invocation_receipt?(root: root, id: id, record: record, admission: admission, binding: binding)
 
             custody = Legion::Extensions::MindGrowth::Helpers::RepairProposalCustody.new
             return unless custody.record_bound?(proposal: record, admission: admission, parent: parent)
-            if record[:status] == 'proposed'
-              return unless custody.valid?(proposal: record, admission: admission, parent: parent, sources: record[:candidate_sources])
+
+            if (record[:status] == 'proposed') && !custody.valid?(proposal: record, admission: admission, parent: parent, sources: record[:candidate_sources])
+              return
             end
 
             { binding: binding, metadata: record[:native_metadata], status: record[:status], reason: record[:reason],
@@ -168,9 +164,9 @@ module Legion
             held(reason: :invalid_repair_artifact)
           end
 
-          # Inspect only the original native admission. A live proposer retains
-          # this lock through receipt/publication; an unlocked marker is not a
-          # returned reply and can never authorize another dispatch.
+          # Inspect only the original native admission. A marker without its
+          # original reply is unresolved; releasing its publication lock never
+          # authorizes another dispatch.
           def spent_admission(parent:, **)
             prepared = prepare(parent: parent, input: false)
             return unless prepared[:success] && @identity[:kind] == 'evaluation' && @parent[:classification] == 'independent_baseline'
@@ -196,10 +192,28 @@ module Legion
 
           private
 
+          def comparison_invocation_receipt?(root:, id:, record:, admission:, binding:)
+            bytes = comparison_read(path: File.join(root, "repair-receipt-#{id}.json"))
+            receipt = bytes && json_load(bytes)
+            return false unless receipt in { status: 'receipt', raw: String, binding: ^binding }
+            return false unless receipt[:call_id] == admission[:call_id] && receipt[:admission_sha256] == record[:admission_sha256]
+            return false unless receipt[:native_metadata] == record[:native_metadata] && receipt[:raw_sha256] == record[:raw_sha256] &&
+                                Digest::SHA256.hexdigest(receipt[:raw]) == record[:raw_sha256]
+
+            terminal_receipt?(reply: { metadata: receipt[:native_metadata], raw: receipt[:raw] })
+          end
+
           def dispatch_repair
+            unless Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.pinned_generation_supported?(
+              route: @policy.slice(:provider, :instance, :model).compact
+            )
+              return held(reason: :native_generation_controls_unsupported).merge(assessment_status: :unassessed)
+            end
+
             enrollment = settings.dig(:local_verification, :enrollment)
-            if enrollment && !SuccessorEnrollment.review_pinned?(validation: @parent.dig(:review_policy, :validation),
-                                                                 route: enrollment[:route], limit: @limits[:output_tokens])
+            if enrollment && !Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(
+              validation: @parent.dig(:review_policy, :validation), route: enrollment[:route], limit: @limits[:output_tokens]
+            )
               return held(reason: :unpinned_independent_review)
             end
 
@@ -225,7 +239,7 @@ module Legion
                         source_digests: source_digests(sources: @sources) }
             File.open(@receipt, 'wx', 0o600) { |file| file.write(json_dump(receipt)) }
           rescue Errno::EEXIST => e
-            handle_exception(e, level: :debug, operation: :persist_repair_receipt)
+            handle_exception(e, level: :warn, operation: :persist_repair_receipt)
           end
 
           def restore_from_receipt
@@ -553,7 +567,10 @@ module Legion
 
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation), review: Legion::Settings.dig(:extensions, :eval, :review) || {} }
             feature_set = settings.dig(:local_adoption, :feature_set)
-            value[:candidate_delivery] = 'inert_snapshot' if TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+            if Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+              value[:candidate_delivery] =
+                'inert_snapshot'
+            end
             @parent[:review_policy].is_a?(Hash) && @parent[:review_policy] == json_load(json_dump(value))
           end
 
@@ -594,8 +611,8 @@ module Legion
               file.write(json_dump(admission))
               file.flush
               file.fsync
-              yield
             end
+            yield
           rescue Errno::EEXIST => e
             handle_exception(e, level: :warn, operation: :reserve_verified_repair)
             false

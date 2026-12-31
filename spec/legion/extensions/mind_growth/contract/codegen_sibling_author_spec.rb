@@ -10,7 +10,7 @@ require 'legion/extensions/mind_growth/helpers/growth_scheduler'
 RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling do
   let(:definition) { described_class::DEFINITION }
   let(:editor) { Legion::Extensions::Codegen::Client.new }
-  let(:codegen_root) { File.realpath(Gem.loaded_specs.fetch('lex-codegen').full_gem_path) }
+  let(:codegen_root) { CodegenSourceProject.root }
   let(:source_a) { File.binread(File.join(codegen_root, 'lib/legion/extensions/codegen/helpers/sibling_context.rb')) }
   let(:source_b) { File.binread(File.join(codegen_root, 'lib/legion/extensions/codegen/helpers/sibling_validation.rb')) }
 
@@ -19,7 +19,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
 
   it 'will not let a pipeline failure alone confirm a dependency defect or renew a diagnostic' do
     Dir.mktmpdir('sibling-author-') do |dir|
-      preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: File.realpath(dir))
+      preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: File.realpath(dir))
       trigger = definition[:diagnostic_triggers].first.merge(failures: 2, evidence_ids: [])
       expect(preparation.diagnose(readers: { review_outcomes: { measured: true, checks: [trigger] } })).to be_nil
       trigger[:evidence_ids] = ['a' * 64, 'b' * 64]
@@ -45,7 +45,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
       expect(measured[:evidence].map { |row| row[:status] }).to contain_exactly('failed', 'passed', 'passed')
       expect(measured[:trigger][:evidence_ids]).to eq(trigger[:evidence_ids])
       expect(measured[:trigger][:observations]).to eq(trigger[:observations])
-      restarted = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: File.realpath(dir))
+      restarted = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: File.realpath(dir))
       expect(restarted.diagnose(readers: readers)[:checks]).to eq(result[:checks])
       expect(File.binread(receipt)).to eq(before)
     end
@@ -60,7 +60,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibli
                     failures: 2, evidence_ids: ['c' * 64, 'd' * 64] }
       readers = { review_outcomes: { measured: true, checks: [operation] } }
       observations = helpers::GrowthScheduler.observations(job: {}, held: {}, readers: readers)
-      preparation = helpers::ContractPreparation.new(root: root)
+      preparation = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: root)
       result = preparation.reconcile(candidates: observations, contracts: [], route: route, limits: limits)
       record = result.fetch(:records).first
       expect(record).to include(status: :ready), -> { record&.slice(:status, :reason, :diagnostics).inspect }

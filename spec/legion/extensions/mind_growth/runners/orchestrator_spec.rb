@@ -367,6 +367,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   describe '.growth_status' do
+    it 'keeps recorded history visible while a separate enrollment is invalid, without writing status artifacts' do
+      state = { hold: { reason: 'continuation_rejected', reference: { kind: 'verification', id: 'a' * 64, record_sha256: 'b' * 64 } },
+                history: [], inputs: {}, candidates: 0, reserved: nil }
+      path = File.join(@build_root, 'growth-scheduler.json')
+      bytes = Legion::JSON.dump(state)
+      File.binwrite(path, bytes)
+      before = Dir.children(@build_root)
+      policy = { local_verification: { enrollment: { trial_id: 'missing-enrollment' } } }
+      Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+        status = orchestrator.growth_status
+        expect(status[:reactor]).to include(available: true, trials: [], scheduler: include(reserved: nil))
+        expect(status[:enrollment]).to include(status: :held, reason: :invalid_successor_enrollment)
+      end
+      expect(File.binread(path)).to eq(bytes)
+      expect(Dir.children(@build_root)).to eq(before)
+    end
+
     it 'returns success: true' do
       result = orchestrator.growth_status
       expect(result[:success]).to be true

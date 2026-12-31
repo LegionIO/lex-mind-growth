@@ -70,6 +70,4 @@ module Legion
 end
 
 defaults = Legion::Extensions::MindGrowth.default_settings
-configured = Legion::Settings.get[:extensions]&.dig(:mind_growth) || {}
-defaults = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(configured: configured, defaults: defaults)
 Legion::Settings.get.load_module_settings(extensions: { mind_growth: defaults })

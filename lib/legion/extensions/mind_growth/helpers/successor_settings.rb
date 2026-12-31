@@ -9,6 +9,17 @@ module Legion
         module SuccessorSettings
           extend Legion::Settings::Helper
 
+          # Pinned generation needs the native logical route and terminal
+          # receipt API. Ordinary unpinned model work keeps its existing API.
+          def self.pinned_generation_supported?(route:)
+            return true unless Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.pinned_route?(
+              route: route, policy: 'enrollment_pinned_v1'
+            )
+
+            producer = Gem.loaded_specs['legion-llm']
+            producer && producer.version >= Gem::Version.new('0.16.91')
+          end
+
           # A host that enables review but specifies no reviewer can use the
           # enrolled lane. Never replace an explicit, incompatible review policy.
           def self.review_policy(route:, limit:)

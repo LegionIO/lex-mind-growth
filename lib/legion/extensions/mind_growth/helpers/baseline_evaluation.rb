@@ -123,7 +123,10 @@ module Legion
               )
             end
             feature_set = settings.dig(:local_adoption, :feature_set)
-            runner = if source_snapshot && TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+            if source_snapshot
+              contract_version = Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: feature_set)
+            end
+            runner = if contract_version == :codegen_sibling_v1
                        Legion::Extensions::Eval::Helpers::SpecRunner.for_inert_snapshot(source_snapshot: source_snapshot)
                      else
                        Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true, source_snapshot: source_snapshot)

@@ -117,9 +117,9 @@ module Legion
                   objective: 'Extract all double-quoted substrings from the text. Return an array of ' \
                              'the contents between each pair of double-quote characters, in order.',
                   failures: [
-                    { input: { text: 'She said "hello" and "goodbye"', mode: 'solve' },
+                    { input:    { text: 'She said "hello" and "goodbye"', mode: 'solve' },
                       expected: %w[hello goodbye] },
-                    { input: { text: 'Just "one" here', mode: 'solve' },
+                    { input:    { text: 'Just "one" here', mode: 'solve' },
                       expected: ['one'] }
                   ],
                   protected_groups: [
@@ -209,9 +209,9 @@ module Legion
                              'previous segment, "." and empty strings are skipped, others are kept. ' \
                              'Join the remaining segments with forward slashes.',
                   failures: [
-                    { input: { segments: %w[home user .. admin], mode: 'solve' },
+                    { input:    { segments: %w[home user .. admin], mode: 'solve' },
                       expected: 'home/admin' },
-                    { input: { segments: ['a', '.', 'b', '..', 'c'], mode: 'solve' },
+                    { input:    { segments: ['a', '.', 'b', '..', 'c'], mode: 'solve' },
                       expected: 'a/c' }
                   ],
                   protected_groups: [

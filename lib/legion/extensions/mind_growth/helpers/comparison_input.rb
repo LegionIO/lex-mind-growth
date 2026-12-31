@@ -89,10 +89,10 @@ module Legion
             feature_set = baseline[:feature_set] || baseline['feature_set']
             return true unless feature_set.is_a?(String)
 
-            features = ApprovedSourceSet.features(feature_set: feature_set)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
             features.fetch('context')[:method] == 'location_input'
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :a_target_is_location_source)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :a_target_is_location_source)
             true
           end
 
@@ -168,12 +168,13 @@ module Legion
             return unless scope.is_a?(Hash) && scope[:local_context].is_a?(Hash)
 
             sources = parent[:sources].transform_keys(&:to_s)
-            point = CandidateRepairScope.new.descriptors(sources: sources, scope: scope)&.first
+            point = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new.descriptors(sources: sources, scope: scope)&.first
             return unless point
 
-            PermittedLocalContext.new.build(source: sources.fetch(scope[:path]), path: scope[:path], source_sha256: scope[:source_sha256],
-                                            method_name: point[:method], statement: point[:statement], input_byte_limit: parent[:limits][:input_bytes],
-                                            **scope[:local_context])
+            Legion::Extensions::MindGrowth::Helpers::PermittedLocalContext.new.build(
+              source: sources.fetch(scope[:path]), path: scope[:path], source_sha256: scope[:source_sha256],
+              method_name: point[:method], statement: point[:statement], input_byte_limit: parent[:limits][:input_bytes], **scope[:local_context]
+            )
           end
 
           def relevant_bindings(facts)

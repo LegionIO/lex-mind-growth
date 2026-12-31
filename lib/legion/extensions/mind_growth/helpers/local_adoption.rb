@@ -129,7 +129,8 @@ module Legion
             return unless source_set_policy?
 
             source_set_baseline
-          rescue Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError,
+                 SecurityError => e
             handle_exception(e, level: :warn, operation: :baseline_local_generation)
             nil
           end
@@ -154,7 +155,7 @@ module Legion
 
             prepare!(starting: true)
             if source_set_policy?
-              result = ApprovedSourceSet.deep_freeze(load_source_set)
+              result = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(load_source_set)
               self.class.record_loaded(result: result)
               return result
             end
@@ -281,7 +282,7 @@ module Legion
             elsif !checksum?(value: @policy[:scope_sha256])
               raise Rejected, 'A preapproved generated scope is required'
             end
-          rescue ApprovedSourceSet::Rejected => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             raise Rejected, e.message
           end
 
@@ -507,8 +508,8 @@ module Legion
           end
 
           def registered_cold_baseline(policy:)
-            features = ApprovedSourceSet.features(feature_set: policy[:feature_set])
-            root = ApprovedSourceSet.source_root(feature_set: policy[:feature_set], fallback: ApprovedSourceSet::PROJECT_ROOT)
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: policy[:feature_set])
+            root = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(feature_set: policy[:feature_set], fallback: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT)
             paths = features.to_h { |_, feature| [feature[:path], File.join(root, feature[:path])] }
             context_path = features.fetch('context')[:path]
 
@@ -519,16 +520,18 @@ module Legion
             end
             digests = observed.transform_values { |row| row[:sha256] }
             authorities = digests.transform_values { { kind: 'baseline' } }
+            checksum = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(
+              value: { feature_set: policy[:feature_set], source_digests: digests, authorities: authorities }
+            )
             result = { success: true, loaded: false, status: :baseline, pid: ::Process.pid,
                        feature_set: policy[:feature_set], source_digests: digests,
-                       source_set_sha256: ApprovedSourceSet.canonical_digest(value: { feature_set: policy[:feature_set],
-                                                                                      source_digests: digests, authorities: authorities }),
+                       source_set_sha256: checksum,
                        loaded_path: paths.fetch(context_path), loaded_sha256: digests.fetch(context_path),
                        loaded_sources: observed, generation_id: nil, reference: nil,
                        verification_id: nil, selection_id: nil, worker_store_path: nil, selection_path: nil }
             self.class.record_loaded(result: result)
             result
-          rescue ApprovedSourceSet::Rejected => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :warn, operation: :registered_cold_baseline)
             { success: true, loaded: false, status: :disabled }
           end

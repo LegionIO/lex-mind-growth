@@ -12,7 +12,7 @@ module Legion
         # reference. Terminal status comes from that record, not caller flags.
         # Validates cold invocations, the behavioral chain, rollback
         # evidence, native selection snapshots, and the independent approval
-        # via CandidateVerification. Read-only consumer.
+        # via Legion::Extensions::MindGrowth::Helpers::CandidateVerification. Read-only consumer.
         class RecoveryEvidenceReader
           RECOVERY_FILE = 'successor-recovery.json'
           DIGEST = /\A[0-9a-f]{64}\z/

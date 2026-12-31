@@ -2,9 +2,9 @@
 
 require 'digest'
 require 'fileutils'
-require 'json'
+require 'legion/json'
 require 'time'
 
-require_relative 'lineage/record'
-require_relative 'lineage/ledger'
-require_relative 'lineage/cost_behavior_observer'
+require 'legion/extensions/mind_growth/lineage/record'
+require 'legion/extensions/mind_growth/lineage/ledger'
+require 'legion/extensions/mind_growth/lineage/cost_behavior_observer'

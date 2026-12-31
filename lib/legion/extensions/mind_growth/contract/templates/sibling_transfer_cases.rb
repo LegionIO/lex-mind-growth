@@ -3,7 +3,7 @@
 require 'digest/sha2'
 require 'legion/json'
 require 'legion/json/helper'
-require_relative 'sibling_cases/clients'
+require 'legion/extensions/mind_growth/contract/templates/sibling_cases/clients'
 
 module Legion
   module Extensions

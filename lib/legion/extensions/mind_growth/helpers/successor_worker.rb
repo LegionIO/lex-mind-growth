@@ -89,6 +89,7 @@ module Legion
 
           def start_episode(selection:, **)
             return held(reason: :successor_restart_mismatch) if @channel
+
             if selection in { success: true, status: :restart_required, reference: nil, generation_id: nil, selection_id: nil,
                               rolled_back_from: nil, worker_id: String, feature_set: String, source_set_sha256: String }
               pins = selection.slice(:reference, :generation_id, :selection_id, :worker_id, :feature_set, :source_set_sha256)
@@ -158,10 +159,10 @@ module Legion
 
           def perform(task:, **)
             return held(reason: :successor_worker_required) unless @channel
-            return held(reason: :invalid_successor_workspace) unless BuildWorkspace.new.resolve[:path] == @root
+            return held(reason: :invalid_successor_workspace) unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root
 
             feature_set = settings.dig(:local_adoption, :feature_set)
-            source = GrowthSourceStatus.new.capture(**(feature_set ? { feature_set: feature_set } : {}))
+            source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(**(feature_set ? { feature_set: feature_set } : {}))
             result = if task.key?(:selection)
                        resume_active(selection: task.fetch(:selection), episode: task[:episode] == true)
                      else
@@ -196,14 +197,15 @@ module Legion
 
           def resume_active(selection:, episode:)
             require 'legion/extensions/mind_growth/helpers/growth_reactor'
-            active = LocalAdoption.new.pending_selection
+            active = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.pending_selection
             if episode && selection[:reference].nil?
               return held(reason: :successor_restart_mismatch) unless cold_baseline?(active: active, selection: selection)
 
               return Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle
             end
 
-            unless active[:status] == :active && active.slice(*selection.keys) == selection && LocalAdoption.loaded&.dig(:pid) == ::Process.pid
+            unless active[:status] == :active && active.slice(*selection.keys) == selection &&
+                   Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded&.dig(:pid) == ::Process.pid
               return held(reason: :successor_restart_mismatch)
             end
 
@@ -216,7 +218,7 @@ module Legion
               return Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle
             end
 
-            GrowthReactor.new(root: @root).advance(selection: active)
+            Legion::Extensions::MindGrowth::Helpers::GrowthReactor.new(root: @root).advance(selection: active)
           end
 
           def cold_baseline?(active:, selection:)
@@ -224,7 +226,7 @@ module Legion
             return false if settings.dig(:local_adoption, :retained_parent) || settings.dig(:local_verification, :request, :selected_baseline)
             return false unless settings.dig(:local_verification, :enrollment, :package_sha256)
 
-            loaded = LocalAdoption.loaded
+            loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
             loaded && loaded[:pid] == ::Process.pid && loaded[:loaded] == false && loaded[:worker_store_path] == @root &&
               loaded[:source_set_sha256] == selection[:source_set_sha256]
           end
@@ -238,8 +240,8 @@ module Legion
               return held(reason: :successor_restart_mismatch)
             end
 
-            SuccessorSettings.with_job(job: task.fetch(:job)) do
-              CandidateRepair.new(router: @channel).advance_comparison(**task.slice(:parent, :enrollment, :store))
+            Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: task.fetch(:job)) do
+              Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: @channel).advance_comparison(**task.slice(:parent, :enrollment, :store))
             end
           end
 
@@ -331,12 +333,12 @@ module Legion
           def terminate(pid:)
             ::Process.kill('KILL', @channel ? pid : -pid)
           rescue Errno::ESRCH => e
-            handle_exception(e, level: :debug, operation: :stop_successor_worker)
+            handle_exception(e, level: :warn, operation: :stop_successor_worker)
           ensure
             begin
               ::Process.wait(pid)
             rescue Errno::ECHILD => e
-              handle_exception(e, level: :debug, operation: :reap_successor_worker)
+              handle_exception(e, level: :warn, operation: :reap_successor_worker)
             end
           end
 

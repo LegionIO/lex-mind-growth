@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-require_relative 'sibling_transfer_cases'
-require_relative 'sibling_literal_cases/clients'
+require 'legion/extensions/mind_growth/contract/templates/sibling_transfer_cases'
+require 'legion/extensions/mind_growth/contract/templates/sibling_literal_cases/clients'
 
 module Legion
   module Extensions

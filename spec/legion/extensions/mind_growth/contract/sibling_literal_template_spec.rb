@@ -13,7 +13,7 @@ require 'legion/extensions/mind_growth/contract/templates/codegen_sibling_litera
 
 RSpec.describe Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingLiterals do
   let(:definition) { described_class::DEFINITION }
-  let(:codegen_root) { File.realpath(Gem.loaded_specs.fetch('lex-codegen').full_gem_path) }
+  let(:codegen_root) { CodegenSourceProject.root }
   let(:growth_root) { File.realpath(Gem.loaded_specs.fetch('lex-mind-growth').full_gem_path) }
   let(:route) { { provider: 'vllm', instance: 'independent-control', model: 'fixed-model' } }
   let(:limits) { { output_tokens: 2048, max_revisions: 1, max_recovery_attempts: 0 } }

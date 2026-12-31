@@ -54,7 +54,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
 
   it 'preserves unsupported change evidence once across restart and wakes on a different change' do
     first_observation = observations(row: finding)
-    first = described_class.new(root: @root).reconcile(candidates: first_observation, contracts: [], route: route, limits: limits)
+    first = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: first_observation, contracts: [], route: route,
+                                                                                               limits: limits)
     expect(first).to include(success: true, contracts: [])
     expect(first.fetch(:records).first).to include(status: :awaiting_preparation, reason: :independent_template_required)
     expect(first[:records].first.dig(:observation, :evidence, :review_changes, :changed_paths)).to eq([target[:path]])
@@ -62,12 +63,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     bytes = File.binread(path)
     inode = File.stat(path).ino
 
-    replay = described_class.new(root: @root).reconcile(candidates: first_observation, contracts: [], route: route, limits: limits)
+    replay = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: first_observation, contracts: [], route: route,
+                                                                                                limits: limits)
     expect(replay[:records].first[:record_sha256]).to eq(first[:records].first[:record_sha256])
     expect(File.binread(path)).to eq(bytes)
     expect(File.stat(path).ino).to eq(inode)
 
-    later = described_class.new(root: @root).reconcile(candidates: observations(row: finding(number: 42)), contracts: [], route: route, limits: limits)
+    later = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: observations(row: finding(number: 42)),
+                                                                                               contracts: [], route: route, limits: limits)
     expect(later[:records].first[:weakness_id]).not_to eq(first[:records].first[:weakness_id])
     expect(later[:records].first.dig(:observation, :evidence, :review_changes, :number)).to eq(42)
     expect(File.binread(path)).to eq(bytes)
@@ -93,7 +96,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     candidates = observations(row: finding, targets: [target])
     expect(candidates.first[:id]).not_to eq(original[:weakness_id])
 
-    result = described_class.new(root: @root).reconcile(candidates: candidates, contracts: contracts, route: route, limits: limits)
+    result = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: candidates, contracts: contracts, route: route,
+                                                                                                limits: limits)
     expect(result).to include(success: true, records: [], contracts: [])
     expect(File).not_to exist(File.join(@root, 'prepared-contracts'))
     expect(File.binread(@held_path)).to eq(@original_hold)
@@ -102,7 +106,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
   it 'does not create contracts from unconfirmed, recovered or identity-substituted observations' do
     observed = observations(row: finding).fetch(0)
     candidates = [observed.merge(confirmed: false), observed.merge(recovered: true), observed.merge(id: 'f' * 16)]
-    result = described_class.new(root: @root).reconcile(candidates: candidates, contracts: [], route: route, limits: limits)
+    result = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: candidates, contracts: [], route: route,
+                                                                                                limits: limits)
     expect(result).to include(success: true, records: [], contracts: [])
     expect(File).not_to exist(File.join(@root, 'prepared-contracts'))
     expect(File.binread(@held_path)).to eq(@original_hold)
@@ -114,12 +119,35 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     finding = { runner_class: feature[:owner], function: feature[:method], failures: 3, evidence_ids: %w[first second] }
     readers = { review_outcomes: { measured: true, checks: [finding] } }
     candidates = scheduler.observations(job: job, held: held, readers: readers)
-    preparation = described_class.new(root: @root, unavailable_feature_sets: [family])
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root, unavailable_feature_sets: [family])
 
     result = preparation.reconcile(candidates: candidates, contracts: [], route: route, limits: limits)
     expect(result.fetch(:records).first).to include(status: :awaiting_preparation, reason: :retained_parent_unavailable)
     expect(result.fetch(:contracts)).to be_empty
     expect(File).not_to exist(File.join(@root, 'prepared-contracts'))
+  end
+
+  it 'releases the preparation lock during materialization and holds an interrupted exact fingerprint' do
+    feature = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: 'codegen_sibling_v1').fetch('context')
+    trigger = { runner_class: feature[:owner], function: feature[:method], failures: 2, evidence_ids: ['a' * 64] }
+    candidates = scheduler.observations(job: job, held: held, readers: { review_outcomes: { measured: true, checks: [trigger] } })
+    selected = candidates.find { |candidate| candidate[:identity].size == 4 && candidate[:identity][1] == feature[:owner] }
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
+    allow(preparation).to receive(:materialize_template) do
+      File.open(File.join(@root, 'contract-preparation', 'prepare.lock'), File::RDONLY | File::NOFOLLOW) do |file|
+        expect(file.flock(File::LOCK_EX | File::LOCK_NB)).to be_truthy
+      end
+      peer = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: [selected], contracts: [], route: route,
+                                                                                                limits: limits)
+      expect(peer[:records].first).to include(status: :awaiting_preparation, reason: :preparation_return_unavailable)
+      raise SystemExit, 1
+    end
+
+    expect { preparation.reconcile(candidates: [selected], contracts: [], route: route, limits: limits) }.to raise_error(SystemExit)
+    replay = described_class.new(source_root: CodegenSourceProject.root, root: @root).reconcile(candidates: [selected], contracts: [], route: route,
+                                                                                                limits: limits)
+    expect(replay[:records].first).to include(status: :awaiting_preparation, reason: :preparation_return_unavailable)
+    expect(preparation).to have_received(:materialize_template).once
   end
 
   it 'yields contradictory packages before reserving a valid nondefault historical fixture' do
@@ -141,7 +169,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     runnable = contracts.find { |contract| contract[:feature_set] == 'mind_growth_context_v3' }
     expect(candidates.first[:id]).to eq(factory[:weakness_id])
     configured = { enabled: true, autonomous_build: true, local_verification: { input_action: 'preview' } }
-    preparation = described_class.new(root: @root)
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
     dispositions = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: configured)
     expect(dispositions.fetch(factory[:weakness_id])).to include(status: :awaiting_preparation, reason: :invalid_successor_contract)
     expect(dispositions.fetch(governance[:weakness_id])).to include(status: :awaiting_preparation, reason: :invalid_successor_contract)
@@ -151,7 +179,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
                                     registered_ids: contracts.map { |contract| contract[:weakness_id] })
     expect(scheduled.dig(:state, :reserved, :id)).to eq(runnable[:weakness_id])
     expect(scheduled.dig(:state, :reserved, :rank)).to eq(3)
-    repeated = described_class.new(root: @root).assess_registered(contracts: contracts.reverse, candidates: candidates, configured: configured)
+    repeated = described_class.new(source_root: CodegenSourceProject.root, root: @root).assess_registered(contracts: contracts.reverse, candidates: candidates,
+                                                                                                          configured: configured)
     expect(repeated).to eq(dispositions)
     expect(File.binread(@held_path)).to eq(@original_hold)
     expect(Dir.glob(File.join(@root, '**', 'repair-*.json'))).to eq([])
@@ -168,7 +197,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     original = candidates.find { |c| c[:identity].size == 4 && c[:identity][1] == feature[:owner] }
     expect(original).not_to be_nil
 
-    preparation = described_class.new(root: @root)
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
     result = preparation.reconcile(candidates: [original], contracts: [episode_contract], route: route, limits: limits)
     expect(result).to include(success: true)
     expect(result.fetch(:records).first).to include(weakness_id: original[:id])
@@ -191,7 +220,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     known_contract = { weakness_id: registered[:id], feature_set: 'codegen_sibling_v1',
                        weakness: { owner: feature[:owner], method: feature[:method] } }
     combined = [registered] + lower_candidates
-    preparation = described_class.new(root: @root)
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
     result = preparation.reconcile(candidates: combined, contracts: [known_contract], route: route, limits: limits)
     expect(result).to include(success: true)
     expect(result.fetch(:records)).to be_empty
@@ -205,11 +234,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     expect(runnable).not_to be_nil
     candidates = [{ id: runnable.fetch(:weakness_id) }]
     configured = { enabled: true, autonomous_build: true, local_verification: { input_action: 'preview' } }
-    preparation = described_class.new(root: @root, unavailable_feature_sets: [runnable[:feature_set]])
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root, unavailable_feature_sets: [runnable[:feature_set]])
     dispositions = preparation.assess_registered(contracts: [runnable], candidates: candidates, configured: configured)
     expect(dispositions.fetch(runnable[:weakness_id])).to include(status: :awaiting_preparation, reason: :restored_parent_unavailable)
     expect(dispositions.dig(runnable[:weakness_id], :reference, :id)).to match(/\A[0-9a-f]{64}\z/)
-    repeated = described_class.new(root: @root, unavailable_feature_sets: [runnable[:feature_set]])
+    repeated = described_class.new(source_root: CodegenSourceProject.root, root: @root, unavailable_feature_sets: [runnable[:feature_set]])
                               .assess_registered(contracts: [runnable], candidates: candidates, configured: configured)
     expect(repeated).to eq(dispositions)
     expect(File.binread(@held_path)).to eq(@original_hold)
@@ -219,7 +248,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
     original = registry.registered_contracts.find { |contract| contract[:feature_set] == 'mind_growth_context_v3' }
     historical = original.merge(gem_root: @root)
     id = original.fetch(:weakness_id)
-    result = described_class.new(root: @root).assess_registered(contracts: [historical], candidates: [{ id: id }], configured: {})
+    result = described_class.new(source_root: CodegenSourceProject.root, root: @root).assess_registered(contracts: [historical], candidates: [{ id: id }],
+                                                                                                        configured: {})
 
     expect(result.fetch(id)).to include(status: :awaiting_preparation, reason: :stale_parent)
     expect(File).not_to exist(File.join(@root, "growth-contract-validation-#{id}.json"))
@@ -239,7 +269,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
 
     combined = [higher] + lower_candidates
     blocked = [higher[:id]]
-    preparation = described_class.new(root: @root)
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
     result = preparation.reconcile(candidates: combined, contracts: [], route: route, limits: limits, blocked_ids: blocked)
     expect(result).to include(success: true)
     expect(result.fetch(:records)).not_to be_empty
@@ -248,7 +278,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation do
   end
 
   it 'reproduces a dependency fault on the installed parent from a carried native wakeup alone' do
-    preparation = described_class.new(root: @root)
+    preparation = described_class.new(source_root: CodegenSourceProject.root, root: @root)
     entry = Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling::DEFINITION
     trigger = entry.fetch(:diagnostic_triggers).first.merge(failures: 2, evidence_ids: ['a' * 64], carried: true)
     expect(preparation.diagnose(readers: {}, triggers: { 'nonexistent-template-id' => trigger })).to be_nil

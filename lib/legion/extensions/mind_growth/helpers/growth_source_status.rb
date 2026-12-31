@@ -95,10 +95,10 @@ module Legion
           def resolved_features(feature_set:)
             return FEATURES unless feature_set.is_a?(String)
 
-            ApprovedSourceSet.features(feature_set: feature_set).to_h do |_, entry|
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set).to_h do |_, entry|
               [entry[:path], { method: entry[:method].to_sym, owner: entry[:owner] }]
             end
-          rescue ApprovedSourceSet::Rejected => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             handle_exception(e, level: :warn, operation: :resolve_growth_features)
             nil
           end

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.107
+**Version** 0.3.108
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -8,6 +8,8 @@ Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. Model operations
 use the native helpers in `legion-llm` 0.16.61 or later. The Analyzer runs
 standalone. A LegionIO host discovers the extension and supplies its timer and runner
 infrastructure. GAIA remains an optional integration.
+Read-only Analyzer, Monitor and DreamIdeation queries can load without Eval or
+Exec. Isolated transfer execution loads those optional helpers only when used.
 For live read-only comparison checks, set `LEGION_MIND_GROWTH_WORKSPACE` to an absolute workspace path. The check reads comparison artifacts and `recursion-evidence.json` from that workspace; when configured, missing evidence fails the check rather than silently passing.
 
 ## What It Does
@@ -134,6 +136,13 @@ withheld. None of these labels changes the recovery identifier.
 The report describes delivery behavior. It cannot set a personal preference,
 grant permission for a build, or change the route. When the source is
 unavailable, disabled or empty, the result contains `measured: false`.
+Each finding's `jobs` retains Synapse's complete confirmed failure count;
+`task_ids` is a bounded citation list and can be shorter.
+
+`growth_status` reads recorded reactor history from the configured workspace even
+when a current enrollment is held. Its separate `enrollment` field describes
+control compatibility. Reading status preserves the original history and admits
+no work.
 
 ### Independent repository findings
 
@@ -1804,7 +1813,24 @@ bundle exec rspec --format json --out tmp/rspec_results.json --format progress -
 bundle exec rubocop -A
 ```
 
-CI stages the same pinned Codegen, Eval and Exec companions for both Ruby suites and the dependency audit. Full macOS suites also require native transfer isolation. Other platforms verify that a missing isolation runtime leaves the transfer unassessed. Mapping and transfer regression checks use the actual JSON, logging and Exec APIs with temporary files.
+Development and CI load published Codegen, Eval, Exec, Settings, Learning, Affect
+and shared LLM artifacts, including the native vLLM test provider and Synapse.
+The remaining pinned core LLM, Self and Coldstart sources qualify implementation
+compatibility; they do not establish publication or deployment readiness.
+Independent pinned reviews require Eval 0.3.54 or later and the native logical
+routing and terminal receipt API from core LLM 0.16.91 or later. Missing native support leaves that
+review unassessed without an approval or a second attempt.
+
+Source-edit exercises additionally require a real Git
+project. Pass its `source_root:` to `run_growth_cycle` or `ContractPreparation`;
+the existing repository, revision and file commitments still apply. An installed
+gem without a Git project cannot establish that source-edit target.
+
+The CI Codegen checkout is a source fixture at the published release commit. It
+does not change Bundler's selected gem, and the fixture verifies that its target
+bytes match the installed artifact. Full macOS suites require native transfer
+isolation. Mapping and transfer checks use the actual JSON, logging and Exec APIs
+with temporary files.
 
 ## License
 

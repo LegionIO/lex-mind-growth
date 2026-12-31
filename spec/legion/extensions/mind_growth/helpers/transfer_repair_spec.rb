@@ -49,11 +49,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
       restore:      { success: false, status: :held, reason: :invalid_transfer_response }
     )
     expect(repair).not_to receive(:generate)
+    expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).not_to receive(:pinned_generation_supported?)
 
     result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
                             baseline: baseline, implementation: implementation, control: control, store: arm_store)
 
     expect(result).to include(success: false, reason: :invalid_transfer_response)
+  end
+
+  it 'holds unsupported pinned generation before constructing input or claiming an attempt' do
+    route = { provider: 'vllm', instance: 'native-control', model: 'fixed-model' }
+    allow(repair).to receive_messages(valid_slot?: true, authenticate: { implementation_sha256: '0' * 64 }, request_options: route)
+    expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).to receive(:pinned_generation_supported?).with(route: route).and_return(false)
+    expect(repair).not_to receive(:public_input)
+    expect(repair).not_to receive(:llm_structured)
+
+    result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
+                            baseline: baseline, implementation: implementation, control: control, store: arm_store)
+
+    expect(result).to include(success: false, status: :unassessed, reason: :native_generation_controls_unsupported)
+    expect(File).not_to exist(File.join(arm_store, names[:admission]))
   end
 
   context 'with transfer interruption recovery' do
@@ -107,6 +122,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
       allow(repair).to receive(:settings).and_return(
         canary_limits: canary_limits, local_verification: { repair: {} }
       )
+    end
+
+    it 'releases the archive lock before inference and keeps a concurrent or interrupted transfer unassessed' do
+      allow(store_class).to receive(:new).and_call_original
+      allow(repair).to receive(:public_input).and_return(input: input_text, mechanism: mechanism)
+      allow(repair).to receive(:llm_structured) do
+        store = store_class.new(root: arm_store, bytes: 4_194_304)
+        expect(store.synchronize(timeout: 0) { true }).to be(true)
+        expect(repair.advance(**request)).to include(status: :unassessed, reason: :transfer_repair_incomplete)
+        raise SystemExit, 1
+      end
+
+      expect { repair.advance(**request) }.to raise_error(SystemExit)
+      expect(repair.advance(**request)).to include(status: :unassessed, reason: :transfer_repair_incomplete)
+      expect(repair).to have_received(:llm_structured).once
     end
 
     it 'returns unassessed for admission-only interrupted evidence without a second dispatch' do

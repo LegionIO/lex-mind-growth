@@ -98,6 +98,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope do
       end
     end
 
+    it 'admits explicit membership comparison while keeping new unary negation outside the grant' do
+      expect(allowed(after: 'data = context.merge(absent: context.keys.include?(:field) == false)', manifest: context_scope)).to be(true)
+      expect(allowed(after: 'data = context.merge(absent: !context.keys.include?(:field))', manifest: context_scope)).to be(false)
+    end
+
     it 'declares only schema and names from the approved method, without values or task text' do
       text = described_class.new.read_context_instructions(scope: context_scope, sources: sources)
       expect(text).to include('deeply frozen Ruby Hash with Symbol keys', 'source_text: String or nil', 'input_byte_limit: Integer')

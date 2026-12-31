@@ -19,12 +19,13 @@ module Legion
           include Legion::Logging::Helper
           extend Legion::JSON::Helper
           extend Legion::Logging::Helper
+          extend Legion::Settings::Helper
 
           GROWTH_FIELDS = %i[enabled autonomous_build base_path canary canary_limits local_verification local_adoption].freeze
           attr_reader :root
 
           def self.context(root:)
-            growth = Legion::Settings.dig(:extensions, :mind_growth).slice(*GROWTH_FIELDS)
+            growth = settings.slice(*GROWTH_FIELDS)
             return unless growth[:base_path] == root
 
             json_load(json_dump({ root: root, growth: growth,
@@ -366,7 +367,7 @@ module Legion
 
           def self.inherited_root
             workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
-            parent = Legion::Settings.dig(:extensions, :mind_growth, :local_adoption, :retained_parent)
+            parent = settings[:local_adoption][:retained_parent]
             # A restored_g1 or active_g1 descriptor is NOT a retained winner;
             # observation and confirm_use must not run for it.
             return if parent.is_a?(Hash) && %w[restored_g1 active_g1].include?(parent[:kind])

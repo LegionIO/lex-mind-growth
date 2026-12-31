@@ -68,17 +68,15 @@ module Legion
           def locked_verification(binding:)
             name = "#{baseline_seed? ? 'evaluation' : 'verification'}-#{digest(value: binding)}"
             path = File.join(@root, "#{name}.json")
-            File.open(File.join(@root, "#{name}.lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-              return refused(reason: :verification_busy) unless lock.stat.file? && lock.stat.nlink == 1 && lock.flock(File::LOCK_EX | File::LOCK_NB)
+            return verification_result(path: path, binding: binding) if File.exist?(path)
 
-              if File.exist?(path)
-                return restore_baseline(path: path, binding: binding) if baseline_seed?
+            unless claim_verification(path: File.join(@root, "#{name}.lock"), binding: binding)
+              return verification_result(path: path, binding: binding) if File.exist?(path)
 
-                return restore_published(path: path, binding: binding)
-              end
-
-              baseline_seed? ? assess_baseline(path: path, binding: binding) : assess(path: path, binding: binding)
+              return refused(reason: :verification_return_unavailable)
             end
+
+            baseline_seed? ? assess_baseline(path: path, binding: binding) : assess(path: path, binding: binding)
           end
           private :locked_verification
 
@@ -133,6 +131,24 @@ module Legion
           end
 
           private
+
+          def verification_result(path:, binding:)
+            baseline_seed? ? restore_baseline(path: path, binding: binding) : restore_published(path: path, binding: binding)
+          end
+
+          # Exclusive creation is the durable claim. A historical empty lock or
+          # an interrupted claim remains consumed until its own result arrives.
+          def claim_verification(path:, binding:)
+            File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |file|
+              file.write(digest(value: binding))
+              file.flush
+              file.fsync
+            end
+            true
+          rescue Errno::EEXIST => e
+            handle_exception(e, level: :warn, operation: :claim_candidate_verification)
+            false
+          end
 
           def valid_request?(request:)
             return false unless request.is_a?(Hash)
@@ -505,8 +521,10 @@ module Legion
 
             route = enrollment[:route]
             limit = record.dig(:binding, :limits, :output_tokens)
-            SuccessorEnrollment.review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route, limit: limit) &&
-              SuccessorEnrollment.review_observed?(review: record.dig(:candidate, :stages, :llm_review), route: route, limit: limit)
+            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route,
+                                                                                        limit: limit) &&
+              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_observed?(review: record.dig(:candidate, :stages, :llm_review), route: route,
+                                                                                            limit: limit)
           end
 
           def valid_approved_record?(record:, verification_id:)
@@ -607,7 +625,10 @@ module Legion
             value = { validation: Legion::Settings.dig(:codegen, :self_generate, :validation),
                       review:     Legion::Settings.dig(:extensions, :eval, :review) || {} }
             feature_set = settings.dig(:local_adoption, :feature_set)
-            value[:candidate_delivery] = 'inert_snapshot' if TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+            if Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: feature_set) == :codegen_sibling_v1
+              value[:candidate_delivery] =
+                'inert_snapshot'
+            end
             json_load(json_dump(value))
           end
 

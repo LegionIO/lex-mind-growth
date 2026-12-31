@@ -25,15 +25,15 @@ module Legion
             return unchanged(request) unless enrolled? || request.key?(:selected_baseline)
             return held(:selected_source_policy_required) unless enrolled?
 
-            loaded = LocalAdoption.loaded
+            loaded = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
             return unchanged(request) if baseline_worker?(loaded: loaded) && !request.key?(:selected_baseline)
             return held(:selected_source_not_loaded) unless selected_worker?(loaded: loaded)
 
             reference = loaded[:reference]
             return held(:selected_source_reference_mismatch) unless reference_matches?(request: request, reference: reference)
 
-            snapshot = LocalAdoption.new.snapshot(reference: reference, current: true)
-            metadata = SelectedBaselineCustody.new.metadata(snapshot: snapshot)
+            snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: reference, current: true)
+            metadata = Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: snapshot)
             return held(:selected_source_changed) unless metadata && loaded_matches?(loaded: loaded, metadata: metadata)
             return held(:selected_producer_job_completed) unless fresh_job?(request: request, metadata: metadata)
 
@@ -53,16 +53,16 @@ module Legion
 
             pid = ::Process.pid
             return held(:selected_source_not_loaded) unless loaded in { loaded: true, pid: ^pid, reference: Hash }
-            return held(:selected_source_changed) unless loaded == LocalAdoption.loaded
+            return held(:selected_source_changed) unless loaded == Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded
 
-            snapshot = LocalAdoption.new.snapshot(reference: loaded[:reference], current: true)
-            custody = SelectedBaselineCustody.new
+            snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: loaded[:reference], current: true)
+            custody = Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new
             metadata = custody.metadata(snapshot: snapshot)
             return held(:selected_source_changed) unless metadata && custody.successor_source?(loaded: loaded, metadata: metadata)
             return held(:selected_source_changed) unless loaded_matches?(loaded: loaded, metadata: metadata)
 
             if policy.key?(:input_comparison)
-              version = TransferWorker.contract_version_for_feature_set(feature_set: metadata[:feature_set])
+              version = Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version_for_feature_set(feature_set: metadata[:feature_set])
               return held(:unsupported_successor_comparison) unless version == :codegen_sibling_v1
             end
 
@@ -77,16 +77,16 @@ module Legion
 
             canary = policy[:canary]
             repair = policy[:repair]
-            return held(:unsupported_successor_scope) unless CheckComparisonAttempt.new.feedback_scope?(
+            return held(:unsupported_successor_scope) unless Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new.feedback_scope?(
               metadata: metadata, request: request, canary: canary, scope: repair[:scope], sources: snapshot[:sources]
             )
 
-            verifier = CandidateVerification.new
+            verifier = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
             return held(:invalid_successor_request) unless verifier.send(:valid_request?, request: request)
 
             { success: true, job: { canary: canary, local_verification: { enabled: true, input_action: 'dispatch',
                                                                           request: request, repair: repair } } }
-          rescue ApprovedSourceSet::Rejected, KeyError, TypeError, ArgumentError, IOError, SystemCallError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, KeyError, TypeError, ArgumentError, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :successor_selected_growth_request)
             held(:invalid_successor_request)
           end
@@ -135,7 +135,7 @@ module Legion
             forbidden = %i[edits proposal proposal_path proposal_sha256 candidate candidate_sources]
             return if template.keys.any? { |key| forbidden.include?(key) }
 
-            target = ApprovedSourceSet.features(feature_set: metadata[:feature_set]).fetch('feedback').fetch(:path)
+            target = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: metadata[:feature_set]).fetch('feedback').fetch(:path)
             return unless policy[:canary][:files].first[:path] == target && template.fetch(:path, target) == target
             return unless template.fetch(:selected_baseline, metadata[:reference]) == metadata[:reference]
 
@@ -188,15 +188,15 @@ module Legion
           end
 
           def fresh_job?(request:, metadata:)
-            requests = LocalAdoption.new.producer_requests(reference: metadata[:reference])
+            requests = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.producer_requests(reference: metadata[:reference])
             requests&.all? { |prior| request.values_at(:trial_id, :run_id) != prior.values_at(:trial_id, :run_id) }
           end
 
           def existing_job_matches?(request:)
-            workspace = BuildWorkspace.new.resolve
+            workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve
             return false unless workspace[:success]
 
-            reader = CandidateVerification.new
+            reader = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new
             Dir.glob(File.join(workspace[:path], 'evaluation-record-*.json')).all? do |path|
               id = File.basename(path).delete_prefix('evaluation-record-').delete_suffix('.json')
               next true unless id.match?(/\A[0-9a-f]{64}\z/)

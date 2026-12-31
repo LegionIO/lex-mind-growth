@@ -15,7 +15,7 @@ RSpec.describe 'retained A public reproduction binding' do
   let(:visibility) { Legion::Extensions::MindGrowth::Contract::Templates::CodegenSiblingVisibility }
   let(:accessor) { Legion::Extensions::MindGrowth::Contract::Templates::CodegenSibling }
   let(:definition) { visibility::DEFINITION }
-  let(:codegen_root) { File.realpath(Gem.loaded_specs.fetch('lex-codegen').full_gem_path) }
+  let(:codegen_root) { CodegenSourceProject.root }
   let(:editor) { Legion::Extensions::Codegen::Client.new }
   let(:route) { { provider: 'vllm', instance: 'independent-control', model: 'fixed-model' } }
   let(:limits) { { output_tokens: 2048, max_revisions: 1, max_recovery_attempts: 0 } }

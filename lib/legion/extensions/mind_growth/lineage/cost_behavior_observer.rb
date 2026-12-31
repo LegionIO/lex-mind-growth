@@ -65,9 +65,9 @@ module Legion
             return unless arms.all? do |arm|
               records.any? do |row|
                 row.dig(:native_metadata, :request_id) == arm[:request_id] && row.dig(:binding, :input_sha256) == arm[:input_sha256] &&
-                  row.dig(:binding, :comparison_execution, :producer_pid) == arm[:producer_pid] &&
-                  row.dig(:binding, :comparison_execution, :parent) == progress[:parent] &&
-                  row.dig(:binding, :request, :selected_baseline, :selection_id) == progress[:selection_id]
+                row.dig(:binding, :comparison_execution, :producer_pid) == arm[:producer_pid] &&
+                row.dig(:binding, :comparison_execution, :parent) == progress[:parent] &&
+                row.dig(:binding, :request, :selected_baseline, :selection_id) == progress[:selection_id]
               end
             end
 
@@ -353,7 +353,7 @@ module Legion
               json_load(bytes)
             end
           rescue Legion::JSON::ParseError, IOError, SystemCallError => e
-            handle_exception(e, level: :debug, operation: :read_trial_record)
+            handle_exception(e, level: :warn, operation: :read_trial_record)
             nil
           end
 
@@ -361,10 +361,10 @@ module Legion
             require 'legion/extensions/eval/helpers/comparison_store'
             Legion::Extensions::Eval::Helpers::ComparisonStore.read_only(root: dir)
           rescue Legion::Extensions::Eval::Helpers::CheckComparisonError => e
-            handle_exception(e, level: :debug, operation: :open_comparison_store)
+            handle_exception(e, level: :warn, operation: :open_comparison_store)
             nil
           rescue LoadError => e
-            handle_exception(e, level: :debug, operation: :load_comparison_store)
+            handle_exception(e, level: :warn, operation: :load_comparison_store)
             nil
           end
 
@@ -372,7 +372,7 @@ module Legion
             result = store.read(name: name)
             result[:payload] if result.is_a?(Hash)
           rescue Legion::Extensions::Eval::Helpers::CheckComparisonError => e
-            handle_exception(e, level: :debug, operation: :read_comparison_record)
+            handle_exception(e, level: :warn, operation: :read_comparison_record)
             nil
           end
 

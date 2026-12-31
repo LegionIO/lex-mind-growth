@@ -23,7 +23,7 @@ module Legion
 
             [Legion::Extensions::MindGrowth::Helpers::SiblingLiteralComparisonInput,
              Legion::Extensions::MindGrowth::Helpers::SiblingVisibilityComparisonInput,
-             Legion::Extensions::MindGrowth::Helpers::SiblingAliasComparisonInput].find { |predicate| predicate::MECHANISM == mechanism }
+             Legion::Extensions::MindGrowth::Helpers::SiblingAliasComparisonInput].find { |predicate| mechanism == predicate::MECHANISM }
           end
 
           def self.declaration_delta?(before:, after:, declaration:)
@@ -119,7 +119,7 @@ module Legion
             return false unless pid.is_a?(Integer) && pid.positive?
 
             source = facts.fetch(:siblings).first.fetch(:source)
-            SiblingRepairInvocation::OWNERS.all? do |name, owner|
+            Legion::Extensions::MindGrowth::Helpers::SiblingRepairInvocation::OWNERS.all? do |name, owner|
               row = binding.dig(:input_mechanism, name)
               row.is_a?(Hash) && row[:pid] == pid && row[:owner] == owner && row[:method] == name.to_s &&
                 row[:input_sha256] == digest(source) && row[:output_sha256].is_a?(String)

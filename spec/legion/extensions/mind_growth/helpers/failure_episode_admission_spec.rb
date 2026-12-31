@@ -46,7 +46,7 @@ RSpec.describe 'Authenticated failure episode admission' do
   end
 
   it 'admits independently reproduced work after a consumed operation while preserving its package and closure across restart' do
-    preparation = helpers::ContractPreparation.new(root: @root)
+    preparation = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root)
     legacy = preparation.diagnose(readers: readers)
     observed = readers.merge(review_diagnostics: legacy)
     candidates = helpers::GrowthScheduler.observations(job: job, root: @root, held: held, readers: observed)
@@ -74,7 +74,7 @@ RSpec.describe 'Authenticated failure episode admission' do
     expect(identity.take(4)).to eq(target[:identity])
     expect(identity.size).to eq(5)
 
-    restarted = helpers::ContractPreparation.new(root: @root)
+    restarted = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root)
     replayed = restarted.diagnose(readers: readers, contracts: [contract])
     expect(replayed.fetch(:checks)).to eq(diagnostic.fetch(:checks))
     fresh = helpers::GrowthScheduler.observations(job: job, root: @root, held: held,
@@ -89,7 +89,7 @@ RSpec.describe 'Authenticated failure episode admission' do
     expect(restarted.verified_episode_identity(row: unbound)).to be_nil
     expect(restarted.verified_episode_identity(row: row.merge(evidence_ids: ['c' * 64]))).to be_nil
     Dir.mktmpdir('other-episode-root-') do |other|
-      expect(helpers::ContractPreparation.new(root: File.realpath(other)).verified_episode_identity(row: row)).to be_nil
+      expect(helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: File.realpath(other)).verified_episode_identity(row: row)).to be_nil
     end
     forged = helpers::GrowthScheduler.observations(job: job, root: @root, held: held,
                                                    readers: { review_diagnostics: { measured: true, checks: [unbound] } })

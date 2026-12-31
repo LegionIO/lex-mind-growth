@@ -8,7 +8,9 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
-if Legion::Settings[:extensions]&.dig(:mind_growth, :enabled) == true
+growth_settings = Legion::Settings[:extensions]&.dig(:mind_growth)
+if growth_settings && growth_settings[:enabled] == true &&
+   (growth_settings[:canary].is_a?(Hash) || growth_settings.dig(:local_verification, :enrollment, :job, :canary).is_a?(Hash))
   adoption = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new
   comparison_parent = Thread.current[:mind_growth_comparison_parent]
   comparison_parent ? adoption.load_comparison_parent(reference: comparison_parent) : adoption.load_selected

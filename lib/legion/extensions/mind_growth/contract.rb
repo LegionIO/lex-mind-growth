@@ -1,4 +1,4 @@
 # frozen_string_literal: true
 
-require_relative 'contract/author'
-require_relative 'contract/validation'
+require 'legion/extensions/mind_growth/contract/author'
+require 'legion/extensions/mind_growth/contract/validation'

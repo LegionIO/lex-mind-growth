@@ -5,6 +5,7 @@ require 'digest/sha2'
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/constants'
 require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/canary'
@@ -37,7 +38,8 @@ module Legion
                        remote_invocable: false, mcp_exposed: false,
                        inputs: {
                          existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
-                         max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false }
+                         max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false },
+                         source_root: { type: :string, required: false, desc: 'An actual source project for source-edit preparation.' }
                        },
                        outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
                                   verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object } }
@@ -48,16 +50,15 @@ module Legion
                                   request_id: { type: :string } }
           end
 
-          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
+          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, source_root: nil, **)
             trace = { started_at: Time.now.utc, steps: [] }
+            return failure(trace, :invalid_source_root) unless source_root.nil? || source_root.is_a?(String)
+
+            trace[:source_root] = File.realpath(source_root) if source_root
             trace[:source_status] = current_growth_source
             growth = settings
-            return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
-            return run_local_rollback(trace: trace) if local_rollback_requested?
-
-            return run_growth_reactor(trace: trace, growth: growth) if growth.dig(:local_verification, :enrollment, :job).is_a?(Hash)
-
-            local_result = run_local_growth_request(trace: trace, growth: growth)
+            local_result = run_cycle_request(trace: trace, growth: growth, existing_extensions: existing_extensions,
+                                             base_path: base_path, max_proposals: max_proposals, force: force, source_root: source_root)
             return local_result if local_result
 
             validate_proposals!(proposals: growth[:proposals])
@@ -89,31 +90,7 @@ module Legion
             { success: false, error: e.message, trace: trace }
           end
 
-          REQUIREMENT_CATEGORIES = {
-            attention:           :perception,
-            global_workspace:    :cognition,
-            broadcasting:        :communication,
-            working_memory:      :memory,
-            consciousness:       :introspection,
-            prediction:          :cognition,
-            free_energy:         :cognition,
-            predictive_coding:   :cognition,
-            belief_revision:     :cognition,
-            active_inference:    :cognition,
-            error_monitoring:    :safety,
-            intuition:           :cognition,
-            dual_process:        :cognition,
-            inhibition:          :safety,
-            executive_function:  :cognition,
-            cognitive_control:   :cognition,
-            emotion:             :introspection,
-            somatic_marker:      :introspection,
-            interoception:       :perception,
-            appraisal:           :introspection,
-            embodied_simulation: :perception,
-            episodic_buffer:     :memory,
-            cognitive_load:      :introspection
-          }.freeze
+          REQUIREMENT_CATEGORIES = Legion::Extensions::MindGrowth::Helpers::Constants::REQUIREMENT_CATEGORIES
 
           DISPATCH_MARKER = 'dispatch-marker.json'
           DISPATCH_MARKER_SCHEMA_VERSION = 1
@@ -128,7 +105,8 @@ module Legion
                        coverage:       profile[:overall_coverage],
                        model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
             report[:source_status] = current_growth_source
-            report[:reactor] = reactor_status if settings.dig(:local_verification, :enrollment, :job) || settings.dig(:contract_preparation, :route)
+            report[:reactor] = reactor_status if reactor_observation_requested?(growth: settings)
+            report[:enrollment] = configured_enrollment_status(growth: settings) if settings.dig(:local_verification, :enrollment).is_a?(Hash)
             report[:canary] = Legion::Extensions::MindGrowth::Helpers::Canary.new.run(generate: false) unless settings[:canary].nil?
             report
           end
@@ -214,6 +192,64 @@ module Legion
 
           private
 
+          def run_cycle_request(trace:, growth:, existing_extensions:, base_path:, max_proposals:, force:, source_root:)
+            return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
+            if unprepared_enrollment?(growth: growth)
+              return run_configured_enrollment(trace: trace, growth: growth, existing_extensions: existing_extensions,
+                                               base_path: base_path, max_proposals: max_proposals, force: force, source_root: source_root)
+            end
+            return run_local_rollback(trace: trace) if local_rollback_requested?
+            return run_growth_reactor(trace: trace, growth: growth) if growth.dig(:local_verification, :enrollment, :job).is_a?(Hash)
+
+            run_local_growth_request(trace: trace, growth: growth)
+          end
+
+          def run_configured_enrollment(trace:, growth:, **arguments)
+            enrolled = configured_enrollment(growth: growth)
+            Legion::Settings.with_overlay(extensions: { mind_growth: nil }) do
+              Legion::Settings.with_overlay(extensions: { mind_growth: enrolled }) do
+                run_growth_cycle(**arguments)
+              end
+            end
+          rescue ArgumentError, KeyError, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :admit_growth_enrollment)
+            { success: false, status: :held, reason: :invalid_successor_enrollment, trace: trace }
+          end
+
+          def unprepared_enrollment?(growth:)
+            return false if baseline_verification?
+
+            growth.dig(:local_verification, :enrollment).is_a?(Hash) && !growth.dig(:local_verification, :enrollment, :job).is_a?(Hash)
+          end
+
+          def reactor_observation_requested?(growth:)
+            growth.dig(:local_verification, :enrollment).is_a?(Hash) || growth.dig(:contract_preparation, :route) ||
+              (growth[:base_path].is_a?(String) && File.file?(File.join(growth[:base_path], 'growth-scheduler.json')))
+          end
+
+          def configured_enrollment_status(growth:)
+            return { status: :configured } unless unprepared_enrollment?(growth: growth)
+
+            configured_enrollment(growth: growth)
+            { status: :valid }
+          rescue ArgumentError, KeyError, IOError, SystemCallError, LoadError => e
+            handle_exception(e, level: :warn, operation: :inspect_growth_enrollment)
+            { status: :held, reason: :invalid_successor_enrollment }
+          end
+
+          def configured_enrollment(growth:)
+            defaults = Legion::Extensions::MindGrowth.default_settings
+            configured = json_load(json_dump(growth))
+            repair = configured.fetch(:local_verification).fetch(:repair)
+            # Native defaults are already merged by operation time. Remove only
+            # unchanged optional defaults; explicit target overrides still fail
+            # the original enrollment validation.
+            %i[scope provider instance model].each do |key|
+              repair.delete(key) if repair[key] == defaults[:local_verification][:repair][key]
+            end
+            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new.build(configured: configured, defaults: defaults)
+          end
+
           def current_growth_source
             source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(feature_set: settings.dig(:local_adoption, :feature_set))
             adoption = source[:adoption] || {}
@@ -241,7 +277,7 @@ module Legion
               [row.fetch(:weakness_id), row.fetch(:disposition).slice(:status, :reason)]
             end
             { available: true, controller: trial_observation(root: root, observer: observer), scheduler: summary, trials: trials }
-          rescue IOError, SystemCallError, KeyError, ArgumentError, TypeError, Legion::JSON::ParseError => e
+          rescue IOError, SystemCallError, KeyError, ArgumentError, TypeError, Legion::JSON::ParseError, LoadError => e
             handle_exception(e, level: :warn, operation: :read_growth_reactor_status)
             { available: false, reason: :reactor_status_unavailable }
           end
@@ -407,7 +443,7 @@ module Legion
           end
 
           def schedule_prepared_growth(trace:, job:, root:, held:, readers:)
-            preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root)
+            preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root, source_root: trace[:source_root])
             contracts = Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial.registered_contracts + preparation.registered_contracts
             events, running = trial_dispositions(contracts: contracts, root: root, reference: held[:reference])
             queue = Legion::Extensions::MindGrowth::Helpers::GrowthScheduler.new(
@@ -424,7 +460,8 @@ module Legion
             # current trial's authenticated disposition can supply source bytes.
             unavailable = unavailable_parent_features(contracts: contracts, events: events, dispositions: dispositions)
             if unavailable.any?
-              preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root, unavailable_feature_sets: unavailable)
+              preparation = Legion::Extensions::MindGrowth::Helpers::ContractPreparation.new(root: root, unavailable_feature_sets: unavailable,
+                                                                                             source_root: trace[:source_root])
             end
             retained_parents = (events.values + [held]).filter_map { |event| event[:retained_parent] }.uniq
             diagnostics = if triggers
@@ -484,8 +521,9 @@ module Legion
             Array(prepared[:records]).each do |row|
               next unless row[:status].to_s == 'awaiting_preparation'
 
-              dispositions[row.fetch(:weakness_id)] = { status: :awaiting_preparation, reason: row.fetch(:reason),
-                                                        reference: { kind: 'preparation', id: row.fetch(:record_sha256) } }
+              disposition = { status: :awaiting_preparation, reason: row.fetch(:reason) }
+              disposition[:reference] = { kind: 'preparation', id: row[:record_sha256] } if row[:record_sha256]
+              dispositions[row.fetch(:weakness_id)] = disposition
             end
             newly_ready = prepared.fetch(:contracts, []).reject { |contract| registered.key?(contract[:weakness_id]) }
             contracts += newly_ready
@@ -1009,7 +1047,7 @@ module Legion
             end
             { status: :dispatched, existing: false, marker: marker }
           rescue Errno::EEXIST => e
-            handle_exception(e, level: :debug, operation: :write_dispatch_marker)
+            handle_exception(e, level: :warn, operation: :write_dispatch_marker)
             existing = read_dispatch_marker(root: root)
             if existing && existing.except(:generated_at, :marker_id) == marker.except(:generated_at, :marker_id)
               { status: :recorded, existing: true, marker: existing }

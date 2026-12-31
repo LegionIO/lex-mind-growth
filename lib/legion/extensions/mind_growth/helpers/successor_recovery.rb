@@ -29,22 +29,84 @@ module Legion
           end
 
           def advance(loaded:, **)
-            File.open("#{@path}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-              raise IOError, 'Invalid recovery lock' unless lock.flock(File::LOCK_EX)
+            claimed = claim_recovery(loaded: loaded)
+            return claimed unless claimed == true
 
-              @state = File.exist?(@path) ? read_record(path: @path) : {}
-              # A completed drill belongs to this trial. A later improvement
-              # gets its own trial root; it cannot replace these observations.
-              next result if @state[:terminal]
-
-              advance_locked(loaded: loaded)
-            end
+            response = advance_locked(loaded: loaded)
+            complete_recovery_claim
+            response
           rescue IOError, SystemCallError, Legion::JSON::ParseError, ArgumentError, TypeError, KeyError, SecurityError => e
             handle_exception(e, level: :warn, operation: :successor_recovery)
             { success: false, status: :held, terminal: true, reason: :recovery_unavailable, artifact: @path }
           end
 
           private
+
+          def claim_recovery(loaded:)
+            new_claim = !File.exist?("#{@path}.lock")
+            with_recovery_lock do |file|
+              @state = File.exist?(@path) ? read_record(path: @path) : {}
+              next result if @state[:terminal]
+
+              @persisted_digest = Digest::SHA256.hexdigest(json_dump(@state))
+              bytes = file.read(4097) || ''
+              prior = bytes.empty? ? nil : json_load(bytes)
+              unless bytes.bytesize <= 4096 && ((prior.nil? && new_claim) ||
+                     recovery_claim_complete?(prior: prior))
+                next recovery_pending
+              end
+
+              @claim = { schema_version: 1, attempt_id: SecureRandom.hex(12), state_sha256: @persisted_digest,
+                         phase: @state[:status] || 'initial',
+                         loaded: if loaded.is_a?(Hash)
+                                   loaded.slice(:pid, :reference, :generation_id, :verification_id,
+                                                :source_set_sha256, :rolled_back_from)
+                                 end }
+              write_recovery_claim(file: file, claim: @claim)
+              true
+            end
+          end
+
+          def complete_recovery_claim
+            with_recovery_lock do |file|
+              verify_recovery_claim!(file: file)
+              write_recovery_claim(file: file, claim: @claim.merge(completed_state_sha256: @persisted_digest))
+            end
+          end
+
+          def recovery_claim_complete?(prior:)
+            return false unless prior.is_a?(Hash) && prior[:schema_version] == 1
+            return true if prior[:completed_state_sha256] == @persisted_digest
+
+            @state.dig(:recovery_claim, :complete) == true && @state.dig(:recovery_claim, :attempt_id) == prior[:attempt_id]
+          end
+
+          def with_recovery_lock
+            File.open("#{@path}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |file|
+              raise IOError, 'Invalid recovery lock' unless file.stat.file? && file.stat.nlink == 1 && file.flock(File::LOCK_EX)
+
+              yield file
+            end
+          end
+
+          def verify_recovery_claim!(file:)
+            raise IOError, 'Recovery claim changed' unless json_load(file.read(4097)) == @claim
+
+            current = File.exist?(@path) ? read_record(path: @path) : {}
+            raise IOError, 'Recovery state changed' unless Digest::SHA256.hexdigest(json_dump(current)) == @persisted_digest
+          end
+
+          def write_recovery_claim(file:, claim:)
+            file.rewind
+            file.truncate(0)
+            file.write(json_dump(claim))
+            file.flush
+            file.fsync
+          end
+
+          def recovery_pending
+            { success: false, status: :held, terminal: false, reason: :recovery_return_unavailable, artifact: @path }
+          end
 
           def advance_locked(loaded:)
             return stop(reason: :invalid_cold_worker) unless valid_loaded_worker?(loaded: loaded)
@@ -110,7 +172,7 @@ module Legion
                                                                   observation[:behavior] == @state.dig(:activation, :behavior)
 
             @state[:restart] = observation
-            persist
+            persist(final: false)
             rollback
           end
 
@@ -153,7 +215,7 @@ module Legion
           def winner_binding_matches?(winner:, binding:, descriptor:, proof:)
             return false unless winner.is_a?(Hash) && binding[:comparison].is_a?(Hash) && binding[:request] == proof[:request]
 
-            outcome = SuccessorOutcome.new(root: @root).winner(parent: @parent)
+            outcome = Legion::Extensions::MindGrowth::Helpers::SuccessorOutcome.new(root: @root).winner(parent: @parent)
             outcome[:promotable] && outcome.slice(*COMPARISON_IDS) == descriptor.slice(*COMPARISON_IDS) &&
               outcome[:qualification_id] == descriptor.dig(:qualifications, :g1) &&
               binding[:comparison].slice(:reference, :candidate_sha256) == winner.slice(:reference, :candidate_sha256)
@@ -309,15 +371,21 @@ module Legion
             record
           end
 
-          def persist
+          def persist(final: true)
             temp = "#{@path}.#{SecureRandom.hex(12)}.tmp"
-            File.open(temp, 'wx', 0o600) do |file|
-              file.write(json_dump(@state))
-              file.flush
-              file.fsync
+            with_recovery_lock do |claim|
+              verify_recovery_claim!(file: claim)
+              @state[:recovery_claim] = { attempt_id: @claim.fetch(:attempt_id), complete: final }
+              bytes = json_dump(@state)
+              File.open(temp, 'wx', 0o600) do |file|
+                file.write(bytes)
+                file.flush
+                file.fsync
+              end
+              File.rename(temp, @path)
+              File.open(@root, File::RDONLY, &:fsync)
+              @persisted_digest = Digest::SHA256.hexdigest(bytes)
             end
-            File.rename(temp, @path)
-            File.open(@root, File::RDONLY, &:fsync)
             result
           ensure
             File.unlink(temp) if temp && File.exist?(temp)

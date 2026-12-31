@@ -37,7 +37,7 @@ module Legion
 
             selected = parent.dig(:request, :selected_baseline)
             state = proposer_snapshot(reference: reference, current: selected.nil? || reference == selected)
-            loaded = reference ? LocalAdoption.loaded : baseline_observation(state: state)
+            loaded = reference ? Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded : baseline_observation(state: state)
             return unless state && loaded_matches?(state: state, loaded: loaded, pid: ::Process.pid, feature_set: state[:feature_set])
 
             context = enrollment.except(:selected_reference).merge(
@@ -76,7 +76,7 @@ module Legion
           def authenticated_parent(reference:, **)
             return unless evaluation_reference?(reference: reference)
 
-            proof = CandidateVerification.new.execution_evidence(**reference.slice(:kind, :id))
+            proof = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.execution_evidence(**reference.slice(:kind, :id))
             return unless proof.is_a?(Hash) && parent_reference(parent: proof) == reference
             return unless proof[:classification] == 'independent_baseline' && proof[:approved] == false
             return unless proof[:limits].is_a?(Hash) && proof[:repair].is_a?(Hash)
@@ -105,7 +105,7 @@ module Legion
           # the installed source. The archive reader authenticates that edge.
           def proposer_baseline(parent:, **)
             reference = parent.dig(:request, :selected_baseline)
-            reader = LocalAdoption.new
+            reader = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new
             reference ? reader.parent_snapshot(reference: reference, current: false) : reader.baseline_snapshot
           end
 
@@ -133,19 +133,19 @@ module Legion
             feature_set = metadata[:feature_set]
             return false unless feature_set.is_a?(String)
 
-            feedback = ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')
+            feedback = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set).fetch('feedback')
             target = feedback.fetch(:path)
             return false unless scope[:path] == target && request[:path] == target
             return false unless canary[:files] == [{ path: target, sha256: scope[:source_sha256] }]
             return false unless scope[:task] == canary[:objective]
             return false unless metadata[:source_digests].key?(target)
 
-            points = CandidateRepairScope.new.descriptors(sources: sources.transform_keys(&:to_s), scope: scope)
+            points = Legion::Extensions::MindGrowth::Helpers::CandidateRepairScope.new.descriptors(sources: sources.transform_keys(&:to_s), scope: scope)
             return false unless points.is_a?(Array) && points.any?
 
             points.all? { |point| point[:method] == feedback[:method] }
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :feedback_scope)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :feedback_scope)
             false
           end
 
@@ -170,7 +170,7 @@ module Legion
           end
 
           def proposer_snapshot(reference:, current:)
-            reader = LocalAdoption.new
+            reader = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new
             reference ? reader.snapshot(reference: reference, current: current) : reader.baseline_snapshot
           end
 
@@ -179,7 +179,7 @@ module Legion
           def baseline_observation(state:)
             return unless state && state[:reference].nil?
 
-            observation = GrowthSourceStatus.new.capture(feature_set: state[:feature_set])
+            observation = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(feature_set: state[:feature_set])
             return unless observation[:status] == :baseline && observation[:pid] == ::Process.pid
 
             receipt = observation[:adoption]
@@ -224,8 +224,8 @@ module Legion
             return !parent.key?(:selected_baseline) unless request.key?(:selected_baseline)
             return false unless request[:mode] == 'baseline' && request[:source_layout] == 'canonical' && reference?(reference: request[:selected_baseline])
 
-            snapshot = LocalAdoption.new.snapshot(reference: request[:selected_baseline], current: false)
-            metadata = SelectedBaselineCustody.new.metadata(snapshot: snapshot)
+            snapshot = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.snapshot(reference: request[:selected_baseline], current: false)
+            metadata = Legion::Extensions::MindGrowth::Helpers::SelectedBaselineCustody.new.metadata(snapshot: snapshot)
             return false unless metadata && metadata[:reference] == request[:selected_baseline] && digest(metadata) == digest(parent[:selected_baseline])
 
             snapshot[:sources].fetch(request[:path], nil) == parent[:sources].values.first
@@ -272,41 +272,41 @@ module Legion
           end
 
           def authenticated_baseline_features(feature_set:)
-            ApprovedSourceSet.features(feature_set: feature_set.is_a?(String) ? feature_set : 'mind_growth_context_v1')
-          rescue ApprovedSourceSet::Rejected => e
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set.is_a?(String) ? feature_set : 'mind_growth_context_v1')
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             # Non-nil unknown feature_set fails closed.
             if feature_set.is_a?(String)
-              handle_exception(e, level: :debug, operation: :authenticated_baseline_features)
+              handle_exception(e, level: :warn, operation: :authenticated_baseline_features)
               return nil
             end
 
             # Nil fallback: legacy v1 from GrowthSourceStatus constant.
-            GrowthSourceStatus::FEATURES.to_h do |path, desc|
+            Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus::FEATURES.to_h do |path, desc|
               [path, { path: path, owner: desc[:owner], method: desc[:method].to_s }]
             end
           end
 
           def authenticated_baseline_source_path(feature:, feature_set:)
             if feature_set.is_a?(String)
-              root = ApprovedSourceSet.source_root(feature_set: feature_set, fallback: ApprovedSourceSet::PROJECT_ROOT)
+              root = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(feature_set: feature_set, fallback: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT)
               File.join(root, feature[:path])
             else
               File.expand_path(File.basename(feature[:path]), __dir__)
             end
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :authenticated_baseline_source_path)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :authenticated_baseline_source_path)
             nil
           end
 
           def registered_mechanism_map(feature_set:)
             features = if feature_set.is_a?(String)
-                         ApprovedSourceSet.features(feature_set: feature_set)
+                         Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
                        else
-                         ApprovedSourceSet.features(feature_set: 'mind_growth_context_v1')
+                         Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: 'mind_growth_context_v1')
                        end
             features.to_h { |_role, f| [f[:path], f[:method].to_sym] }
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :registered_mechanism_map)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :registered_mechanism_map)
             {}
           end
 

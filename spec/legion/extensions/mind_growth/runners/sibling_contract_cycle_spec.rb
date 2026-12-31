@@ -17,6 +17,7 @@ require 'legion/extensions/mind_growth/helpers/sibling_visibility_comparison_inp
 require_relative '../../../../support/sibling_visibility_case_controls'
 require_relative '../../../../support/sibling_literal_case_controls'
 require_relative '../../../../support/nondefault_sibling_catalog'
+require_relative '../../../../support/native_structured_transport'
 
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled sibling contract', :slow do
   let(:growth) { Legion::Extensions::MindGrowth }
@@ -84,7 +85,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     allow(monitor).to receive(:review_workflow).and_return(measured: false, reason: :insufficient_evidence, checks: [], recoveries: [])
     allow(monitor).to receive(:review_changes).and_return(measured: false, reason: :eval_unavailable, checks: [], historical_checks: [])
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |**arguments|
+    @native_transport = NativeStructuredTransport.new(route: route, limit: limit) do |arguments|
       case arguments.dig(:caller, :operation).to_s
       when 'local_verification_repair' then repair_reply(arguments: arguments)
       when 'local_verification_transfer_repair' then transfer_reply(arguments: arguments)
@@ -98,12 +99,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
               id:   "independent-review-#{reviews.size}")
       end
     end
+    allow(Legion::LLM).to receive(:structured).and_wrap_original do |native, **arguments|
+      @native_transport.invoke(arguments: arguments) { native.call(**arguments) }
+    end
   end
 
+  after { @native_transport&.close }
+
   def reply(data:, id:)
-    { valid: true, data: data, raw: Legion::JSON.dump(data),
-      metadata: { request_id: id, routing: route.merge(model_revision: 'unscored-control-1'), stop: { reason: 'end_turn' }, tokens: { output: 64 },
-                  output_limit: { requested_max_tokens: limit, effective_max_tokens: limit } } }
+    { data: data, fixture_id: id }
   end
 
   def repair_reply(arguments:)
@@ -159,7 +163,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
   end
 
   def tick
-    result = described_class.run_growth_cycle
+    result = described_class.run_growth_cycle(source_root: CodegenSourceProject.root)
     detail = result.slice(:status, :success, :reason, :error, :verification, :adoption)
     detail[:steps] = result.dig(:trace, :steps)&.map { |step| step.slice(:step, :status, :reason, :diagnostics) }
     detail[:preparation] = result.dig(:trace, :steps)&.find { |step| step[:step] == :contract_preparation }&.fetch(:records, [])&.map do |row|
@@ -169,6 +173,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     result
   end
 
+  it 'selects no scripted outcome when submitted message content is missing' do
+    expect(@native_transport).to receive(:submitted_arguments).once.and_wrap_original do |validate, wire:|
+      validate.call(wire: wire.merge(messages: []))
+    end
+    schema = { name: 'wire_control', strict: true, schema: { type: 'object', properties: { answer: { type: 'string' } } } }
+
+    expect do
+      Legion::LLM.structured(messages: [{ role: :user, content: 'The admitted wire-content control.' }],
+                             schema: schema, **route, maximum_attempts: 1, max_tokens: limit, include_metadata: true)
+    end.to raise_error(Legion::LLM::Errors::RoutingRejected)
+
+    expect(reviews).to be_empty
+    expect(requests).to be_empty
+    expect(transfers).to be_empty
+    expect(@native_transport.request_ids).to be_empty
+  end
+
   it 'diagnoses, freezes and dispatches one new operation, cold-invokes both roles and releases a real tie' do
     expect(trigger[:checks].size).to eq(1)
     original_hold = File.binread(@hold_path)
@@ -176,7 +197,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     first = tick
     expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed, replayed: false)
     expect(requests).to be_empty
-    preparation = helpers::ContractPreparation.new(root: @root)
+    preparation = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root)
     contracts = preparation.registered_contracts
     expect(contracts.size).to eq(1)
     contract = contracts.first
@@ -255,7 +276,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     it 'cold-loads a nondefault compiled profile through nine C executions, G2 restart and rollback' do
       first = tick
       expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed), -> { first.slice(:status, :reason, :trace).inspect }
-      contract = helpers::ContractPreparation.new(root: @root).registered_contracts.fetch(0)
+      contract = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root).registered_contracts.fetch(0)
       expect(contract[:feature_set]).to eq(NondefaultSiblingCatalog::FEATURE_SET)
       trial_root = File.join(File.dirname(@root), "validated-#{contract[:weakness_id]}")
       completed = []
@@ -331,7 +352,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
           verification: baseline[:verification]&.then { |v| { status: v[:status], reason: v[:reason] } },
           steps: baseline.dig(:trace, :steps)&.map { |s| s.slice(:step, :status, :reason) } }.inspect
       }
-      vis_contract = helpers::ContractPreparation.new(root: @root).registered_contracts.find do |entry|
+      vis_contract = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root).registered_contracts.find do |entry|
         entry.dig(:manifest, :preparation, :template_id) == vis_definition[:id]
       end
       expect(vis_contract).not_to be_nil
@@ -371,7 +392,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     let(:builder) { growth::Contract::Templates::CodegenSiblingLiterals }
 
     before do
-      preparation = helpers::ContractPreparation.new(root: @root)
+      preparation = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root)
       readers = { review_outcomes: trigger }
       readers[:review_diagnostics] = preparation.diagnose(readers: readers)
       job = manager.dig(:local_verification, :enrollment, :job)
@@ -436,7 +457,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     end
 
     def linked_cycle_tick
-      result = described_class.run_growth_cycle
+      result = described_class.run_growth_cycle(source_root: CodegenSourceProject.root)
       expect(result[:success]).to be(true), -> { linked_cycle_diagnostics(result: result).inspect }
       result
     end
@@ -444,7 +465,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     it 'cold-loads the negative observation, qualifies both proposals and confirms the native winner without reopening history' do
       first = tick
       expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed), -> { first.inspect }
-      contract = helpers::ContractPreparation.new(root: @root).registered_contracts.find do |entry|
+      contract = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root).registered_contracts.find do |entry|
         entry.dig(:manifest, :preparation, :template_id) == definition[:id]
       end
       expect(contract).not_to be_nil
@@ -518,7 +539,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       expect(reviews.size).to eq(3)
       expect(transfers.size).to eq(69)
       expect(helpers::RetentionDecision.gain_reported?(root: trial_root)).to include(reported: false, reason: :use_not_confirmed)
-      next_contract = helpers::ContractPreparation.new(root: @root).registered_contracts.find do |registered|
+      next_contract = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root).registered_contracts.find do |registered|
         registered.dig(:manifest, :preparation, :template_id) == visibility_definition[:id]
       end
       expect(next_contract).not_to be_nil, -> { linked_cycle_diagnostics(result: baseline).inspect }
@@ -546,7 +567,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
 
       # The old dispatch guards remain in force until native preparation has
       # independently admitted this distinct operation on the current bytes.
-      allow(Legion::LLM).to receive(:structured) do |**arguments|
+      @native_transport.responder = lambda do |arguments|
         case arguments.dig(:caller, :operation).to_s
         when 'local_verification_repair'
           requests << arguments
@@ -618,7 +639,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
         success: true, status: 'confirmed', retained_generation_id: reference[:generation_id],
         next_repair_parent_generation_id: reference[:generation_id], next_repair_generation_id: proposal[:generation_id],
         next_root: next_root, artifact_path: artifact_path, artifact_sha256: Digest::SHA256.hexdigest(artifact_bytes),
-        native_request_id: 'unscored-linked-visibility-repair', feedback_target: feedback_path,
+        native_request_id: @native_transport.request_ids.fetch('unscored-linked-visibility-repair'), feedback_target: feedback_path,
         retained_candidate_sha256: activation[:candidate_sha256], retained_source_digest: pins.fetch(feedback_path),
         invocation_sha256: mechanism.fetch(:defined_method_names).fetch(:sha256)
       )
@@ -669,7 +690,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
         entry = prior.slice(:id, :feature_set, :repository, :features).merge(builder: template)
         stub_const('Legion::Extensions::MindGrowth::Contract::TemplateCatalog::ENTRIES', catalog.entries + [entry])
       end
-      preparation = helpers::ContractPreparation.new(root: @root)
+      preparation = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root)
       readers = { review_outcomes: trigger }
       contracts = preparation.registered_contracts
       readers[:review_diagnostics] = preparation.diagnose(readers: readers, contracts: contracts)
@@ -738,7 +759,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
       original_hold = File.binread(@hold_path)
       first = tick
       expect(first[:verification]).to include(status: :baseline_recorded, assessment_status: :failed)
-      contract = helpers::ContractPreparation.new(root: @root).registered_contracts.find do |entry|
+      contract = helpers::ContractPreparation.new(source_root: CodegenSourceProject.root, root: @root).registered_contracts.find do |entry|
         entry.dig(:manifest, :preparation, :template_id) == definition[:id]
       end
       expect(contract).not_to be_nil

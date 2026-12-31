@@ -54,9 +54,11 @@ module Legion
             evaluator = spec_evaluator(measured_review_context: true)
             before = review(evaluator: evaluator, sources: @sources, arm: :baseline)
             return refused(reason: :stale_verification) unless current?
+            return unavailable_review_result if unsupported_review?(review: before)
 
             candidate = review(evaluator: evaluator, sources: @candidate, arm: :candidate)
             return refused(reason: :stale_verification) unless current?
+            return unavailable_review_result if unsupported_review?(review: candidate)
 
             { success: true, baseline: before, candidate: candidate }
           end
@@ -83,8 +85,17 @@ module Legion
                           evaluator.evaluate_behavior(code: packet[:code], spec_code: @spec)
                         end
             return refused(reason: :stale_verification) unless current?
+            return unavailable_review_result if review_candidate && unsupported_review?(review: candidate)
 
             { success: true, baseline: before, candidate: candidate }
+          end
+
+          def unsupported_review?(review:)
+            review.is_a?(Hash) && review.dig(:stages, :llm_review, :status).to_s == 'unsupported'
+          end
+
+          def unavailable_review_result
+            refused(reason: :independent_review_unavailable).merge(assessment_status: :unassessed)
           end
 
           def canonical_packet(sources:, expected:)

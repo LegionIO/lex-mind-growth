@@ -38,9 +38,9 @@ module Legion
                   objective: 'Rotate inventory batches by keeping the largest values. ' \
                              'Sort ascending and return the last keep entries.',
                   failures: [
-                    { input: { batches: [30, 10, 50, 20], keep: 2, mode: 'solve' },
+                    { input:    { batches: [30, 10, 50, 20], keep: 2, mode: 'solve' },
                       expected: [30, 50] },
-                    { input: { batches: [5, 1, 3], keep: 2, mode: 'solve' },
+                    { input:    { batches: [5, 1, 3], keep: 2, mode: 'solve' },
                       expected: [3, 5] }
                   ],
                   protected_groups: [
@@ -176,9 +176,9 @@ module Legion
                              '100, 50, 25, 10, 5, 1. Return an array of [denomination, count] pairs ' \
                              'in descending order, omitting zero-count denominations.',
                   failures: [
-                    { input: { cents: 137, mode: 'solve' },
+                    { input:    { cents: 137, mode: 'solve' },
                       expected: [[100, 1], [25, 1], [10, 1], [1, 2]] },
-                    { input: { cents: 55, mode: 'solve' },
+                    { input:    { cents: 55, mode: 'solve' },
                       expected: [[50, 1], [5, 1]] }
                   ],
                   protected_groups: [

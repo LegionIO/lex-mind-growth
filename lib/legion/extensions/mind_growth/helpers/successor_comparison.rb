@@ -33,7 +33,7 @@ module Legion
             @root = root
             @policy = policy
             @parent = parent
-            @attempt = CheckComparisonAttempt.new
+            @attempt = Legion::Extensions::MindGrowth::Helpers::CheckComparisonAttempt.new
           end
 
           def arm(role:, **)
@@ -71,7 +71,8 @@ module Legion
             return unassessed(reason: :invalid_comparison_proposals) unless PROPOSERS.all? { |role| proposals[role].is_a?(Hash) }
 
             with_trial(create: false) do
-              transfer = CheckComparisonTransfer.new(root: File.join(@root, 'comparison'), cases: reader_cases, stores: @stores)
+              transfer = Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer.new(root: File.join(@root, 'comparison'), cases: reader_cases,
+                                                                                              stores: @stores)
               prepared = comparison_record(proposals: proposals, transfer: transfer)
               return prepared unless prepared[:comparison]
 
@@ -124,7 +125,7 @@ module Legion
             end
             bindings = {}
             native_controls = {}
-            reader = CheckComparisonExecutionReader.new(cases: reader_cases, stores: @stores)
+            reader = Legion::Extensions::MindGrowth::Helpers::CheckComparisonExecutionReader.new(cases: reader_cases, stores: @stores)
             references.each do |role, proposal|
               reason = proposal_rejection(role: role, proposal: proposal, reader: reader, bindings: bindings, native_controls: native_controls)
               return unassessed(reason: reason) if reason
@@ -165,7 +166,7 @@ module Legion
               saved = @private_store.read(name: name)
               return unassessed(reason: :comparison_proposals_changed) if saved && saved[:payload][:proposals_digest] != digest
 
-              result = CandidateVerification.new.qualify_comparison(
+              result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.qualify_comparison(
                 parent: @parent, reference: proposal[:reference], store: @stores.fetch(arm), candidate_sha256: proposal[:candidate_sha256]
               )
               results[role] = result.slice(:status, :reason, :qualified, :approved, :verification_id)
@@ -271,7 +272,7 @@ module Legion
             control = @trial[:cases].find { |row| row[:case_id] == slot[:case_id] }
             implementation = arm == :unchanged ? comparison[:unchanged] : comparison[:references].fetch(arm)[:reference]
             public_control = @policy[:cases].find { |row| row[:case_id] == slot[:case_id] }
-            repair = TransferRepair.new(root: @root)
+            repair = Legion::Extensions::MindGrowth::Helpers::TransferRepair.new(root: @root)
             result = repair.advance(
               plan_id: comparison[:plan_id], arm_id: slot[:arm_id], case_id: slot[:case_id], parent: @parent,
               baseline: control[:baseline], implementation: implementation, control: public_control, store: @stores.fetch(slot[:arm_id])
@@ -398,7 +399,7 @@ module Legion
           end
 
           def baseline_cases
-            baseline = ComparisonBaseline.new(root: @root, parent: @parent)
+            baseline = Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline.new(root: @root, parent: @parent)
             @policy[:cases].map do |control|
               result = baseline.prepare(control: control)
               CODEC.reject!(reason: result[:reason] || :comparison_baseline_unavailable) unless result[:success]
@@ -424,15 +425,16 @@ module Legion
             feature_set = baseline[:feature_set] || baseline['feature_set']
             return ComparisonInput unless feature_set.is_a?(String)
 
-            features = ApprovedSourceSet.features(feature_set: feature_set)
-            before = ApprovedSourceSet.canonical(@baseline[:source_digests])
-            after = ApprovedSourceSet.canonical(baseline[:source_digests])
+            features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: feature_set)
+            before = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical(@baseline[:source_digests])
+            after = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical(baseline[:source_digests])
             CODEC.reject!(reason: :invalid_comparison_lineage) unless before.is_a?(Hash) && after.is_a?(Hash)
             changed = features.reject { |_, feature| before[feature[:path]] == after[feature[:path]] }
             CODEC.reject!(reason: :invalid_comparison_lineage) unless changed.one?
 
             role = changed.keys.first
-            if TransferWorker.contract_version(context: features.fetch('context'), feedback: features.fetch('feedback')) == :codegen_sibling_v1
+            if Legion::Extensions::MindGrowth::Helpers::TransferWorker.contract_version(context:  features.fetch('context'),
+                                                                                        feedback: features.fetch('feedback')) == :codegen_sibling_v1
               CODEC.reject!(reason: :invalid_comparison_lineage) unless role == 'context'
               mechanism = @policy.dig(:input_comparison, :mechanism)
               return SiblingComparisonInput if mechanism.nil?
@@ -442,8 +444,8 @@ module Legion
             end
 
             role == 'feedback' ? FeedbackFirstComparisonInput : ComparisonInput
-          rescue ApprovedSourceSet::Rejected => e
-            handle_exception(e, level: :debug, operation: :comparator_class)
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
+            handle_exception(e, level: :warn, operation: :comparator_class)
             ComparisonInput
           end
         end

@@ -11,6 +11,7 @@ require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/comparison_baseline'
 require 'legion/extensions/mind_growth/helpers/check_comparison_execution_reader'
 require 'legion/extensions/mind_growth/helpers/transfer_input'
+require 'legion/extensions/mind_growth/helpers/successor_settings'
 
 module Legion
   module Extensions
@@ -44,7 +45,7 @@ module Legion
             @root = root
             @router = router || Thread.current[:mind_growth_successor_channel]
             @bytes = Legion::Extensions::Eval.settings[:comparison][:record_bytes]
-            @input = TransferInput.new(root: root)
+            @input = Legion::Extensions::MindGrowth::Helpers::TransferInput.new(root: root)
             @editor = Legion::Extensions::Codegen::Client.new
             @private_root = private_root || File.join(root, 'comparison-private')
             @public_root = public_root || File.join(root, 'comparison')
@@ -67,14 +68,11 @@ module Legion
             return held(:invalid_transfer_pins) unless context
 
             archive = STORE.new(root: store, bytes: @bytes)
-            archive.synchronize do
-              names = record_names(slot: slot)
-              if names.values.any? { |name| archive.exists?(name: name) }
-                restore(archive: archive, names: names, request: request, context: context)
-              else
-                generate(archive: archive, names: names, request: request, context: context)
-              end
-            end
+            names = record_names(slot: slot)
+            existing = archive.synchronize { names.values.any? { |name| archive.exists?(name: name) } }
+            return restore(archive: archive, names: names, request: request, context: context) if existing
+
+            generate(archive: archive, names: names, request: request, context: context)
           rescue *ERRORS => e
             handle_exception(e, level: :warn, operation: :advance_transfer_repair)
             held(:transfer_repair_unavailable)
@@ -118,7 +116,7 @@ module Legion
             baseline = slot[:baseline]
             return false unless [parent[:id], parent[:record_sha256], baseline[:id]].all? { |value| CODEC.checksum?(value: value) }
             return false unless baseline[:case_id] == slot[:case_id] && baseline[:parent] == parent
-            return false unless BuildWorkspace.new.resolve[:path] == @root && @root.is_a?(String)
+            return false unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new.resolve[:path] == @root && @root.is_a?(String)
 
             path = arm_path(slot[:arm_id])
             File.realpath(File.dirname(path)) == File.dirname(path) && (!File.exist?(path) || File.realpath(path) == path)
@@ -166,7 +164,7 @@ module Legion
           end
 
           def authenticated_baseline(request:)
-            baseline = ComparisonBaseline.new(root: @root, parent: request[:parent]).read(
+            baseline = Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline.new(root: @root, parent: request[:parent]).read(
               reference: request[:baseline], control: request[:control]
             )
             return unless baseline && baseline[:source].is_a?(String) && baseline[:raw_source_sha256] == sha(baseline[:source])
@@ -186,7 +184,7 @@ module Legion
               stores = trial[:ids].slice(:g0, :g1).values.to_h { |id| [id, arm_path(id)] }
               row = baseline.slice(:reset_sha256, :common_pins).merge(parent: request[:parent], case_id: trial[:cases].first[:case_id])
             end
-            reader = CheckComparisonExecutionReader.new(cases: [row], stores: stores)
+            reader = Legion::Extensions::MindGrowth::Helpers::CheckComparisonExecutionReader.new(cases: [row], stores: stores)
             candidate = reader.proposal(reference: request[:implementation], case_id: row[:case_id])
             return unless candidate in { source: String, proof: Hash }
 
@@ -230,6 +228,10 @@ module Legion
           end
 
           def generate(archive:, names:, request:, context:)
+            unless Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.pinned_generation_supported?(route: request_options.slice(*ROUTE))
+              return unassessed(:native_generation_controls_unsupported)
+            end
+
             built = public_input(request: request, context: context)
             return held(:invalid_transfer_input) unless built
 
@@ -238,7 +240,13 @@ module Legion
                           mechanism: built[:mechanism], implementation_sha256: context[:implementation_sha256],
                           policy: call_policy(context: context), job_ref: { pid: ::Process.pid, id: call_id },
                           call_id: call_id, started_at: Time.now.utc.iso8601(6) }
-            archive.write(name: names[:admission], payload: admission)
+            claimed = archive.synchronize do
+              next false if names.values.any? { |name| archive.exists?(name: name) }
+
+              archive.write(name: names[:admission], payload: admission)
+              true
+            end
+            return restore(archive: archive, names: names, request: request, context: context) unless claimed
 
             reply = Legion::Settings.with_overlay(
               llm: { structured_output: { retry_on_parse_failure: false, max_retries: 0 } }
@@ -264,7 +272,7 @@ module Legion
                            raw: reply[:raw], raw_sha256: sha(reply[:raw].to_s), call_id: call_id,
                            admission_sha256: CODEC.digest(value: admission), valid: reply[:valid], data: reply[:data],
                            observed_at: Time.now.utc.iso8601(6) }
-            archive.write(name: names[:invocation], payload: invocation)
+            archive.synchronize { archive.write(name: names[:invocation], payload: invocation) }
             materialize(archive: archive, names: names, request: request, context: context,
                         admission: admission, invocation: invocation, reply: reply, input: built)
           rescue Legion::LLM::LLMError, Legion::JSON::ParseError, IOError, SystemCallError => e
@@ -292,7 +300,7 @@ module Legion
                        source_sha256: sha(candidate), mechanism: input[:mechanism], input: input[:input],
                        invocation: invocation, proof: proof, raw: reply[:raw], raw_sha256: sha(reply[:raw]),
                        edit: materialized[:edit] }
-            stored = archive.write(name: names[:proposal], payload: record)
+            stored = archive.synchronize { archive.write(name: names[:proposal], payload: record) }
             reference = request.slice(:arm_id, :case_id, :parent, :baseline).merge(
               kind: 'transfer_repair', artifact_sha256: stored[:record_sha256]
             )
@@ -463,7 +471,7 @@ module Legion
           def failure(archive:, names:, request:, reason:, error: nil)
             payload = { status: 'rejected', kind: 'native_growth_transfer_repair', request: request, reason: reason.to_s }
             payload[:error] = error if error
-            stored = archive.write(name: names[:proposal], payload: payload)
+            stored = archive.synchronize { archive.write(name: names[:proposal], payload: payload) }
             { success: false, status: :held, reason: reason, artifact_sha256: stored[:record_sha256] }
           end
 

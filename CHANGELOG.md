@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.108] - 2026-12-31
+
+### Fixed
+- Keep newly adapted retained-parent membership controls within the existing statement grammar by comparing membership with `false`. Preserve unary-negation refusal, historical packages and sealed fixture bytes.
+- Preserve Synapse's complete confirmed failure count when its task citations are already bounded.
+- Use native JSON and gem-rooted requires, surface rescued exceptions at warning level, and simplify existing comparison checks without weakening their controls.
+- Keep ordinary GAIA analysis independent of optional trial dependencies. Share the existing category map without loading the orchestrator, and load isolated execution helpers only when a transfer runs.
+- Validate optional enrollment at Growth operation admission so stale experimental pins hold that work without preventing ordinary host startup. Preserve the configured pins and historical receipts.
+- Keep recorded trial history visible independently of current enrollment admission. Preserve already prepared native requests and authenticate an explicit source project throughout preparation and replay.
+- Release original admission and verification locks before inference or evaluation. Retain their durable claims and original response recovery; an uncertain dispatch never receives another attempt.
+- Refuse newly pinned generation before admission when the actual loaded producer lacks its native logical routing and terminal receipt API. Preserve ordinary model paths and historical result reads.
+- Qualify published Settings, Learning, Affect, Codegen, Eval, Exec and shared LLM artifacts without replacing them with sibling sources. Keep unreleased optional contracts and core LLM publication requirements explicit.
+
 ## [0.3.107] - 2026-12-28
 
 ### Added

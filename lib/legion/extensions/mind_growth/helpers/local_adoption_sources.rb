@@ -26,7 +26,8 @@ module Legion
             source_set_reject!('The selected generation changed while reading') unless selection == pointer
 
             result
-          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected,
+                 Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :pending_local_generation)
             { success: false, status: :held, reason: :adoption_rejected, error: e.message }
           end
@@ -44,7 +45,8 @@ module Legion
             return unless source_set_policy?
 
             source_set_archive(reference: reference, current: current).fetch(:state)
-          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected,
+                 Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :snapshot_local_generation)
             nil
           end
@@ -61,7 +63,8 @@ module Legion
                           archive[:selection][:rolled_back_from] == successor_reference[:generation_id]
 
             archive[:state]
-          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected,
+                 Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :snapshot_restored_generation)
             nil
           end
@@ -99,7 +102,8 @@ module Legion
             else
               source_set_baseline
             end
-          rescue LocalAdoption::Rejected, ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected,
+                 Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :parent_snapshot_local_generation)
             nil
           end
@@ -131,10 +135,10 @@ module Legion
                        load_comparison_baseline(pointer: pointer)
                      end
             result = result.merge(comparison_child_reference: reference)
-            result = ApprovedSourceSet.deep_freeze(result)
+            result = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(result)
             self.class.record_loaded(result: result)
             result
-          rescue ApprovedSourceSet::Rejected => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             source_set_reject!(e.message)
           end
 
@@ -155,8 +159,9 @@ module Legion
           end
 
           def source_set_engine
-            @source_set_engine ||= ApprovedSourceSet.new(feature_set: @policy[:feature_set], source_scopes: @policy[:source_scopes],
-                                                         authority: source_set_authority)
+            @source_set_engine ||= Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.new(
+              feature_set: @policy[:feature_set], source_scopes: @policy[:source_scopes], authority: source_set_authority
+            )
           end
 
           def source_set_authority
@@ -168,12 +173,13 @@ module Legion
           # An archived transition keeps the scope that independently approved
           # it. A later contract's scopes govern new edits, not prior ancestry.
           def source_archive_engine(manifest:)
-            authorities = ApprovedSourceSet.canonical(manifest.fetch(:authorities))
+            authorities = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical(manifest.fetch(:authorities))
             scopes = source_set_features.filter_map do |role, feature|
               descriptor = authorities.fetch(feature[:path])
               [role, descriptor.fetch('scope_sha256')] if descriptor['kind'] == 'verified'
             end.to_h
-            ApprovedSourceSet.new(feature_set: @policy[:feature_set], source_scopes: scopes, authority: source_set_authority)
+            Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.new(feature_set: @policy[:feature_set], source_scopes: scopes,
+                                                                           authority: source_set_authority)
           end
 
           def select_source_set(verification_id:)
@@ -204,7 +210,7 @@ module Legion
                 ancestor = @retained_parent[:context] || @retained_parent.dig(:decision, :retained_context)
                 manifest[:parent_episode_context] = ancestor if ancestor
               end
-              manifest[:generation_id] = ApprovedSourceSet.canonical_digest(value: manifest)
+              manifest[:generation_id] = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: manifest)
               id = manifest[:generation_id]
               stage_source_tree(id: id, sources: draft[:sources])
               bytes = canonical_source_json(value: manifest)
@@ -217,7 +223,8 @@ module Legion
               state = source_set_engine.with_reference(state: state, reference: source_set_reference(pointer: pointer))
               source_set_evidence(pointer: pointer, state: state, status: :selected)
             end
-          rescue ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError,
+                 SecurityError => e
             source_set_reject!(e.message)
           end
 
@@ -250,7 +257,8 @@ module Legion
               target = source_set_engine.with_reference(state: target, reference: source_set_reference(pointer: pointer)) if pointer[:generation_id]
               source_set_evidence(pointer: pointer, state: target, status: :rolled_back)
             end
-          rescue ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected, Legion::JSON::ParseError, KeyError, IOError, SystemCallError,
+                 SecurityError => e
             source_set_reject!(e.message)
           end
 
@@ -345,15 +353,16 @@ module Legion
 
             base = source_set_baseline
             draft = source_set_engine.compose(base: base, verification_id: manifest[:verification_id])
-            candidate = draft[:sources].fetch(LocalAdoption::TARGET)
-            provenance = draft[:manifest][:authorities].fetch(LocalAdoption::TARGET).fetch(:provenance)
+            candidate = draft[:sources].fetch(Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET)
+            provenance = draft[:manifest][:authorities].fetch(Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET).fetch(:provenance)
             readonly = manifest.fetch(:readonly_digests, {})
-            unless manifest[:path] == LocalAdoption::TARGET && manifest[:parent_generation_id].nil? && manifest[:rollback_target].nil? &&
-                   manifest[:source_sha256] == base[:source_digests][LocalAdoption::TARGET] &&
+            unless manifest[:path] == Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET &&
+                   manifest[:parent_generation_id].nil? && manifest[:rollback_target].nil? &&
+                   manifest[:source_sha256] == base[:source_digests][Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET] &&
                    manifest[:candidate_sha256] == Digest::SHA256.hexdigest(candidate) &&
                    manifest[:provenance] == provenance && read!(path: source_path(id: manifest[:generation_id])) == candidate &&
                    readonly.is_a?(Hash) && readonly.transform_keys(&:to_s) ==
-                                           { LocalAdoption::FEEDBACK_TARGET => base[:source_digests][LocalAdoption::FEEDBACK_TARGET] }
+                                           { Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET => base[:source_digests][Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET] }
               source_set_reject!('Invalid legacy source generation')
             end
             source_set_engine.verify(manifest: draft[:manifest], sources: draft[:sources], base: base)
@@ -384,7 +393,11 @@ module Legion
             row = json_load(bytes)
             source_set_reject!('Invalid generation manifest shape') unless row.is_a?(Hash) && (!row.key?(:schema_version) || row[:schema_version] == 2)
             unsigned = row.except(:generation_id)
-            identity = row[:schema_version] == 2 ? ApprovedSourceSet.canonical_digest(value: unsigned) : digest(value: unsigned)
+            identity = if row[:schema_version] == 2
+                         Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: unsigned)
+                       else
+                         digest(value: unsigned)
+                       end
             unless row[:generation_id] == id && identity == id && Digest::SHA256.hexdigest(bytes) == pointer[:manifest_sha256] &&
                    row[:worker_id] == @policy[:worker_id] && row[:verification_id] == pointer[:verification_id]
               source_set_reject!('Invalid immutable generation manifest')
@@ -410,11 +423,11 @@ module Legion
           end
 
           def source_set_baseline_paths
-            root = ApprovedSourceSet.source_root(feature_set: @policy[:feature_set], fallback: ApprovedSourceSet::PROJECT_ROOT)
+            root = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.source_root(feature_set: @policy[:feature_set], fallback: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::PROJECT_ROOT)
             source_set_features.to_h { |_, feature| [feature[:path], File.join(root, feature[:path])] }
           end
 
-          def source_set_features = ApprovedSourceSet.features(feature_set: @policy[:feature_set])
+          def source_set_features = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.features(feature_set: @policy[:feature_set])
 
           def normalize_source_reference(reference:)
             value = json_load(json_dump(reference))
@@ -437,9 +450,12 @@ module Legion
             end
           end
 
-          def selection_digest(value:) = value[:schema_version] == 2 ? ApprovedSourceSet.canonical_digest(value: value) : digest(value: value)
-          def canonical_source_json(value:) = json_dump(ApprovedSourceSet.canonical(value))
-          def source_set_reject!(message) = raise(LocalAdoption::Rejected, message)
+          def selection_digest(value:)
+            value[:schema_version] == 2 ? Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: value) : digest(value: value)
+          end
+
+          def canonical_source_json(value:) = json_dump(Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical(value))
+          def source_set_reject!(message) = raise(Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, message)
 
           def stage_source_tree(id:, sources:)
             paths = source_set_features.values.map { |feature| feature[:path] }
@@ -502,7 +518,7 @@ module Legion
             end
 
             load_source_generation(pointer: pointer, state: state, selected_pointer: pointer)
-          rescue ApprovedSourceSet::Rejected => e
+          rescue Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected => e
             source_set_reject!(e.message)
           end
 
@@ -575,7 +591,7 @@ module Legion
 
           def source_set_load_paths(manifest:)
             unless manifest[:schema_version] == 2
-              return { LocalAdoption::TARGET => source_path(id: manifest[:generation_id]), LocalAdoption::FEEDBACK_TARGET => feedback_path }
+              return { Legion::Extensions::MindGrowth::Helpers::LocalAdoption::TARGET => source_path(id: manifest[:generation_id]), Legion::Extensions::MindGrowth::Helpers::LocalAdoption::FEEDBACK_TARGET => feedback_path }
             end
 
             source_set_features.to_h { |_, feature| [feature[:path], File.join(source_tree_path(id: manifest[:generation_id]), feature[:path])] }
@@ -613,7 +629,7 @@ module Legion
             request = record&.dig(:binding, :request)
             source_set_reject!('The native producer request is unavailable') unless request.is_a?(Hash)
 
-            { producer_request_sha256: ApprovedSourceSet.canonical_digest(value: request), producer_run_id: request[:run_id] }
+            { producer_request_sha256: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.canonical_digest(value: request), producer_run_id: request[:run_id] }
           end
         end
       end

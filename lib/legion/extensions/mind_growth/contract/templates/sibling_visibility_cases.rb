@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
-require_relative 'sibling_transfer_cases'
-require_relative 'sibling_visibility_cases/transfer'
-require_relative 'sibling_visibility_cases/confirmation'
-require_relative 'sibling_visibility_cases/confirmation_sequences'
+require 'legion/extensions/mind_growth/contract/templates/sibling_transfer_cases'
+require 'legion/extensions/mind_growth/contract/templates/sibling_visibility_cases/transfer'
+require 'legion/extensions/mind_growth/contract/templates/sibling_visibility_cases/confirmation'
+require 'legion/extensions/mind_growth/contract/templates/sibling_visibility_cases/confirmation_sequences'
 
 module Legion
   module Extensions

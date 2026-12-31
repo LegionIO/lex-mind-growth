@@ -71,12 +71,22 @@ module Legion
           private_class_method :template_entry
           def self.canonical_digest(value:) = Digest::SHA256.hexdigest(json_dump(canonical(value)))
 
-          def self.source_root(feature_set:, fallback:)
+          def self.source_root(feature_set:, fallback:, project_root: nil, **)
             name = File.basename(repository(feature_set: feature_set))
-            return fallback if name == 'lex-mind-growth'
+            return fallback if name == 'lex-mind-growth' && project_root.nil?
 
             installed = Gem.loaded_specs[name]
-            root = installed ? File.realpath(installed.full_gem_path) : checkout_root(name: name)
+            root = if project_root
+                     File.realpath(project_root)
+                   elsif installed
+                     File.realpath(installed.full_gem_path)
+                   else
+                     checkout_root(name: name)
+                   end
+            if project_root
+              gemspec = File.join(root, "#{name}.gemspec")
+              raise Rejected, 'source project does not match the registered owner' unless File.file?(gemspec) && File.realpath(gemspec) == gemspec
+            end
             features(feature_set: feature_set).each_value do |feature|
               path = File.join(root, feature.fetch(:path))
               raise Rejected, "unresolvable source root for #{feature_set}: #{path}" unless File.file?(path) && File.realpath(path) == path

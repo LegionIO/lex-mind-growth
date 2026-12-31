@@ -85,7 +85,7 @@ module Legion
                   return visibility_control(role: role, value: value, recipe: prior)
                 end
                 return alias_control(value: value, recipe: prior) if template.const_get(:DEFINITION, false).dig(:input_comparison, :mechanism) ==
-                                                                   'sibling_alias_declaration_v1'
+                                                                     'sibling_alias_declaration_v1'
 
                 return literal_control(value: value) if role == :context
 
@@ -115,6 +115,7 @@ module Legion
                              validator.baseline_b(b_spec: recipe.fetch(:spec), parent_bytes: parent, gem_root: root)
                            end
                   raise ArgumentError, 'invalid native retained-prior observation' unless valid_prior_observation?(recipe: recipe, record: record)
+
                   # The scheduler may have chosen a later episode first. Add its
                   # guards to an earlier recipe only when it restored a failure.
                   if !alias_episode? && definition.dig(:input_comparison, :mechanism) == 'sibling_alias_declaration_v1'
@@ -208,9 +209,7 @@ module Legion
               end
 
               def visibility_control(role:, value:, recipe:)
-                if role == :feedback
-                  return restricted_names(value: value, allowed: recipe.fetch(:controls).fetch(:known_good).delete_prefix('names = '))
-                end
+                return restricted_names(value: value, allowed: recipe.fetch(:controls).fetch(:known_good).delete_prefix('names = ')) if role == :feedback
 
                 "declarations = (#{value}).reject { |line| case line when /^ *def self\\./ then false else " \
                   'case source.to_s.lines.take(source.to_s.lines.find_index(line))' \
@@ -222,7 +221,7 @@ module Legion
               # not other public names earned by the selected implementation.
               def restricted_names(value:, allowed:)
                 "names = [#{allowed}].flat_map { |permitted| (#{value}).select { |name| permitted.include?(name) || " \
-                  '!text.scan(/^ *def (?:self\.)?([a-z_]\w*[?!]?)/).flat_map { |row| row }.include?(name) } }'
+                  'text.scan(/^ *def (?:self\.)?([a-z_]\w*[?!]?)/).flat_map { |row| row }.include?(name) == false } }'
               end
 
               def alias_control(value:, recipe:)

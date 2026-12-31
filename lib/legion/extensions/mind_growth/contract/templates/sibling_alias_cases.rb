@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require_relative 'sibling_transfer_cases'
-require_relative 'sibling_alias_cases/transfer'
-require_relative 'sibling_alias_cases/stock_and_time'
-require_relative 'sibling_alias_cases/text_and_layout'
-require_relative 'sibling_alias_cases/measurements'
-require_relative 'sibling_alias_cases/records'
+require 'legion/extensions/mind_growth/contract/templates/sibling_transfer_cases'
+require 'legion/extensions/mind_growth/contract/templates/sibling_alias_cases/transfer'
+require 'legion/extensions/mind_growth/contract/templates/sibling_alias_cases/stock_and_time'
+require 'legion/extensions/mind_growth/contract/templates/sibling_alias_cases/text_and_layout'
+require 'legion/extensions/mind_growth/contract/templates/sibling_alias_cases/measurements'
+require 'legion/extensions/mind_growth/contract/templates/sibling_alias_cases/records'
 
 module Legion
   module Extensions

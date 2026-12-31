@@ -4,7 +4,7 @@ require 'digest/sha2'
 require 'legion/json/helper'
 require 'legion/extensions/mind_growth/runners/proposer'
 require 'legion/extensions/mind_growth/runners/monitor'
-require 'legion/extensions/mind_growth/runners/orchestrator'
+require 'legion/extensions/mind_growth/helpers/constants'
 
 module Legion
   module Extensions
@@ -362,7 +362,7 @@ module Legion
             missing = models.flat_map { |model| model.fetch(:missing) }.uniq
             return [] if missing.empty?
 
-            categories = Legion::Extensions::MindGrowth::Runners::Orchestrator::REQUIREMENT_CATEGORIES
+            categories = Legion::Extensions::MindGrowth::Helpers::Constants::REQUIREMENT_CATEGORIES
             measured = models.flat_map do |model|
               requirements = Legion::Extensions::MindGrowth::Helpers::CognitiveModels::MODELS.fetch(model[:model])[:required]
               requirements - Array(model[:unverified])

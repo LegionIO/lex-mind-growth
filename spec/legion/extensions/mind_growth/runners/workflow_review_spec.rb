@@ -239,7 +239,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Monitor, '.review_workfl
   end
 
   it 'includes authenticated complete episode job count independently of citation truncation' do
-    wide = route.merge(task_ids: [10, 20, 30, 40, 50], failures: 5)
+    wide = route.merge(task_ids: [20, 30, 40, 50], failures: 5)
     supply(checks: [wide])
     Legion::Settings.with_overlay(extensions: { mind_growth: { technical_review: { citation_limit: 2 } } }) do
       report = monitor.review_workflow(now: now)

@@ -80,6 +80,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ComparisonBaseline do
     expect(proof[:execution]).to include(passed: true)
   end
 
+  it 'releases the store during evaluation and preserves an interrupted measurement without repeating it' do
+    baseline = described_class.new(root: @root, parent: parent_reference)
+    vector = double('native vector evaluator')
+    allow(baseline).to receive(:vector).and_return(vector)
+    allow(vector).to receive(:evaluate) do
+      store = Legion::Extensions::Eval::Helpers::ComparisonStore.new(root: File.join(@root, 'comparison-baselines'), bytes: 4_194_304)
+      expect(store.synchronize(timeout: 0) { true }).to be(true)
+      raise SystemExit, 1
+    end
+
+    frozen_control = control
+    expect { baseline.prepare(control: frozen_control) }.to raise_error(SystemExit)
+    expect(baseline.prepare(control: frozen_control)[:success]).to be(false)
+    expect(vector).to have_received(:evaluate).once
+  end
+
   it 'rejects a changed control digest without reusing the native receipt' do
     original = control
     changed = original.merge(spec_file: original[:spec_file].merge(sha256: '0' * 64))

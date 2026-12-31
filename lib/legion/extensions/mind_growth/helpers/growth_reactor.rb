@@ -67,10 +67,17 @@ module Legion
             return advance_recovery(loaded: loaded) if recovery_started?(loaded: loaded)
             return terminal if terminal && terminal_matches?(terminal: terminal, selection: selection)
 
-            # A contract-enrolled job carries its own trial policy (enrollment,
-            # successor, adoption) derived by for_contract.  Use those directly
-            # instead of the outer host settings so cold workers observe exact
-            # compiled source descriptors and never inherit a stale v3 scope.
+            advance_trial(selection: selection, loaded: loaded)
+          rescue IOError, SystemCallError, SecurityError => e
+            handle_exception(e, level: :warn, operation: :advance_growth_reactor)
+            held(:reactor_error, error: e.message)
+          end
+
+          # A contract-enrolled job carries its own trial policy (enrollment,
+          # successor, adoption) derived by for_contract.  Use those directly
+          # instead of the outer host settings so cold workers observe exact
+          # compiled source descriptors and never inherit a stale v3 scope.
+          def advance_trial(selection:, loaded:)
             enrolled_job = settings.dig(:local_verification, :enrollment, :job)
             if enrolled_job.is_a?(Hash) && enrolled_job.dig(:local_verification, :enrollment).is_a?(Hash)
               return advance_enrolled(selection: selection, enrolled_job: enrolled_job, loaded: loaded)
@@ -87,10 +94,8 @@ module Legion
             Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job(job: job.fetch(:job)) do
               dispatch_b(selection: selection, trial: trial, job: job.fetch(:job))
             end
-          rescue IOError, SystemCallError, SecurityError => e
-            handle_exception(e, level: :warn, operation: :advance_growth_reactor)
-            held(:reactor_error, error: e.message)
           end
+          private :advance_trial
 
           # The primary process calls this only after SuccessorWorker#resume or
           # #advance returns both proposals. No worker socket, model call, or
@@ -291,7 +296,7 @@ module Legion
           end
 
           # Contract-enrolled path: the job carries its own enrollment,
-          # successor, adoption and limits.  SuccessorSettings.with_job
+          # successor, adoption and limits.  Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.with_job
           # resets outer entries and projects the job's copies so the cold
           # worker observes exactly the compiled descriptors.
           def advance_enrolled(selection:, enrolled_job:, loaded:)
@@ -327,9 +332,7 @@ module Legion
 
             progress = read_progress
             worker = Legion::Extensions::MindGrowth::Helpers::SuccessorWorker.new(root: @root)
-            if @rejected_first
-              return observe_remaining_peer(worker: worker, trial: trial, job: job, parent: parent, selection: selection)
-            end
+            return observe_remaining_peer(worker: worker, trial: trial, job: job, parent: parent, selection: selection) if @rejected_first
 
             unless proposal_ready?(progress[:g0])
               return dispatch_role_progress(
@@ -359,7 +362,7 @@ module Legion
             return response.except(:generation) if response && !response[:success] && retryable_launch_failure?(result: response)
 
             if response&.dig(:success) && observation.dig(:g1, :status) == 'proposed'
-              activation = record_activation(result: response, loaded: LocalAdoption.loaded, parent: parent)
+              activation = record_activation(result: response, loaded: Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded, parent: parent)
               observation[:g1][:activation] = activation[:activation] if activation[:success]
               observation[:g1][:activation_refusal] = activation[:reason] unless activation[:success]
             end
@@ -418,7 +421,7 @@ module Legion
             return projection.merge(activation: progress[:g1][:activation]) if !needs_activation && progress.dig(:g1, :activation)
             return projection unless needs_activation
 
-            activation = record_activation(result: result, loaded: LocalAdoption.loaded, parent: parent)
+            activation = record_activation(result: result, loaded: Legion::Extensions::MindGrowth::Helpers::LocalAdoption.loaded, parent: parent)
             return activation unless activation[:success]
 
             projection.merge(activation: activation[:activation])

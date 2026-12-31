@@ -12,6 +12,7 @@ module Legion
       module Runners
         module Builder
           include Legion::Extensions::MindGrowth::Helpers::ModelResponse
+          include Legion::Settings::Helper
 
           extend self
 
@@ -393,9 +394,9 @@ module Legion
           end
 
           def codegen_options
-            settings = Legion::Settings[:extensions]&.dig(:mind_growth) || Legion::Extensions::MindGrowth.default_settings
-            limits = settings.fetch(:canary_limits)
-            route = settings.dig(:local_verification, :enrollment, :route) || {}
+            configuration = settings
+            limits = configuration.fetch(:canary_limits)
+            route = configuration.dig(:local_verification, :enrollment, :route) || {}
             { provider: route[:provider], instance: route[:instance], model: route[:model], maximum_attempts: 1,
               max_tokens: limits.fetch(:output_tokens) }
           end

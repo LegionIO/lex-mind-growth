@@ -66,7 +66,7 @@ module Legion
             return unless valid_tasks?(row: row, recovered: recovered)
 
             review_evidence(row: row).merge(runner_class: row[:runner_class].delete_prefix('::'), function: row[:function].dup,
-                                            task_ids: row[:task_ids].last(@policy[:citation_limit]), jobs: row[:task_ids].size)
+                                            task_ids: row[:task_ids].last(@policy[:citation_limit]), jobs: row[:failures])
           end
 
           def review_evidence(row:)
