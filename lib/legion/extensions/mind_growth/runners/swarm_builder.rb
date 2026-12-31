@@ -232,11 +232,12 @@ module Legion
             return [] if proposal_ids.empty?
 
             batch = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(proposal_ids: proposal_ids)
-            return proposal_ids.map { |id| { success: false, proposal_id: id, error: batch[:error] } } unless batch[:success]
-
-            batch[:builds] + batch[:held].map do |held|
+            results = batch[:builds] + batch[:held].map do |held|
               { success: false, proposal_id: held[:proposal_id], error: held[:reason] }
             end
+            return results if batch[:success] || results.any?
+
+            proposal_ids.map { |id| { success: false, proposal_id: id, error: batch[:error] } }
           end
 
           def compare_proposals(pair:)

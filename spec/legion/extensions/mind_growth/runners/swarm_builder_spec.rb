@@ -288,6 +288,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
         expect(proposer.get_proposal_object(id).status).to eq(:approved)
       end
 
+      it 'preserves completed, failed and held proposal outcomes from a mixed batch' do
+        ids = %w[completed failed held]
+        completed = { success: true, proposal_id: 'completed', pipeline: { success: true, activated: true } }
+        failed = { success: false, proposal_id: 'failed', error: :validation_failed }
+        stub_charter_status('mixed', 'mind-growth-parallel_build')
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
+          .and_return(success: true, entry: { value: ids })
+        allow(Legion::Extensions::MindGrowth::Runners::Orchestrator).to receive(:build_autonomous_proposals)
+          .with(proposal_ids: ids)
+          .and_return(success: false, builds: [completed, failed], held: [{ proposal_id: 'held', reason: :approval_required }], error: :build_failed)
+        expect(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put)
+          .with(charter_id: 'mixed', key: 'build_results', author: 'mind-growth',
+                value: [completed.slice(:success, :proposal_id), failed, { success: false, proposal_id: 'held', error: :approval_required }])
+          .and_return(success: true)
+
+        result = swarm_builder.execute_swarm_build(charter_id: 'mixed')
+
+        expect(result[:success]).to be(false)
+        expect(result[:results]).to eq([completed, failed, { success: false, proposal_id: 'held', error: :approval_required }])
+      end
+
       it 'dispatches to adversarial_review for that charter type' do
         stub_charter_status('c3', 'mind-growth-adversarial_review')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)

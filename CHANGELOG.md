@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.109] - 2026-12-31
+
+### Fixed
+- Preserve completed, failed and held proposal outcomes when an autonomous Swarm build batch reports aggregate failure. Keep preflight refusals and aggregate failure unchanged.
+- Verify that the full extension entry loads without optional Eval or Exec imports, preserving the existing operation-time loading boundary.
+
 ## [0.3.108] - 2026-12-31
 
 ### Fixed

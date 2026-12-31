@@ -70,6 +70,9 @@ RSpec.describe 'Mind Growth before extension discovery' do
       raise unless analyzer.settings[:evolution][:prune_threshold] == 0.2
       raise unless analyzer.calibrate_forecast(focus: 'rollback', grades: [])[:miss_limit] == 3
       raise unless Legion::Settings[:extensions][:sibling][:enabled] == false
+
+      require 'legion/extensions/mind_growth'
+      raise unless defined?(Legion::Extensions::MindGrowth::Runners::SwarmBuilder)
     RUBY
 
     Tempfile.create(['growth', '.json']) do |file|
