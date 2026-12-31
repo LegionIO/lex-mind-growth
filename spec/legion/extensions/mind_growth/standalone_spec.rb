@@ -73,6 +73,18 @@ RSpec.describe 'Mind Growth before extension discovery' do
 
       require 'legion/extensions/mind_growth'
       raise unless defined?(Legion::Extensions::MindGrowth::Runners::SwarmBuilder)
+
+      builder = Legion::Extensions::MindGrowth::Runners::Builder
+      raise 'builder operation surface changed' unless builder.public_instance_methods(false).sort == %i[build_extension build_status]
+      raise 'build helpers became operations' if (builder.methods(false) & %i[run_stages scaffold_stage model_text]).any?
+      raise 'build stage owner was not moved' unless builder.instance_method(:run_stages).owner == Legion::Extensions::MindGrowth::Helpers::BuildStages
+
+      orchestrator = Legion::Extensions::MindGrowth::Runners::Orchestrator
+      operations = %i[build_approved_proposal build_autonomous_proposals growth_status post_build_pipeline run_approved_build run_growth_cycle]
+      raise 'orchestrator operation surface changed' unless orchestrator.public_instance_methods(false).sort == operations
+      raise 'cycle helpers became operations' if (orchestrator.methods(false) & %i[run_cycle_request write_dispatch_marker failure]).any?
+      raise 'growth cycle owner was not moved' unless orchestrator.instance_method(:run_cycle_request).owner ==
+                                                     Legion::Extensions::MindGrowth::Helpers::GrowthCycle
     RUBY
 
     Tempfile.create(['growth', '.json']) do |file|

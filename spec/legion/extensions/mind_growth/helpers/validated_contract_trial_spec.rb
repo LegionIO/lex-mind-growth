@@ -152,6 +152,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
       expect(validator).to have_received(:baseline).once # no additional call
     end
 
+    it 'holds malformed manifests but propagates programming errors from receipt validation' do
+      helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)
+      expect(helper.validation_receipt(contract: contract.merge(manifest: nil), root: @root)).to be_nil
+
+      allow(helper).to receive(:receipt_binding?).and_raise(NoMethodError, 'receipt reader implementation error')
+      expect { helper.validation_receipt(contract: contract, root: @root) }
+        .to raise_error(NoMethodError, 'receipt reader implementation error')
+    end
+
     it 'does not persist when the fault is not reproduced' do
       allow(validator).to receive(:baseline).and_return(status: :not_reproduced, checks: {}, exit_code: 0)
       result = helper.ensure_validation_receipt(contract: contract, root: @root, validator: validator)

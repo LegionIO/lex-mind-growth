@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.110] - 2026-12-31
+
+### Fixed
+- Report durable verification publication at info and replay/refusal at debug without logging candidate payloads or changing receipt bytes.
+- Use the native instance exception receiver for a raced episode-file publication. Preserve the first immutable hold.
+- Refuse malformed validation manifests explicitly and let unexpected programming errors propagate instead of hiding them as unavailable receipts.
+- Keep local build stages and growth-cycle orchestration on their helper owners, preserving the two build and six cycle operations, their argument/result contracts, and lazy optional dependencies.
+- Remove redundant private actor provider checks and helper visibility markers without adding runner operations or changing enrollment and model-response behavior.
+
 ## [0.3.109] - 2026-12-31
 
 ### Fixed

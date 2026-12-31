@@ -70,8 +70,6 @@ module Legion
             found
           end
 
-          private
-
           # Root-based matching: the same workspace can have different settings
           # across roles within a single pinned job, so saved verification
           # contexts are matched by workspace root identity, not full equality.

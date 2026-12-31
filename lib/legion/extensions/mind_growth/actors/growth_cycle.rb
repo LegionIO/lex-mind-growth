@@ -33,7 +33,7 @@ module Legion
 
             return true unless settings[:canary].nil?
 
-            provider = codegen_loaded? || exec_loaded?
+            provider = defined?(Legion::Extensions::Codegen) || defined?(Legion::Extensions::Exec)
             if provider
               log.debug { 'operation=schedule_growth_cycle enabled=true reason=build_provider_available' }
             else
@@ -56,16 +56,6 @@ module Legion
 
           def generate_task?
             false
-          end
-
-          private
-
-          def codegen_loaded?
-            defined?(Legion::Extensions::Codegen)
-          end
-
-          def exec_loaded?
-            defined?(Legion::Extensions::Exec)
           end
         end
       end

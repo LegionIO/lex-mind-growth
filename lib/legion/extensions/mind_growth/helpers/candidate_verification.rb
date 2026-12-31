@@ -497,9 +497,13 @@ module Legion
             if File.exist?(path)
               raise IOError, 'A verification identity changed' unless read(path: path, limit: @limits[:input_bytes] * 8) == bytes
 
+              log.debug { "operation=publish_candidate_record kind=#{kind} record_id=#{record[:"#{kind}_id"]} status=replayed" }
               return
             end
-            File.open(path, 'wx', 0o400) { |file| file.write(bytes) }
+            written = File.open(path, 'wx', 0o400) { |file| file.write(bytes) }
+            log.info "operation=publish_candidate_record kind=#{kind} record_id=#{record[:"#{kind}_id"]} status=published " \
+                     "qualified=#{record[:qualified]} approved=#{record[:approved]}"
+            written
           end
 
           def restore_published(path:, binding:)
@@ -686,6 +690,7 @@ module Legion
           end
 
           def refused(reason:)
+            log.debug { "operation=verify_candidate status=held reason=#{reason}" }
             { success: false, status: :held, reason: reason, qualified: false, approved: false }
           end
         end

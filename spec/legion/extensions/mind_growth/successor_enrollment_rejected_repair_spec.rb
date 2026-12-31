@@ -106,6 +106,17 @@ RSpec.describe 'native Growth episode closure on durable repair rejection' do
     expect(held[:reason]).to eq(:continuation_rejected)
     expect(held[:reference][:kind]).to eq('repair')
     expect(File.file?(File.join(@workspace, 'successor-a-held.json'))).to be(true)
+
+    # Another writer can publish after both presence checks. The original
+    # immutable hold must survive without a class-receiver logging failure.
+    path = File.join(@workspace, 'successor-a-held.json')
+    bytes = File.binread(path)
+    allow(File).to receive(:file?).and_call_original
+    allow(File).to receive(:file?).with(path).and_return(false)
+    allow(File).to receive(:exist?).and_call_original
+    allow(File).to receive(:exist?).with(path).and_return(false)
+    expect(enrollment.continuation(job: job, root: @workspace)).to eq(held)
+    expect(File.binread(path)).to eq(bytes)
   end
 
   it 'does not hold on a qualified repair' do

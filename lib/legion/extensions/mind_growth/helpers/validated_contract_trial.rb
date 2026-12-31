@@ -263,6 +263,7 @@ module Legion
           end
 
           def self.read_receipt(path:, contract:)
+            return unless contract.is_a?(Hash) && contract[:manifest].is_a?(Hash)
             return unless File.file?(path) && File.realpath(path) == path
 
             receipt = json_load(File.binread(path))
@@ -275,7 +276,7 @@ module Legion
 
             controls = package_controls(contract: contract)
             receipt if controls && receipt[:control_source_sha256] == controls[:source_sha256]
-          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError, NoMethodError => e
+          rescue Legion::JSON::ParseError, IOError, SystemCallError, KeyError, TypeError => e
             new.handle_exception(e, level: :warn, operation: :read_contract_validation_receipt)
             nil
           end

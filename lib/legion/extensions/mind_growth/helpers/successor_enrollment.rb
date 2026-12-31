@@ -346,7 +346,7 @@ module Legion
 
             File.open(path, 'wx', 0o600) { |file| file.write(new.json_dump(value)) }
           rescue Errno::EEXIST => e
-            handle_exception(e, level: :warn, operation: :write_successor_episode)
+            new.handle_exception(e, level: :warn, operation: :write_successor_episode)
             nil
           end
 
