@@ -306,7 +306,7 @@ individual settings. The example shows the defaults.
   "extensions": {
     "mind_growth": {
       "enabled": true,
-      "autonomous_build": false,
+      "autonomous_build": true,
       "base_path": null,
       "growth_cycle_seconds": 3600,
       "tick_budget_ms": 5000,
@@ -633,10 +633,65 @@ Omitting both fields keeps the existing proposal behavior.
 
 ## Autonomous Build Policy
 
-Unattended builds are disabled by default. Move both settings from the former
-top-level `mind_growth` block to `extensions.mind_growth` to opt in. The former
-location cannot authorize a build. The orchestrator checks the current opt-in
-before creating proposals and again before building.
+Since 0.3.42, autonomous builds, approved builds, local verification, repair and
+local adoption default to enabled. Explicit `false` overrides remain respected.
+The timer can enter the analysis/proposal cycle when its providers are available;
+an unattended build still requires a valid workspace
+and the existing risk, governance and review checks. The orchestrator checks
+`enabled` and `autonomous_build` before creating proposals and again before building.
+
+### Operating defaults and migration
+
+All paths in this table are below `extensions.mind_growth`.
+
+| Setting | Current default | Effect of an explicit override |
+| --- | --- | --- |
+| `enabled` | `true` | Set `false` before startup to omit Growth from normal host discovery. |
+| `autonomous_build` | `true` | Set `false` to stop the gated Growth cycle and unattended build entry points while keeping standalone analysis available. |
+| `approved_build.enabled` | `true` | Set `false` to refuse the reviewed operator command. Its default `request` is `nil`. |
+| `local_verification.enabled` | `true` | Set `false` to refuse local verification. Its default `request` is `nil`. |
+| `local_verification.repair.enabled` | `true` | Set `false` to withhold native repair generation. Its default `scope` is `nil`. |
+| `local_adoption.enabled` | `true` | Set `false` to withhold local selection; worker, source and verification checks still apply when enabled. |
+| `local_adoption.rollback.enabled` | `false` | Keep `false` unless requesting the existing scoped rollback operation. |
+| `canary_limits.max_revisions` | `1` | An explicit `0` disables the optional canary correction. |
+| `canary_limits.max_recovery_attempts` | `1` | An explicit `0` disables recovery of a canary revision with no saved candidate. |
+
+`base_path`, `canary` and `contract_preparation.route` default to `nil`, as do the
+operator/verification requests and local adoption's worker and verification pins.
+Enabled switches and one-use budgets do not supply those inputs, independent
+approval or a selected implementation.
+
+Before upgrading a configuration that relied on the former disabled defaults,
+set explicit overrides under `extensions.mind_growth`. For example, keep analysis
+available while withholding unattended and native workflow actions:
+
+```json
+{
+  "extensions": {
+    "mind_growth": {
+      "enabled": true,
+      "autonomous_build": false,
+      "approved_build": { "enabled": false },
+      "local_verification": { "enabled": false, "repair": { "enabled": false } },
+      "local_adoption": { "enabled": false, "rollback": { "enabled": false } }
+    }
+  }
+}
+```
+
+Use `enabled: false` instead when Growth should not load through normal discovery.
+Omitting any of the five build/verification/adoption switch overrides inherits
+its `true` default. Set these choices before new work is admitted; preserve
+existing requests, frozen policies, spent attempts and
+history. Changing a flag does not cancel an in-flight effect or erase its receipt.
+Explicit manual `client.build_extension` calls retain their separate supported
+contract and do not require `autonomous_build`.
+
+### Configure an unattended workspace
+
+Keep both settings below under `extensions.mind_growth`; the former top-level
+`mind_growth` location does not control this gate. Set `autonomous_build` to `true`
+to resume it after an explicit opt-out, and configure the existing workspace:
 
 ```json
 {
@@ -649,7 +704,7 @@ before creating proposals and again before building.
 }
 ```
 
-Create the build directory before enabling the setting. It must be outside the daemon's
+Create the build directory before allowing unattended builds. It must be outside the daemon's
 Git working tree (or its working directory when not in Git). Symlinks are resolved;
 per-request `base_path` overrides must stay within the configured directory.
 
@@ -695,7 +750,7 @@ passing evaluation after those with measured scores.
 | High | Held for explicit human action; quorum cannot substitute |
 | Critical | Blocked |
 
-`force: true` bypasses only the score threshold, never opt-in, path, risk, or governance
+`force: true` bypasses only the score threshold, never enablement, path, risk, or governance
 checks. A quorum callback can release a lower-scoring approved proposal but still
 applies the same safety checks. Build traces include each held proposal's reason.
 
@@ -723,7 +778,7 @@ empty proposal store. A restored proposal records a previous verification.
 Each host still has to demonstrate the phase again after restart.
 
 Explicit `client.build_extension` calls remain manual operations. The autonomous
-opt-in is not required for those calls.
+setting is not required for those calls.
 
 For an owner-initiated build that requires local verification, use
 `client.build_approved_extension(proposal_id: proposal_id)`. It requires
@@ -767,9 +822,10 @@ proposal untouched. A failure after the build starts sets `:build_failed`.
 
 ### Run a reviewed operator scaffold and build
 
-`extensions.mind_growth.approved_build` defaults to `{ enabled: false, request:
-nil }`. Its two intents use the existing Growth cycle and native Runner. They
-accept declarations and pinned input identities, not source text, caller-selected
+`extensions.mind_growth.approved_build` defaults to `{ enabled: true, request:
+nil }`; the cycle selects this command only when a request is configured. Its two
+intents use the existing Growth cycle and native Runner. They accept declarations
+and pinned input identities, not source text, caller-selected
 project paths, supplied test results or an approval receipt. The implementation
 for this workflow is supplied by the operator; Codegen creates its scaffold.
 
@@ -820,7 +876,7 @@ scaffold_request[:review] = {
 ```
 
 Merge the following subtree into the host's normal startup settings, retaining
-its other configuration. Both build opt-ins must be true. Exec's remote and MCP
+its other configuration. Both build-enable flags must be true. Exec's remote and MCP
 execution controls must be false. The request has exactly six keys, including
 the two explicit `nil` inputs above.
 
@@ -840,7 +896,7 @@ puts Legion::JSON.dump(configuration)
 
 Start or restart the host through its existing startup interface. Confirm its
 effective `Legion::Settings[:extensions][:mind_growth]` contains the intended
-workspace, opt-ins and request ID. The normal Growth timer consumes that request;
+workspace, enablement flags and request ID. The normal Growth timer consumes that request;
 an authorized local operator can also dispatch its existing runner in the
 initialized host:
 
@@ -1251,7 +1307,8 @@ performs at most one action. Status reads never start work.
 | Correction | A later cycle restores the original failure and uses only the authorized discrepancy and optional retained requirements. |
 | Final assessment | Eval records the second verdict under the same control. Later jobs skip the completed case. |
 
-The default revision budget is zero. A held response, missing evidence or
+The default `canary_limits.max_revisions` is `1`; an explicit `0` disables this
+optional correction. A held response, missing evidence or
 unassessed edit grants no retry. A busy control returns `assessment_busy`.
 Missing, changed, linked or noncanonical controls stop work. Keep the
 original approval, caller, admissions, receipts and limits intact across
@@ -1275,15 +1332,16 @@ The original assessment and approved list remain available for review.
 
 ### Verify and adopt an exact local candidate
 
-`local_verification` and `local_adoption` both default to disabled. They are
-for an isolated local trial after a canary has been independently assessed;
-they are not a general deployment switch. Verification accepts only one exact
+`local_verification.enabled` and `local_adoption.enabled` both default to `true`.
+Their required requests, worker and verification pins are not supplied by those
+flags. They are for an isolated local trial after a canary has been independently
+assessed; they are not a general deployment switch. Verification accepts only one exact
 operator-approved request and rechecks pinned source, proposal, fixture and
 review bytes. It records baseline and candidate qualification separately from
 independent approval, and does not execute or load the candidate.
 
-Adoption is a separate, default-disabled step. It requires a specific worker
-and the exact verification record in the private workspace. On cold startup,
+Adoption remains a separately checked step despite its enabled default. It requires
+a specific worker and the exact verification record in the private workspace. On cold startup,
 the worker reauthenticates the selected generation before using it. Selection
 is idempotent and rollback restores the baseline. An unchanged, failed or
 unapproved verification cannot be selected. Existing canary receipts remain
@@ -1359,8 +1417,8 @@ needed to tell whether it helped.
 
 ### Request one measured revision
 
-Set `extensions.mind_growth.canary_limits.max_revisions` to `1` before the
-operator comparison to permit one correction. Its default of `0` leaves
+The current default `extensions.mind_growth.canary_limits.max_revisions: 1`
+permits one correction within the admitted scope. An explicit `0` leaves
 the proposal untouched. Keep the original case, objective and files fixed.
 The comparison binds all three exact source maps to independent controls.
 An invalid control, unsupported comparison or incomplete report remains
@@ -1391,7 +1449,8 @@ remains. Shared dream inputs, model requests and receipts stay unchanged.
 If a revision failed with `empty_response` or `truncated`, leave the case,
 source snapshot, comparison and both earlier attempt records intact.
 Set `extensions.mind_growth.canary_limits.max_recovery_attempts` to `1`
-alongside `max_revisions: 1`. Both budgets default to zero. The next cycle
+alongside `max_revisions: 1`. Both budgets default to `1`; explicitly set
+`max_recovery_attempts: 0` to withhold this recovery. The next cycle
 checks that the stored admission and failure match the same original
 candidate, case and failed criteria. A recovery requires an absent revision
 file. It has its own exclusive admission and permits at most one successful
@@ -1508,7 +1567,7 @@ other consumers stays independent of the local experiment.
 
 ## Bounded native corrections
 
-An explicitly enabled local verification can start with a real, no-model
+An explicitly configured local verification request can start with a real, no-model
 baseline evaluation. The first scheduled cycle records its result. A later
 cycle may use a verified failure to generate one inert correction when the
 startup repair policy and `canary_limits.max_revisions: 1` already permit it.
@@ -1764,7 +1823,7 @@ The host can supply `lex-swarm` for collaborative reviews. Create a charter
 with `create_build_swarm`, join with `join_build_swarm`, then call
 `execute_swarm_build` and `complete_build_swarm` with the returned `charter_id`.
 Closed charters cannot run again. Parallel builds still require the unattended
-build opt-in and all governance checks.
+build-enable setting and all governance checks.
 
 Use `consensus.threshold` above 0.5 and at most 1.0. Set
 `consensus.escalation_threshold` between zero and that majority threshold,
