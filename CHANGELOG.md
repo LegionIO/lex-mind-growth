@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.113] - 2027-01-01
+
+### Added
+- Prepare assessed managed requests for the deployed Developer Requests owner with exact original custody/revision binding and no local generation fallback.
+- Retain bounded project-request identity with demand assessments and expose read-only managed status only through the future native Developer Requests surface.
+
 ## [0.3.112] - 2027-01-01
 
 ### Fixed
