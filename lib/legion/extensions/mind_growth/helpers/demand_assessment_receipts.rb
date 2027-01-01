@@ -39,6 +39,7 @@ module Legion
 
               name = File.basename(path, '.json').split('-', 2)
               { assessment: record[:assessment], evidence_revision: record[:evidence_revision],
+                original_request: managed_original_request(record: record),
                 reference: { reference: "preparation:#{name[0]}:#{name[1]}", sha256: record[:record_sha256] }, result: nil, used: nil }
             end
             { success: true, count: records.size, records: records }
@@ -48,6 +49,14 @@ module Legion
           end
 
           private
+
+          def managed_original_request(record:, **)
+            original = record[:original_request]
+            return unless original.is_a?(Hash)
+
+            original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref, :operation_id,
+                           :material_ref, :material_digest)
+          end
 
           def assessment_reference(reference:, **)
             return unless assessment_reference_shape?(value: reference)

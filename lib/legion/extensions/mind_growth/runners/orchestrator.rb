@@ -115,6 +115,7 @@ module Legion
                        model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
             report[:source_status] = current_growth_source
             report[:assessments] = retained_assessment_status
+            report[:managed_requests] = managed_assessment_status(records: report[:assessments][:records]) if report[:assessments].is_a?(Hash)
             report[:reactor] = reactor_status if reactor_observation_requested?(growth: settings)
             report[:enrollment] = configured_enrollment_status(growth: settings) if settings.dig(:local_verification, :enrollment).is_a?(Hash)
             report[:canary] = retained_canary_status unless settings[:canary].nil?
