@@ -48,6 +48,19 @@ module Legion
       def self.mcp_tools? = false
       def self.mcp_tools_deferred? = false
       def self.sticky_tools? = false
+
+      # Host01 owns the legacy binding until Host03. Reuse its class while
+      # present; only selected command registration loads the owner file.
+      def self.register_cli_commands(**)
+        return unless defined?(Legion::CLI) && Legion::CLI.respond_to?(:register_library_commands)
+
+        require 'legion/cli/mind_growth_command' unless Legion::CLI.const_defined?(:MindGrowth, false)
+        Legion::CLI.register_library_commands(
+          gem_name: 'lex-mind-growth',
+          commands: [{ path: %w[ai mind_growth], command_class: Legion::CLI::MindGrowth, description: 'Autonomous cognitive architecture expansion' }]
+        )
+      end
+      register_cli_commands
     end
   end
 end

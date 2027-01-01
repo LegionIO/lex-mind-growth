@@ -15,6 +15,7 @@ module Legion
           canary:               nil,
           approved_build:       { enabled: true, request: nil },
           contract_preparation: { route: nil },
+          assessment_limits:    assessment_limit_defaults,
           local_verification:   { enabled: true, request: nil, input_action: 'dispatch',
                                   repair: { enabled: true, scope: nil, provider: nil, instance: nil, model: nil, seed: nil,
                                             temperature: 0.0, top_p: 1.0 } },
@@ -36,14 +37,7 @@ module Legion
           workflow_review:      { enabled: true, tenant_id: nil },
           approach_revision:    { min_unhelpful: 2, max_options: 16, max_scores: 512, max_receipts: 128 },
           proposal_persistence: { ttl_seconds: 604_800, rehydrate_proposals: true },
-          proposals:            {
-            recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500,
-            redundancy_candidate_limit: 20, redundancy_threshold: 0.8, enrich: true, fallback_score: 0.7,
-            target_distribution: {
-              cognition: 0.30, perception: 0.15, introspection: 0.12, safety: 0.12,
-              communication: 0.10, memory: 0.10, motivation: 0.06, coordination: 0.05
-            }
-          },
+          proposals:            proposal_defaults,
           evolution:            {
             candidate_count: 3, summary_count: 5,
             prune_threshold: 0.2, improvement_threshold: 0.4, speciation_drift_threshold: 0.5,
@@ -58,6 +52,19 @@ module Legion
             low_success_rate: 0.3, high_success_rate: 0.8, recurring_failures: 3
           }
         }
+      end
+
+      def self.assessment_limit_defaults(**)
+        { request_bytes: 65_536, inventory_operations: 256, inventory_workflows: 64, evidence_rows: 128,
+          proof_refs: 256, composition_members: 8, composition_links: 16, clauses: 32,
+          reconsideration_events: 8, json_depth: 12, result_bytes: 131_072, model_requests: 0, model_output_bytes: 0 }
+      end
+
+      def self.proposal_defaults(**)
+        { recommendation_limit: 10, max_proposals: 3, list_limit: 20, capacity: 500,
+          redundancy_candidate_limit: 20, redundancy_threshold: 0.8, enrich: true, fallback_score: 0.7,
+          target_distribution: { cognition: 0.30, perception: 0.15, introspection: 0.12, safety: 0.12,
+                                 communication: 0.10, memory: 0.10, motivation: 0.06, coordination: 0.05 } }
       end
 
       def self.local_adoption_defaults(**)

@@ -753,9 +753,14 @@ module Legion
           end
 
           def read_state
-            return unless File.file?(@path) && File.realpath(@path) == @path
+            return unless File.exist?(@path) || File.symlink?(@path)
+            raise IOError, 'growth scheduler state is unavailable' unless File.file?(@path) && !File.symlink?(@path) && File.realpath(@path) == @path
 
-            value = json_load(File.binread(@path))
+            value = File.open(@path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+              raise IOError, 'invalid growth scheduler state file' unless file.stat.file? && file.stat.nlink == 1
+
+              json_load(file.read)
+            end
             raise ArgumentError, 'growth scheduler state must be a hash' unless value.is_a?(Hash)
 
             value

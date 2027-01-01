@@ -132,6 +132,19 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption do
       .to eq(baseline_path)
   end
 
+  it 'holds an unknown selection version and preserves its exact bytes instead of reading it as legacy' do
+    selected = adopter.select(verification_id: verification_id)
+    pointer_path = selected.fetch(:selection_path)
+    pointer = Legion::JSON.load(File.binread(pointer_path)).merge(schema_version: 99)
+    pointer[:selection_id] = checksum(pointer.except(:selection_id))
+    bytes = Legion::JSON.dump(pointer)
+    File.binwrite(pointer_path, bytes)
+
+    expect(adopter.pending_selection).to include(success: false, status: :held, reason: :adoption_rejected)
+    expect(File.binread(pointer_path)).to eq(bytes)
+    expect(File.read(baseline_path)).to eq(original)
+  end
+
   it 'loads a fresh worker, survives restart and reverses after rollback' do
     before = invoke
     choices = %w[letters lines segments words]

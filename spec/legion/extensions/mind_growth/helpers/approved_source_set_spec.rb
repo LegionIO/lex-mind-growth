@@ -321,6 +321,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
     end
 
     it 'raises Rejected when no companion checkout or installed gem provides the source root' do
+      allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.except('lex-factory'))
       Dir.mktmpdir('no-factory-') do |tmp|
         stub_const("#{described_class}::PROJECT_ROOT", tmp)
         expect { described_class.source_root(feature_set: 'factory_context_v1', fallback: nil) }
@@ -329,6 +330,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
     end
 
     it 'raises Rejected when the checkout directory exists without a gemspec' do
+      allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.except('lex-factory'))
       Dir.mktmpdir('no-gemspec-') do |tmp|
         ci_deps = File.join(tmp, '.ci-dependencies', 'lex-factory')
         FileUtils.mkdir_p(ci_deps)

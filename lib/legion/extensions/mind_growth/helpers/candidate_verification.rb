@@ -532,7 +532,8 @@ module Legion
           end
 
           def valid_approved_record?(record:, verification_id:)
-            return false unless record.is_a?(Hash) && record[:verification_id] == verification_id
+            return false unless record.is_a?(Hash) && (!record.key?(:schema_version) || record[:schema_version] == 1) &&
+                                record[:verification_id] == verification_id
             return false unless digest(value: record.except(:verification_id)) == verification_id
 
             scope = record[:binding].is_a?(Hash) && record[:binding][:scope]

@@ -24,12 +24,22 @@ group :test do
   gem 'simplecov'
 end
 
-companions = File.expand_path('.ci-dependencies', __dir__)
-{
+scoped_gem_home = if ENV.fetch('GEM_HOME', nil) && File.directory?(ENV.fetch('GEM_HOME', nil)) && File.directory?(Gem.dir) &&
+                     File.realpath(ENV.fetch('GEM_HOME', nil)) == File.realpath(Gem.dir) &&
+                     File.realpath(Gem.dir).start_with?("#{File.realpath(__dir__)}/") &&
+                     File.directory?(File.join(Gem.dir, '.ci-dependencies'))
+                    File.realpath(Gem.dir)
+                  end
+companions = scoped_gem_home ? File.join(scoped_gem_home, '.ci-dependencies') : File.expand_path('.ci-dependencies', __dir__)
+lockfile File.join(scoped_gem_home, 'Gemfile.lock') if scoped_gem_home
+companion_paths = {
   'legion-llm'       => '../../legion-llm',
   'lex-agentic-self' => '../lex-agentic-self',
   'lex-coldstart'    => '../lex-coldstart'
-}.each do |name, relative_path|
+}
+companion_paths['lex-factory'] = '../../extensions-code/lex-factory' if scoped_gem_home
+companion_paths.each do |name, relative_path|
   path = File.directory?(companions) ? File.join(companions, name) : File.expand_path(relative_path, __dir__)
+  path = File.realpath(path) if scoped_gem_home && File.directory?(path)
   gem name, path: path, require: false if File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec"))
 end

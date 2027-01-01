@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.111] - 2027-01-01
+
+### Added
+- Bound local demand assessment and typed composition input without inference or workflow mutation.
+- Preserve unknown selection and qualification record versions as held data while retaining the original legacy and schema-2 readers.
+- Package the current Mind Growth CLI policy with dormant host registration and keep project assessment/status free of generation and selection.
+
+### Fixed
+- Keep optional developer dependency selection and its lock inside an explicitly selected repository-local gem home, preserving ordinary runtime and CI selection.
+
 ## [0.3.110] - 2026-12-31
 
 ### Fixed

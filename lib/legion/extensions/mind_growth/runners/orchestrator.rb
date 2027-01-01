@@ -31,6 +31,7 @@ module Legion
           include Legion::Logging::Helper
           include Legion::JSON::Helper
 
+          # rubocop:disable-next Style/ModuleFunction -- Runner discovery requires public instance methods.
           extend self
 
           if Legion::Extensions.const_defined?(:Definitions, false)
@@ -42,10 +43,13 @@ module Legion
                        inputs: {
                          existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
                          max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false },
-                         source_root: { type: :string, required: false, desc: 'An actual source project for source-edit preparation.' }
+                         source_root: { type: :string, required: false, desc: 'An actual source project for source-edit preparation.' },
+                         project_ref: { type: :string, required: false }, request_ref: { type: :string, required: false }
                        },
                        outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
-                                  verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object } }
+                                  verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object },
+                                  assessment: { type: :object }, project_ref: { type: :string }, request_ref: { type: :string },
+                                  request_revision: { type: :integer }, request_digest: { type: :string } }
             definition :run_approved_build,
                        desc: 'Consume one explicitly reviewed local operator build request.',
                        remote_invocable: false, mcp_exposed: false, inputs: {},
@@ -53,8 +57,10 @@ module Legion
                                   request_id: { type: :string } }
           end
 
-          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, source_root: nil, **)
+          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, source_root: nil,
+                               project_ref: nil, request_ref: nil, **)
             trace = { started_at: Time.now.utc, steps: [] }
+            return run_contract_intake(trace: trace, growth: settings, project_ref: project_ref, request_ref: request_ref) if project_ref || request_ref
             return failure(trace, :invalid_source_root) unless source_root.nil? || source_root.is_a?(String)
 
             trace[:source_root] = File.realpath(source_root) if source_root
@@ -108,9 +114,10 @@ module Legion
                        coverage:       profile[:overall_coverage],
                        model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
             report[:source_status] = current_growth_source
+            report[:assessments] = retained_assessment_status
             report[:reactor] = reactor_status if reactor_observation_requested?(growth: settings)
             report[:enrollment] = configured_enrollment_status(growth: settings) if settings.dig(:local_verification, :enrollment).is_a?(Hash)
-            report[:canary] = Legion::Extensions::MindGrowth::Helpers::Canary.new.run(generate: false) unless settings[:canary].nil?
+            report[:canary] = retained_canary_status unless settings[:canary].nil?
             report
           end
 

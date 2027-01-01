@@ -6,6 +6,7 @@ require 'legion/extensions/eval'
 require 'legion/extensions/eval/client'
 require 'legion/extensions/mind_growth/helpers/check_comparison_execution_reader'
 require 'legion/extensions/mind_growth/helpers/transfer_repair'
+require 'legion/extensions/mind_growth/helpers/artifact_source'
 
 module Legion
   module Extensions
@@ -53,6 +54,10 @@ module Legion
 
           def score(plan_id:, **)
             client(operation: Legion::Extensions::Eval::Helpers::SpecRunner.new(evidence: true)).score_check_comparison(plan_id: plan_id)
+          end
+
+          def prepared_comparison_source(source_contract:, artifacts:, **)
+            Legion::Extensions::MindGrowth::Helpers::ArtifactSource.resolve(source_contract: source_contract, artifacts: artifacts)
           end
 
           def decide(plan_id:, reveal:, **)

@@ -15,6 +15,7 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::BuildStages
           include Legion::Settings::Helper
 
+          # rubocop:disable-next Style/ModuleFunction -- Runner discovery requires public instance methods.
           extend self
 
           def build_extension(proposal_id:, base_path: nil, require_verifier: false, implementation: nil, **)

@@ -5,10 +5,9 @@ require 'fileutils'
 require 'open3'
 require 'legion/json/helper'
 require 'legion/logging'
-require 'legion/extensions/mind_growth/contract/template_catalog'
-require 'legion/extensions/mind_growth/contract/failure_separation'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
-require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+require 'legion/extensions/mind_growth/helpers/demand_assessment'
+require 'legion/extensions/mind_growth/helpers/artifact_source'
 
 module Legion
   module Extensions
@@ -20,6 +19,8 @@ module Legion
         class ContractPreparation
           include Legion::JSON::Helper
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::DemandAssessment
 
           SCHEMA_VERSION = 1
           PACKAGE_DIRECTORY = 'prepared-contracts'
@@ -27,7 +28,7 @@ module Legion
           IDENTIFIER = /\A[0-9a-f]{16}\z/
           RELATIVE_PATH = %r{\A(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z}
 
-          def initialize(root:, gem_root: Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial::GEM_ROOT,
+          def initialize(root:, gem_root: File.realpath('../../../../..', __dir__),
                          unavailable_feature_sets: [], source_root: nil, **)
             @root = File.realpath(root)
             @gem_root = File.realpath(gem_root)
@@ -99,7 +100,12 @@ module Legion
 
           # Return at most one newly validated package per tick. Unsupported
           # higher-ranked observations are recorded once and yield to the next.
-          def reconcile(candidates:, contracts:, route:, limits:, blocked_ids: [], retained_parents: [], **)
+          def reconcile(candidates:, contracts:, route:, limits:, blocked_ids: [], retained_parents: [], **context)
+            request = context[:request]
+            if request.is_a?(Hash) && request[:schema_version] == 1 && request[:kind] == 'technical_need'
+              result = assess_request(request: request, inventory: context[:inventory], original_request: context[:original_request])
+              return { success: result[:success], assessment: result, records: @assessment_record ? [@assessment_record] : [], contracts: [] }
+            end
             directory = private_directory(name: RECORD_DIRECTORY)
             records = []
             known = contracts.map { |contract| contract.fetch(:weakness_id) }
@@ -144,11 +150,26 @@ module Legion
 
             contracts = Dir.glob(File.join(directory, '*.json')).filter_map do |path|
               record = read_record(path: path)
-              next unless record && record[:status] == 'ready'
+              next unless record && !record.key?(:record_kind) && record[:status] == 'ready'
 
               registered_contract(record: record)
             end
             contracts.uniq { |contract| contract[:weakness_id] }
+          end
+
+          def prepared_evaluation_records(source_contract:, source:, input:, obligation:, expected_data:, references:, **)
+            Legion::Extensions::MindGrowth::Helpers::ArtifactSource.records(source_contract: source_contract, source: source, input: input,
+                                                                            obligation: obligation, expected_data: expected_data, references: references)
+          end
+
+          def prepared_qualification(template_id:, role:, source_contract:, **)
+            entry = catalog.find { |candidate| candidate[:id] == template_id }
+            return { success: false, reason: :source_contract_unavailable } unless entry && entry[:repository] == 'LegionIO/lex-codegen'
+
+            recipe = entry[:builder].const_get(:DEFINITION, false).fetch(:roles)[role]
+            return { success: false, reason: :source_contract_unavailable } unless recipe
+
+            Legion::Extensions::MindGrowth::Helpers::ArtifactSource.verifier(spec: recipe[:spec], source_contract: source_contract)
           end
 
           def verified_episode_identity(row:)
@@ -404,6 +425,10 @@ module Legion
           end
 
           def catalog
+            require 'legion/extensions/mind_growth/contract/template_catalog'
+            require 'legion/extensions/mind_growth/contract/failure_separation'
+            require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
+
             Legion::Extensions::MindGrowth::Contract::TemplateCatalog.entries
           end
 
@@ -729,13 +754,20 @@ module Legion
             record
           end
 
-          def read_record(path:)
+          def read_record(path:, max_bytes: nil, max_depth: nil, immutable: false, **)
             return unless File.file?(path) && File.realpath(path) == path
 
             File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
               next unless file.stat.file? && file.stat.nlink == 1
+              next if immutable && file.stat.mode.anybits?(0o277)
+              next if immutable && File.realpath(File.dirname(path)) != File.join(@root, RECORD_DIRECTORY)
 
-              value = json_load(file.read)
+              bytes = max_bytes ? file.read(max_bytes + 1) : file.read
+              value = if max_bytes && max_depth
+                        Legion::Extensions::MindGrowth::Helpers::AssessmentInput.decode(bytes: bytes, max_bytes: max_bytes, max_depth: max_depth)
+                      else
+                        json_load(bytes)
+                      end
               value if value.is_a?(Hash) && value[:schema_version] == SCHEMA_VERSION &&
                        value[:record_sha256] == digest(value: value.except(:record_sha256))
             end

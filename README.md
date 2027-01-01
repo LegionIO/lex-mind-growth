@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.108
+**Version** 0.3.111
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -26,6 +26,41 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
 10. **CLI** — Inspect local proposals and status with `legionio ai mind-growth` in a host that loads this extension.
+
+## Local demand assessment
+
+An existing local project owner can supply paired `project_ref:` and
+`request_ref:` to `client.run_growth_cycle`. Growth resolves the current request
+through Developer's existing custody API and reads its uniquely declared
+`technical_need` material. Missing, changed or ambiguous original material stays
+held. This does not create a project, request, task, trial or selection.
+
+`ContractPreparation#assess_request(request:, inventory:, **)` calculates advice
+from a bounded version-1 technical need, the current Catalog snapshot and original
+immutable scoped proof receipts. It considers unannotated operations, installed
+workflows and independently evidenced compositions. Results describe reuse,
+composition, measured repair, scoped creation, an explicit requester commission,
+or waiting; they do not choose or execute an implementation. Unknown meaning
+remains unknown. The calculation has a zero-model budget and preserves the
+original request, inventory revision, evidence and reconsideration conditions.
+
+`client.suggest_compositions(extensions: [], inventory:, evidence:)` adds a pure
+typed branch to the existing Composer. It derives distinct operation pairs and a
+literal object mapping only from current registrations and independent scoped
+contracts, including an incompatible alternative. Suggestions contain inactive
+native Manifest data. They do not install a workflow or mutate CompositionMap.
+Omitting both typed inputs preserves the existing idea heuristic.
+
+`growth_status[:assessments]` exposes retained assessments and references with
+missing result/use explicit. Historical canary status restores its original
+grades, attempt refusals, feedback and diagnostics through shared receipt checks.
+Status does not run Canary, call a model, grade, build or write a new admission.
+Managed publication remains held, and unknown selection/qualification versions
+remain untouched. Existing human release decisions and source-set checks apply.
+
+The gem packages its CLI policy for the existing dormant host registry. The
+legacy host binding remains the active command owner until the host explicitly
+retires it; registration reuses that class.
 
 ## Optional GAIA integration
 
@@ -1876,6 +1911,10 @@ Development and CI load published Codegen, Eval, Exec, Settings, Learning, Affec
 and shared LLM artifacts, including the native vLLM test provider and Synapse.
 The remaining pinned core LLM, Self and Coldstart sources qualify implementation
 compatibility; they do not establish publication or deployment readiness.
+An explicitly selected `GEM_HOME` inside this checkout may use an already
+prepared `.ci-dependencies` directory beneath that home and its separate lock.
+This developer bundle uses the same Gemfile and full suite. A normal gem home,
+the runtime dependency paths and the existing CI companion selection are unchanged.
 Independent pinned reviews require Eval 0.3.54 or later and the native logical
 routing and terminal receipt API from core LLM 0.16.91 or later. Missing native support leaves that
 review unassessed without an approval or a second attempt.

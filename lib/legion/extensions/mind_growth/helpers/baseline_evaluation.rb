@@ -2,12 +2,17 @@
 
 require 'legion/extensions/mind_growth/helpers/native_baseline_snapshot'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
+require 'legion/extensions/mind_growth/helpers/artifact_source'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         module BaselineEvaluation
+          def prepared_baseline_source(source_contract:, artifacts:, **)
+            Legion::Extensions::MindGrowth::Helpers::ArtifactSource.resolve(source_contract: source_contract, artifacts: artifacts)
+          end
+
           private
 
           def baseline_seed?

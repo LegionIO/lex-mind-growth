@@ -410,7 +410,8 @@ module Legion
             return unless File.exist?(path)
 
             row = json_load(read!(path: path))
-            unless row.is_a?(Hash) && row[:selection_id] == selection_digest(value: row.except(:selection_id)) &&
+            unless row.is_a?(Hash) && (!row.key?(:schema_version) || [1, 2].include?(row[:schema_version])) &&
+                   row[:selection_id] == selection_digest(value: row.except(:selection_id)) &&
                    checksum?(value: row[:verification_id]) && (row[:generation_id].nil? || checksum?(value: row[:generation_id]))
               raise SecurityError, 'Invalid generation selection'
             end
@@ -422,7 +423,8 @@ module Legion
             id = pointer[:generation_id]
             bytes = read!(path: manifest_path(id: id))
             row = json_load(bytes)
-            unless row.is_a?(Hash) && row[:generation_id] == id && digest(value: row.except(:generation_id)) == id &&
+            unless legacy_generation?(row: row) &&
+                   row[:generation_id] == id && digest(value: row.except(:generation_id)) == id &&
                    Digest::SHA256.hexdigest(bytes) == pointer[:manifest_sha256] && row[:worker_id] == @policy[:worker_id] &&
                    row[:verification_id] == @record[:verification_id] && row[:path] == TARGET &&
                    row[:candidate_id] == @record[:binding][:candidate_id] && row[:scope_sha256] == @record[:binding][:request][:scope_sha256] &&
@@ -433,6 +435,10 @@ module Legion
             end
 
             row
+          end
+
+          def legacy_generation?(row:)
+            row.is_a?(Hash) && (!row.key?(:schema_version) || row[:schema_version] == 1)
           end
 
           def generation_sources_match?(manifest:, id:)

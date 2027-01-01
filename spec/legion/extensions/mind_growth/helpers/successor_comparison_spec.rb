@@ -249,7 +249,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
         metadata[:routing][:model_revision] = 'build-4'
         expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_revision_mismatch)
         metadata[:routing].delete(:model_revision)
-        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_revision_unavailable)
+        missing_revision = driver.compare(proposals: pair)
+        expect(missing_revision).to include(success: false, reason: :comparison_revision_unavailable)
+        expect(File.exist?(File.join(@root, 'comparison/plan.json'))).to be(false)
+        expect(File.exist?(File.join(@root, 'comparison/scorecard.json'))).to be(false)
+        expect(File.exist?(File.join(@root, 'comparison/decision.json'))).to be(false)
         metadata[:routing][:instance] = nil
         expect(driver.compare(proposals: pair)).to include(success: false, reason: :unbound_comparison_controls)
       end

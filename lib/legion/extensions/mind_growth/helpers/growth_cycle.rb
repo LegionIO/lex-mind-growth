@@ -17,18 +17,19 @@ require 'legion/extensions/mind_growth/helpers/selected_growth_request'
 require 'legion/extensions/mind_growth/helpers/growth_source_status'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
-
+require 'legion/extensions/mind_growth/helpers/project_assessment'
 
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         module GrowthCycle
+          include Legion::Extensions::MindGrowth::Helpers::ProjectAssessment
+
           REQUIREMENT_CATEGORIES = Legion::Extensions::MindGrowth::Helpers::Constants::REQUIREMENT_CATEGORIES
 
           DISPATCH_MARKER = 'dispatch-marker.json'
           DISPATCH_MARKER_SCHEMA_VERSION = 1
-
 
           def run_cycle_request(trace:, growth:, existing_extensions:, base_path:, max_proposals:, force:, source_root:)
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
@@ -148,7 +149,9 @@ module Legion
 
           # A pinned preparation route is an operator opt-in. A fresh controller
           # owns no selected implementation and has no rejection to invent.
-          def run_contract_intake(trace:, growth:)
+          def run_contract_intake(trace:, growth:, project_ref: nil, request_ref: nil, **)
+            return run_project_assessment(trace: trace, project_ref: project_ref, request_ref: request_ref) if project_ref || request_ref
+
             return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
             return failure(trace, :local_adoption_disabled) unless growth.dig(:local_adoption, :enabled) == true
             return failure(trace, :verification_disabled) unless growth.dig(:local_verification, :enabled) == true
@@ -344,7 +347,15 @@ module Legion
             unavailable
           end
 
-          def prepare_growth_candidates(preparation:, candidates:, contracts:, dispositions:, retained_parents:, trace:)
+          def prepare_growth_candidates(preparation:, candidates:, contracts:, dispositions:, retained_parents:, trace:, **assessment)
+            if assessment[:request]
+              prepared = preparation.reconcile(candidates: [], contracts: [], route: nil, limits: nil, **assessment)
+              trace[:steps] << { step: :demand_assessment, result: prepared[:assessment],
+                                records: prepared[:records].map { |row| row.slice(:record_sha256, :weakness_id) } }
+              trace[:steps] << growth_readiness(preparation: preparation, contracts: [], candidates: [], blocked_ids: [], retained_parents: [],
+                                                assessment: prepared[:assessment]).merge(step: :demand_assessment_readiness)
+              return prepared
+            end
             route = settings.dig(:contract_preparation, :route)
             route = settings.dig(:local_verification, :enrollment, :route) if route.nil?
             readiness = growth_readiness(preparation: preparation, contracts: contracts, candidates: candidates,
@@ -372,7 +383,9 @@ module Legion
             contracts
           end
 
-          def growth_readiness(preparation:, contracts:, candidates:, blocked_ids:, retained_parents:)
+          def growth_readiness(preparation:, contracts:, candidates:, blocked_ids:, retained_parents:, assessment: nil, **)
+            return { assessment: assessment, execution: :held, reason: :managed_origin_not_enabled } if assessment
+
             readiness = preparation.assess_registered(contracts: contracts, candidates: candidates, configured: settings,
                                                       blocked_ids: blocked_ids, retained_parents: retained_parents)
             contracts.each do |contract|

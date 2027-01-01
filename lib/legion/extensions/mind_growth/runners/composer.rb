@@ -3,6 +3,8 @@
 require 'legion/logging'
 
 require 'legion/extensions/mind_growth/helpers/composition_map'
+require 'legion/settings/helper'
+require 'legion/extensions/mind_growth/helpers/typed_composition'
 
 module Legion
   module Extensions
@@ -10,6 +12,7 @@ module Legion
       module Runners
         module Composer
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
 
           extend self
 
@@ -75,7 +78,11 @@ module Legion
             { success: true, **stats }
           end
 
-          def suggest_compositions(extensions:, **)
+          def suggest_compositions(extensions:, inventory: nil, evidence: nil, **)
+            if inventory || evidence
+              return Legion::Extensions::MindGrowth::Helpers::TypedComposition.new(limits: settings[:assessment_limits])
+                                                                              .suggest(inventory: inventory, evidence: evidence)
+            end
             suggestions = heuristic_suggestions(Array(extensions))
             log.debug { "operation=suggest_compositions suggestions=#{suggestions.size}" }
             { success: true, suggestions: suggestions, count: suggestions.size }

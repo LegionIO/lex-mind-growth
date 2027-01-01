@@ -207,12 +207,18 @@ module Legion
           end
 
           def read_record(path)
-            return unless File.file?(path) && File.realpath(path) == path
+            return unless File.exist?(path) || File.symlink?(path)
+            raise IOError, 'The original operator build receipt is unavailable' unless File.file?(path) && !File.symlink?(path) && File.realpath(path) == path
 
             File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-              next unless file.stat.file? && file.stat.nlink == 1
+              raise IOError, 'Invalid original operator build receipt' unless file.stat.file? && file.stat.nlink == 1
 
-              json_load(file.read)
+              record = json_load(file.read)
+              unless record.is_a?(Hash) && (!record.key?(:schema_version) || record[:schema_version] == 1)
+                raise ArgumentError, 'Unsupported original operator build receipt'
+              end
+
+              record
             end
           end
 
