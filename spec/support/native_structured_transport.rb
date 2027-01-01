@@ -6,7 +6,7 @@ require 'legion/llm'
 require 'legion/extensions/llm/vllm'
 require 'legion/extensions/llm/vllm/helpers/callable'
 
-# Public structured, Request, Router, Selection and provider run unchanged.
+# Public inference, Request, Router, Selection and provider run unchanged.
 # Only the provider's final HTTP adapter supplies deterministic business data.
 class NativeStructuredTransport
   attr_writer :responder
@@ -40,14 +40,13 @@ class NativeStructuredTransport
     end
     raise 'native route did not make exactly one logical dispatch' unless @callable.call_count == previous_calls + 1
 
-    metadata = result.fetch(:metadata)
+    metadata = if result.respond_to?(:request_id)
+                 { request_id: result.request_id, routing: result.routing, tokens: result.tokens, stop: result.stop }
+               else
+                 result.fetch(:metadata)
+               end
     actual_route = metadata.fetch(:routing)
-    unless actual_route.keys.sort == @route.keys.sort && actual_route.transform_values(&:to_s) == @route.transform_values(&:to_s)
-      raise 'native receipt selected a different route'
-    end
-    raise 'native receipt lost the output limit' unless metadata.fetch(:output_limit) == {
-      requested_max_tokens: @limit, effective_max_tokens: @limit
-    }
+    raise 'native receipt selected a different route' unless @route.all? { |key, value| actual_route[key].to_s == value.to_s }
 
     request_id = metadata.fetch(:request_id)
     raise 'native receipt has no request identity' unless request_id.is_a?(String) && !request_id.empty?
@@ -92,11 +91,13 @@ class NativeStructuredTransport
     raise 'provider wire changed or lost admitted message bytes' unless actual == expected
 
     verify_system_instructions(messages: messages)
-    @arguments.merge(messages: actual, model: wire.fetch(:model), max_tokens: wire.fetch(:max_tokens))
+    @arguments.merge(messages: actual, model: wire.fetch(:model), max_tokens: wire.fetch(:max_tokens),
+                     caller_max_tokens: @arguments[:max_tokens])
   end
 
   def admitted_messages
-    expected = @arguments.fetch(:messages).reject { |message| message.fetch(:role).to_s == 'system' }.map do |message|
+    submitted = @arguments[:messages] || [{ role: :user, content: @arguments[:message] }]
+    expected = submitted.reject { |message| message.fetch(:role).to_s == 'system' }.map do |message|
       { role: message.fetch(:role).to_s, content: message.fetch(:content) }
     end
     unless expected.any? && expected.all? { |message| message[:content].is_a?(String) && !message[:content].empty? }

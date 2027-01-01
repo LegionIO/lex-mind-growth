@@ -8,41 +8,40 @@ RSpec.describe 'native Growth enrollment' do
   it 'does not accept an approving verdict on another route or a truncated review' do
     enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
     route = { provider: 'vllm', instance: 'local', model: 'review' }
-    metadata = { request_id: 'review-request', routing: route, stop: { reason: 'end_turn' }, tokens: { output: 150 },
-                 output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 } }
+    metadata = { request_id: 'review-request', routing: route, stop: { reason: 'end_turn' }, tokens: { output: 150 } }
     review = { passed: true, recommendation: 'approve', metadata: metadata }
-    expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(true)
+    expect(enrollment.review_observed?(review: review, route: route)).to be(true)
     metadata[:routing] = route.merge(instance: 'fallback')
-    expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(false)
+    expect(enrollment.review_observed?(review: review, route: route)).to be(false)
     metadata[:routing] = route
     metadata[:stop] = { reason: 'max_tokens' }
-    expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(false)
+    expect(enrollment.review_observed?(review: review, route: route)).to be(false)
   end
 
-  it 'accepts positive pinned output limits for generation and review' do
+  it 'accepts an exact pinned generation and review route' do
     enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
     route = { provider: 'vllm', instance: 'local', model: 'review' }
     validation = { run_specs: true, llm_review: true, review_k: 1,
-                   review_models: [route.merge(maximum_attempts: 1, max_tokens: 65_536)] }
+                   review_models: [route] }
 
-    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 65_536)).to be(true)
-    lower_validation = validation.merge(review_models: [route.merge(maximum_attempts: 1, max_tokens: 2_048)])
-    expect(enrollment.review_pinned?(validation: lower_validation, route: route, limit: 2_048)).to be(true)
-    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 0)).to be(false)
+    expect(enrollment.review_pinned?(validation: validation, route: route)).to be(true)
+    fallback_validation = validation.merge(review_models: [route.merge(instance: 'fallback')])
+    expect(enrollment.review_pinned?(validation: fallback_validation, route: route)).to be(false)
+    expect(enrollment.review_pinned?(validation: validation.merge(review_models: []), route: route)).to be(false)
   end
 
   it 'requires the same provider for a separately pinned trial review' do
     enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
     route = { provider: 'ollama', instance: 'separate-trial', model: 'fixed-model' }
     validation = { run_specs: true, llm_review: true, review_k: 1,
-                   review_models: [route.merge(maximum_attempts: 1, max_tokens: 2048)] }
-    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 2048)).to be(true)
-    validation[:review_models] = [route.merge(provider: 'vllm', maximum_attempts: 1, max_tokens: 2048)]
-    expect(enrollment.review_pinned?(validation: validation, route: route, limit: 2048)).to be(false)
+                   review_models: [route] }
+    expect(enrollment.review_pinned?(validation: validation, route: route)).to be(true)
+    validation[:review_models] = [route.merge(provider: 'vllm')]
+    expect(enrollment.review_pinned?(validation: validation, route: route)).to be(false)
     metadata = { request_id: 'alternate-review', routing: route.merge(provider: 'vllm'), stop: { reason: 'end_turn' },
-                 tokens: { output: 150 }, output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 } }
+                 tokens: { output: 150 } }
     review = { passed: true, recommendation: 'approve', metadata: metadata }
-    expect(enrollment.review_observed?(review: review, route: route, limit: 2048)).to be(false)
+    expect(enrollment.review_observed?(review: review, route: route)).to be(false)
   end
 
   context 'with a persisted rejected A episode' do

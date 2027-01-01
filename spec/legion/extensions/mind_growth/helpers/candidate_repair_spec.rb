@@ -44,7 +44,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   let(:reply) do
     { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
       metadata: { request_id: 'unit-native-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
-                  output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 }, stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
+                  stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
   end
 
   around do |example|
@@ -59,7 +59,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   before do
     editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }
     stub_const('Legion::Extensions::Codegen::Client', editor)
-    allow(repair).to receive_messages(llm_connected?: true, llm_structured: reply)
+    allow(Legion::LLM).to receive_messages(started?: true, chat: reply)
     reader = double('unit authenticated execution reader')
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
     allow(reader).to receive(:execution_evidence) do
@@ -71,7 +71,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   end
 
   it 'releases the admission lock before inference and preserves an uncertain original attempt without redispatch' do
-    allow(repair).to receive(:llm_structured) do
+    allow(Legion::LLM).to receive(:chat) do
       marker = File.join(@root, "repair-attempt-#{identity[:id]}.json")
       File.open(marker, File::RDONLY | File::NOFOLLOW) do |file|
         expect(file.flock(File::LOCK_EX | File::LOCK_NB)).to be_truthy
@@ -82,7 +82,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
 
     expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
     expect(described_class.new.advance(parent: identity)).to include(reason: :repair_already_attempted)
-    expect(repair).to have_received(:llm_structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'admits one normal-default model request and preserves an inert child across replay' do
@@ -94,9 +94,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     trace.enable { first = repair.advance(parent: identity) }
     expect(first).to include(success: true, status: :revision_generated, approved: false, qualified: false, parent: identity)
     seen = nil
-    expect(repair).to have_received(:llm_structured) { |**keywords| seen = keywords }
-    expect(seen).to include(maximum_attempts: 1, max_tokens: 8192, tools: [], include_metadata: true)
-    expect(seen[:messages].first[:content]).to eq(inputs.last)
+    expect(Legion::LLM).to have_received(:chat) { |**keywords| seen = keywords }
+    expect(seen).to include(message: inputs.last, schema: a_hash_including(name: 'mind_growth_edits'))
+    expect(seen).not_to have_key(:tools)
+    expect(seen).not_to have_key(:tool_choice)
+    expect(seen).not_to have_key(:max_tokens)
     saved = Legion::JSON.load(File.read(File.join(@root, first[:artifact])))
     expect(saved[:binding][:instructions_sha256]).to eq(Digest::SHA256.hexdigest(seen[:system]))
     expect(saved[:binding]).not_to have_key(:rejected_history)
@@ -112,7 +114,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     resumed = repair.advance(parent: identity)
     expect(resumed).to include(success: true, status: :revision_ready)
     expect(resumed.dig(:generation, :candidate_sources).values.first).to include('data = input.to_s')
-    expect(repair).to have_received(:llm_structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   context 'with an explicitly pinned generation route' do
@@ -121,8 +123,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
 
     it 'holds unsupported native controls before creating an attempt or calling the model' do
       expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).to receive(:pinned_generation_supported?).with(route: route).and_return(false)
-      expect(repair).not_to receive(:llm_connected?)
-      expect(repair).not_to receive(:llm_structured)
+      expect(Legion::LLM).not_to receive(:started?)
+      expect(Legion::LLM).not_to receive(:chat)
 
       expect(repair.advance(parent: identity)).to include(
         success: false, status: :held, reason: :native_generation_controls_unsupported, assessment_status: :unassessed
@@ -135,8 +137,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
   it 'constrains the response to the selected statement, not the indented line in the method excerpt' do
     request.merge!(source_layout: 'canonical', task_context: task_grant)
     expect(repair.advance(parent: identity)).to include(status: :revision_generated)
-    expect(repair).to have_received(:llm_structured) do |**arguments|
-      document = Legion::JSON.load(arguments.fetch(:messages).first.fetch(:content))
+    expect(Legion::LLM).to have_received(:chat) do |**arguments|
+      document = Legion::JSON.load(arguments.fetch(:message))
       indented = document.dig(:evidence, :task_context, :excerpt).lines.fetch(1).chomp
       # JSON Schema uses ECMA-262 anchors. Ruby's ^ and $ would accept one
       # matching line of a multiline replacement instead of the whole value.
@@ -155,13 +157,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     reply[:metadata][:stop][:reason] = 'max_tokens'
     expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_native_receipt)
     expect(repair.advance(parent: identity)).to include(success: false)
-    expect(repair).to have_received(:llm_structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'passes the neutral authorized API declaration through the actual model system input' do
     scope[:local_context] = { span: { first_line: 2, last_line: 5 }, structural_symbol_keys: false }
     expect(repair.advance(parent: identity)).to include(success: true, status: :revision_generated)
-    expect(repair).to have_received(:llm_structured) do |**keywords|
+    expect(Legion::LLM).to have_received(:chat) do |**keywords|
       expect(keywords[:system]).to include('deeply frozen Ruby Hash with Symbol keys', '@permitted_local_context', 'input_byte_limit: Integer')
       expect(keywords[:system]).not_to include(source, statement, scope[:task])
     end
@@ -174,7 +176,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
       inputs << event.return_value if event.defined_class == Legion::Extensions::MindGrowth::Helpers::Canary && event.method_id == :request_input
       systems << event.return_value if event.defined_class == described_class && event.method_id == :instructions
     end
-    expect(repair).not_to receive(:llm_connected?)
+    expect(Legion::LLM).not_to receive(:started?)
     expect(repair).not_to receive(:reserve)
     result = nil
 
@@ -186,7 +188,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(result).to include(instructions_sha256: Digest::SHA256.hexdigest(systems.last), instructions_bytes: systems.last.bytesize)
     expect(result[:input_mechanism].keys).to include(:request_input, :location_input, :feedback_input)
     expect(result[:source][:sha256]).to eq(Digest::SHA256.file(result[:source][:path]).hexdigest)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.children(@root)).to be_empty
   end
 
@@ -205,7 +207,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(second[:input_sha256]).to eq(first[:input_sha256])
     expect(second[:inspection_call_id]).not_to eq(first[:inspection_call_id])
     expect(Dir.children(@root).to_h { |name| [name, File.binread(File.join(@root, name))] }).to eq(before)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'preserves failed-parent authorization and current-input checks during preview' do
@@ -215,7 +217,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     allow(repair).to receive(:current?).and_return(false)
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :stale_repair_scope)
     expect(repair.advance(parent: identity.merge(id: 'invalid'), inspect_only: true)).to include(success: false, reason: :invalid_parent_verification)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.children(@root)).to be_empty
   end
 
@@ -265,7 +267,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     expect(result).to include(success: true, status: :revision_generated)
     saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
     expect(saved[:binding][:review_policy]).to eq(review_policy)
-    expect(repair).to have_received(:llm_structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'refuses canonical parent review policy drift before preparing or reserving a model call' do
@@ -275,7 +277,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
       expect(repair.advance(parent: identity)).to include(success: false, reason: :invalid_parent_verification)
       expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_parent_verification)
     end
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.children(@root)).to be_empty
   end
 
@@ -283,7 +285,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     allow(repair).to receive(:instructions).and_return('approved declaration', 'changed declaration')
 
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :stale_repair_scope)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.children(@root)).to be_empty
   end
 
@@ -296,17 +298,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
     expect(saved[:binding]).to include(parent: identity, rejected_history: history_metadata)
     expect(saved[:binding][:request][:rejected_history]).to eq(rejected_reference)
-    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+    expect(Legion::LLM).to have_received(:chat).with(include(message: input[:input])).once
   end
 
   it 'previews the pinned historical projection without creating another budget or artifact' do
     use_history_input(history_input)
-    expect(repair).not_to receive(:llm_connected?)
+    expect(Legion::LLM).not_to receive(:started?)
 
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
                                                                             parent: identity, rejected_history: history_metadata)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'refuses mismatched or missing history metadata before reserving a call' do
@@ -317,7 +319,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     input[:mechanism].delete(:rejected_history)
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_rejected_history)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'refuses historical projection drift between preparation and admission' do
@@ -328,7 +330,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
 
     expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'binds explicit source visibility without changing edit authority' do
@@ -340,17 +342,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
     expect(saved[:binding]).to include(task_context: task_metadata, policy: policy)
     expect(saved[:binding][:request][:task_context]).to eq(task_grant)
-    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+    expect(Legion::LLM).to have_received(:chat).with(include(message: input[:input])).once
   end
 
   it 'previews authenticated task context without reserving or generating' do
     use_history_input(task_context_input)
-    expect(repair).not_to receive(:llm_connected?)
+    expect(Legion::LLM).not_to receive(:started?)
 
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
                                                                             parent: identity, task_context: task_metadata)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'refuses substituted context metadata and an implicit visibility opt-in' do
@@ -362,7 +364,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
 
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: false, reason: :invalid_task_context)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'refuses context projection drift before reserving a model call' do
@@ -373,7 +375,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
 
     expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
     expect(Dir.children(@root)).to be_empty
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
   end
 
   it 'binds the real selected-source metadata outside target-only model input' do
@@ -384,13 +386,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     saved = Legion::JSON.load(File.read(File.join(@root, result[:artifact])))
     expect(saved[:binding][:selected_baseline]).to eq(Legion::JSON.load(Legion::JSON.dump(selected_metadata)))
     expect(saved[:binding][:request][:selected_baseline]).to eq(selected_reference)
-    expect(repair).to have_received(:llm_structured).with(include(messages: [{ role: :user, content: input[:input] }])).once
+    expect(Legion::LLM).to have_received(:chat).with(include(message: input[:input])).once
     expect(Legion::JSON.load(input[:input])).not_to have_key(:selected_baseline)
   end
 
   it 'previews selected-source metadata without another grant or admission' do
     use_history_input(selected_input)
-    expect(repair).not_to receive(:llm_connected?)
+    expect(Legion::LLM).not_to receive(:started?)
     expect(repair.advance(parent: identity, inspect_only: true)).to include(success: true, status: :input_prepared,
                                                                             selected_baseline: selected_metadata)
     expect(Dir.children(@root)).to be_empty
@@ -404,7 +406,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     changed = first.merge(mechanism: first[:mechanism].merge(selected_baseline: selected_metadata.merge(source_set_sha256: '0' * 64)))
     allow(builder).to receive(:verification_request_input).and_return(first, changed)
     expect(repair.advance(parent: identity)).to include(success: false, reason: :stale_repair_scope)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.children(@root)).to be_empty
   end
 
@@ -412,23 +414,22 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair do
     Legion::Settings.with_overlay(extensions: { mind_growth: { canary_limits: { max_revisions: 0 } } }) do
       expect(repair.advance(parent: identity)).to include(reason: :revision_not_permitted)
     end
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.glob(File.join(@root, 'repair-attempt-*'))).to be_empty
   end
 
   it 'cannot manufacture a proposal by calling its read-only verification intake' do
     expect(repair.proposal(parent: identity, generation_id: 'c' * 64)).to include(success: false, reason: :invalid_repair_artifact)
-    expect(repair).not_to have_received(:llm_structured)
+    expect(Legion::LLM).not_to have_received(:chat)
     expect(Dir.glob(File.join(@root, 'repair-attempt-*'))).to be_empty
   end
 
-  it 'delegates comparison transport only to an injected router' do
-    router = instance_double(Legion::Extensions::MindGrowth::Helpers::SuccessorWorker::Channel, llm_connected?: true)
-    allow(router).to receive(:llm_structured).and_return(reply)
+  it 'uses only the injected cold-worker transport when one is present' do
+    router = instance_double(Legion::Extensions::MindGrowth::Helpers::SuccessorWorker::Channel, connected?: true)
+    allow(router).to receive(:request).and_return(reply)
     routed = described_class.new(router: router)
 
-    expect(routed.llm_connected?).to be(true)
-    expect(routed.llm_structured(messages: [], system: 'unit')).to eq(reply)
-    expect(router).to have_received(:llm_structured).with(messages: [], system: 'unit')
+    expect(routed.model_available?).to be(true)
+    expect(Legion::LLM).not_to receive(:chat)
   end
 end

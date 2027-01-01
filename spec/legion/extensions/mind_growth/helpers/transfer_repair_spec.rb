@@ -62,7 +62,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
     allow(repair).to receive_messages(valid_slot?: true, authenticate: { implementation_sha256: '0' * 64 }, request_options: route)
     expect(Legion::Extensions::MindGrowth::Helpers::SuccessorSettings).to receive(:pinned_generation_supported?).with(route: route).and_return(false)
     expect(repair).not_to receive(:public_input)
-    expect(repair).not_to receive(:llm_structured)
+    expect(Legion::LLM).not_to receive(:chat)
 
     result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
                             baseline: baseline, implementation: implementation, control: control, store: arm_store)
@@ -82,7 +82,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
       { baseline: auth_baseline, source: 'candidate-source', implementation_sha256: sha.call('candidate-source') }
     end
     let(:policy) do
-      { options: {}, output_tokens: 65_536, output_bytes: 1_048_576, input_bytes: 65_536 }
+      { options: {}, output_bytes: 1_048_576, input_bytes: 65_536 }
     end
     let(:call_id) { 'abc123def456abc123ef' }
     let(:started_at) { (Time.now.utc - 5).iso8601(6) }
@@ -102,7 +102,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
     let(:raw_body) { Legion::JSON.dump({ body: "    true\n" }) }
     let(:invocation_payload) do
       { request_id: 'req-001', metadata: { request_id: 'req-001', stop: { reason: 'end_turn' },
-                                            routing: {}, output_limit: { requested_max_tokens: 65_536, effective_max_tokens: 65_536 },
+                                            routing: {},
                                             tokens: { input: 100, output: 25 } },
         raw: raw_body, raw_sha256: sha.call(raw_body), call_id: call_id,
         admission_sha256: codec.digest(value: admission_payload),
@@ -127,7 +127,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
     it 'releases the archive lock before inference and keeps a concurrent or interrupted transfer unassessed' do
       allow(store_class).to receive(:new).and_call_original
       allow(repair).to receive(:public_input).and_return(input: input_text, mechanism: mechanism)
-      allow(repair).to receive(:llm_structured) do
+      allow(Legion::LLM).to receive(:chat) do
         store = store_class.new(root: arm_store, bytes: 4_194_304)
         expect(store.synchronize(timeout: 0) { true }).to be(true)
         expect(repair.advance(**request)).to include(status: :unassessed, reason: :transfer_repair_incomplete)
@@ -136,14 +136,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
 
       expect { repair.advance(**request) }.to raise_error(SystemExit)
       expect(repair.advance(**request)).to include(status: :unassessed, reason: :transfer_repair_incomplete)
-      expect(repair).to have_received(:llm_structured).once
+      expect(Legion::LLM).to have_received(:chat).once
     end
 
     it 'returns unassessed for admission-only interrupted evidence without a second dispatch' do
       allow(archive).to receive(:exists?).with(name: names[:admission]).and_return(true)
       allow(archive).to receive(:exists?).with(name: names[:invocation]).and_return(false)
       allow(archive).to receive(:exists?).with(name: names[:proposal]).and_return(false)
-      expect(repair).not_to receive(:llm_structured)
+      expect(Legion::LLM).not_to receive(:chat)
 
       result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
                               baseline: baseline, implementation: implementation, control: control, store: arm_store)
@@ -172,7 +172,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
                    reason: 'invalid_transfer_response', request: request },
         record_sha256: 'x' * 64
       )
-      expect(repair).not_to receive(:llm_structured)
+      expect(Legion::LLM).not_to receive(:chat)
 
       result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
                               baseline: baseline, implementation: implementation, control: control, store: arm_store)
@@ -200,7 +200,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::TransferRepair do
       store.write(name: names[:invocation], payload: invocation_payload)
       allow(repair.instance_variable_get(:@input)).to receive(:valid?).and_return(true)
 
-      expect(repair).not_to receive(:llm_structured)
+      expect(Legion::LLM).not_to receive(:chat)
 
       result = repair.advance(plan_id: 'plan', arm_id: 'arm-one', case_id: 'c07', parent: parent,
                               baseline: baseline, implementation: implementation, control: control, store: arm_store)

@@ -40,12 +40,9 @@ module Legion
             records = collect_trial_records(root: root)
             accounting = request_accounting(records)
             invocations = invocation_summary(accounting)
-            output_limits = records.filter_map { |r| r.dig(:binding, :limits, :output_tokens) }
-                                   .select { |v| v.is_a?(Integer) && v.positive? }
             usage = {
               model_invocations: invocations,
-              tokens:            token_summary(accounting[:requests].values, invocations[:coverage_complete],
-                                               output_token_limit_max: output_limits.max)
+              tokens:            token_summary(accounting[:requests].values, invocations[:coverage_complete])
             }
             observation = peer_observation(root: root, records: records)
             usage[:comparison] = observation if observation
@@ -84,15 +81,12 @@ module Legion
             verifications = normalized.select { |record| record.key?(:verification_id) }
             accounting = request_accounting(normalized)
             invocations = invocation_summary(accounting)
-            output_limits = normalized.filter_map { |record| record.dig(:binding, :limits, :output_tokens) }
-                                      .select { |value| value.is_a?(Integer) && value.positive? }
             {
               records_total:        normalized.length,
               evaluation_records:   evaluations.length,
               verification_records: verifications.length,
               model_invocations:    invocations,
-              tokens:               token_summary(accounting[:requests].values, invocations[:coverage_complete],
-                                                  output_token_limit_max: output_limits.max),
+              tokens:               token_summary(accounting[:requests].values, invocations[:coverage_complete]),
               behavior:             behavior_summary(evaluations, verifications)
             }
           end
@@ -204,7 +198,7 @@ module Legion
             }
           end
 
-          def token_summary(requests, invocation_coverage, output_token_limit_max:)
+          def token_summary(requests, invocation_coverage)
             observed = requests.reject { |request| request[:conflict] }
             inputs = observed.filter_map { |request| request[:input] }
             outputs = observed.filter_map { |request| request[:output] }
@@ -215,7 +209,6 @@ module Legion
             usage = { input: inputs.empty? ? nil : inputs.sum, output: outputs.empty? ? nil : outputs.sum,
                       total: totals.empty? ? nil : totals.sum }.compact
             {
-              output_token_limit_max: output_token_limit_max,
               usage_fields:           usage,
               usage_total:            complete ? usage[:total] : nil,
               observed_input_tokens:  usage[:input],

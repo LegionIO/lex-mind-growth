@@ -25,22 +25,15 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::JSON::Helper
-          include Legion::LLM::Helper
 
           def initialize(router: nil, **)
             @router = router || Thread.current[:mind_growth_successor_channel]
           end
 
-          def llm_connected?(**)
-            return @router.llm_connected? if @router
+          def model_available?
+            return @router.connected? if @router
 
-            super
-          end
-
-          def llm_structured(**)
-            return @router.llm_structured(**) if @router
-
-            super
+            Legion::LLM.started?
           end
 
           def advance_comparison(parent:, enrollment:, store:, **)
@@ -212,12 +205,12 @@ module Legion
 
             enrollment = settings.dig(:local_verification, :enrollment)
             if enrollment && !Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(
-              validation: @parent.dig(:review_policy, :validation), route: enrollment[:route], limit: @limits[:output_tokens]
+              validation: @parent.dig(:review_policy, :validation), route: enrollment[:route]
             )
               return held(reason: :unpinned_independent_review)
             end
 
-            return held(reason: :model_unavailable) unless llm_connected?
+            return held(reason: :model_unavailable) unless model_available?
             return held(reason: :repair_input_too_large) if @input.bytesize > @limits[:input_bytes]
             return held(reason: :stale_repair_scope) unless current?
 
@@ -619,18 +612,23 @@ module Legion
           end
 
           def generate
-            log.unknown 'action=gaia_llm_call source=lex-mind-growth operation=local_verification_repair ' \
+            log.unknown 'action=gaia_llm_call source=lex-mind-growth operation=local_verification_repair api=chat ' \
                         "parent_kind=#{@identity[:kind]} parent_id=#{@parent_id} " \
-                        "call_id=#{@call_id} input_bytes=#{@input.bytesize} max_tokens=#{@limits[:output_tokens]} maximum_attempts=1"
-            reply = llm_structured(
-              messages: [{ role: :user, content: @input }], system: @instructions, schema: edit_schema,
-              intent: { capability: :reasoning }, **request_options, maximum_attempts: 1,
-              tools: [], tool_choice: { mode: :none }, debate: false,
-              max_tokens: @limits[:output_tokens], include_metadata: true,
+                        "call_id=#{@call_id} input_bytes=#{@input.bytesize}"
+            request = {
+              message: @input, system: @instructions, schema: edit_schema,
+              intent: { capability: :reasoning }, **request_options, debate: false,
               caller: { source: 'lex-mind-growth', extension: 'lex-mind-growth', operation: 'local_verification_repair',
                         call_id: @call_id,
                         requested_by: { type: :service, identity: 'mind_growth', credential: :internal } }
-            )
+            }
+            response = if @router
+                         @router.request(**request)
+                       else
+                         # rubocop:disable-next Legion/HelperMigration/DirectLlm
+                         Legion::LLM.chat(**request)
+                       end
+            reply = response_reply(response: response)
             @retained_use&.observe_reply(reply: reply)
             return persist_failure(reason: :stale_repair_scope, reply: reply) unless current?
             return persist_failure(reason: :invalid_native_receipt, reply: reply) unless terminal_receipt?(reply: reply)
@@ -707,11 +705,9 @@ module Legion
 
             metadata = reply[:metadata]
             return false unless terminal_route?(metadata: metadata)
-            return false unless metadata[:output_limit] in { requested_max_tokens: Integer => requested, effective_max_tokens: Integer => effective }
-            return false unless requested == @limits[:output_tokens] && effective.between?(1, requested)
 
-            output = metadata.dig(:tokens, :output)
-            output.is_a?(Integer) && output.positive? && output <= effective && reply[:raw].is_a?(String) &&
+            output = metadata.dig(:tokens, :output) || metadata.dig(:tokens, :output_tokens)
+            output.is_a?(Integer) && output.positive? && reply[:raw].is_a?(String) &&
               reply[:raw].bytesize <= @limits[:output_bytes]
           end
 
@@ -850,7 +846,25 @@ module Legion
           end
 
           def safe_metadata(reply:)
-            reply.is_a?(Hash) && reply[:metadata].is_a?(Hash) ? reply[:metadata].slice(:request_id, :output_limit, :stop, :tokens, :routing) : nil
+            reply.is_a?(Hash) && reply[:metadata].is_a?(Hash) ? reply[:metadata].slice(:request_id, :stop, :tokens, :routing) : nil
+          end
+
+          def response_reply(response:)
+            return response if response.is_a?(Hash)
+
+            message = response.message
+            raw = message.is_a?(Hash) ? (message[:content] || message['content']).to_s : message.to_s
+            data = json_load(strip_fences(raw))
+            { valid: true, data: data, raw: raw,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :debug, operation: :parse_repair_response)
+            { valid: false, data: nil, raw: raw.to_s,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          end
+
+          def strip_fences(value)
+            value.strip.delete_prefix('```json').delete_prefix('```').delete_suffix('```').strip
           end
 
           def publish(record:)

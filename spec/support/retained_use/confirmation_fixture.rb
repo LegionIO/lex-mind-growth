@@ -160,8 +160,7 @@ module Legion
                                 request_id: request_id, call_id: call_id,
                                 metadata: { request_id: request_id, tokens: { output: 1 },
                                             routing: { provider: 'fixture' },
-                                            stop: { reason: 'end_turn' },
-                                            output_limit: { requested_max_tokens: 65_536, effective_max_tokens: 65_536 } },
+                                            stop: { reason: 'end_turn' } },
                                 raw: '{}', raw_sha256: Digest::SHA256.hexdigest('{}'),
                                 observed_at: observed_at
                               })

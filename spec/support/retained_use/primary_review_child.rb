@@ -29,16 +29,19 @@ transport = NativeStructuredTransport.new(route: route, limit: limit) do |argume
   reviews << arguments
   raise 'primary attempted another independent review' unless reviews.one?
 
-  unless arguments.slice(:provider, :instance, :model) == route && arguments[:maximum_attempts] == 1 && arguments[:max_tokens] == limit
+  public_route = route.slice(:provider, :model)
+  unless arguments.slice(:provider, :model) == public_route && arguments[:messages].is_a?(Array) &&
+         arguments[:caller_max_tokens].nil? && arguments[:max_tokens] == limit &&
+         !arguments.key?(:tools) && !arguments.key?(:tool_choice)
     raise 'primary review changed its pinned policy'
   end
 
   { data:       { recommendation: 'approve', confidence: 1.0, issues: [], explanation: 'Deterministic independent review boundary.' },
     fixture_id: 'retained-next-independent-review' }
 end
-native_structured = Legion::LLM.method(:structured)
-Legion::LLM.define_singleton_method(:structured) do |**arguments|
-  transport.invoke(arguments: arguments) { native_structured.call(**arguments) }
+native_chat = Legion::LLM.method(:chat)
+Legion::LLM.define_singleton_method(:chat) do |**arguments|
+  transport.invoke(arguments: arguments) { native_chat.call(**arguments) }
 end
 
 result = Legion::Settings.with_overlay(input.fetch(:profile)) do

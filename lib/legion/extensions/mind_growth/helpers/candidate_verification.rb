@@ -524,11 +524,8 @@ module Legion
             return true unless enrollment
 
             route = enrollment[:route]
-            limit = record.dig(:binding, :limits, :output_tokens)
-            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route,
-                                                                                        limit: limit) &&
-              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_observed?(review: record.dig(:candidate, :stages, :llm_review), route: route,
-                                                                                            limit: limit)
+            Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route) &&
+              Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_observed?(review: record.dig(:candidate, :stages, :llm_review), route: route)
           end
 
           def valid_approved_record?(record:, verification_id:)

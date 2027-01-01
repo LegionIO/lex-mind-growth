@@ -36,7 +36,6 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::CanaryReceiptState
           include Legion::Settings::Helper
           include Legion::Logging::Helper
-          include Legion::LLM::Helper
           include Legion::JSON::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Extensions::MindGrowth::Helpers::Diagnostic
@@ -76,9 +75,7 @@ module Legion
             return hold(reason: :not_started) unless generate
             # A standalone verification client has no host shutdown state.
             return hold(reason: :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
-            return hold(reason: :model_unavailable) unless llm_connected?
-            # The terminal metadata envelope is available from 0.16.90.
-            return hold(reason: :metadata_unavailable) if Gem::Version.new(Legion::LLM::VERSION) < Gem::Version.new('0.16.90')
+            return hold(reason: :model_unavailable) unless Legion::LLM.started?
 
             input = request_input
             return hold(reason: :input_too_large) if input.bytesize > @limits[:input_bytes]
@@ -91,21 +88,20 @@ module Legion
           end
 
           def propose(input:)
-            call = "source=lex-mind-growth operation=canary api=structured call_id=#{@call_id || SecureRandom.hex(12)} " \
+            call = "source=lex-mind-growth operation=canary api=chat call_id=#{@call_id || SecureRandom.hex(12)} " \
                    "case_id=#{@case_id} revision=#{!@parent.nil?} recovery=#{@recovery} diagnostic=#{!@diagnostic.nil?} " \
                    "correction=#{!@regions.nil?} match_count=#{@regions.to_a.size} statements=#{@statements.to_a.size} " \
                    "strategy=#{@decision[:strategy]} prior_attempts=#{@decision.dig(:practice, :attempts)}"
             system = instructions
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
-            log.unknown "action=gaia_llm_call #{call} status=starting thinking=false tools=0 files=#{@editable.size} " \
-                        "input_bytes=#{input.bytesize} max_tokens=#{@limits[:output_tokens]}"
-            reply = llm_structured(
-              messages: [{ role: :user, content: input }], system: system, schema: edit_schema,
-              tools: [], tool_choice: { mode: :none }, debate: false, thinking: { enabled: false },
-              max_tokens: @limits[:output_tokens], include_metadata: true,
+            log.unknown "action=gaia_llm_call #{call} status=starting files=#{@editable.size} input_bytes=#{input.bytesize}"
+            # rubocop:disable-next Legion/HelperMigration/DirectLlm
+            response = Legion::LLM.chat(
+              message: input, system: system, schema: edit_schema, thinking: { enabled: false },
               caller: { source: 'lex-mind-growth', extension: 'lex-mind-growth', operation: 'canary',
                         requested_by: { type: :service, identity: 'mind_growth', credential: :internal } }
             )
+            reply = response_reply(response: response)
             outcome = validate_reply(reply: reply)
           rescue Legion::JSON::ParseError, IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: :growth_canary, case_id: @case_id)
@@ -153,6 +149,24 @@ module Legion
             return hold(reason: :output_too_large) if (raw || json_dump(data)).bytesize > @limits[:output_bytes]
 
             apply_submission(edits: data[:edits])
+          end
+
+          def response_reply(response:)
+            return response if response.is_a?(Hash)
+
+            message = response.message
+            raw = message.is_a?(Hash) ? (message[:content] || message['content']).to_s : message.to_s
+            data = json_load(strip_fences(raw))
+            { valid: true, data: data, raw: raw,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :debug, operation: :parse_canary_response)
+            { valid: false, data: nil, raw: raw.to_s,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          end
+
+          def strip_fences(value)
+            value.strip.delete_prefix('```json').delete_prefix('```').delete_suffix('```').strip
           end
 
           def apply_submission(edits:)

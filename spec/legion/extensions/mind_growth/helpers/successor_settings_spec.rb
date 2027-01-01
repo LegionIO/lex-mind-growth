@@ -45,6 +45,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorSettings do
     Legion::Settings.with_overlay(extensions: { mind_growth: outer }) { example.run }
   end
 
+  it 'accepts a pinned route through the public chat facade without a version-specific helper contract' do
+    allow(Legion::LLM).to receive(:respond_to?).with(:chat).and_return(true)
+
+    expect(described_class.pinned_generation_supported?(route: routing)).to be(true)
+  end
+
   it 'projects only B into the request thread while preserving controls and route pins' do
     result = nil
     block_result = described_class.with_job(job: job) do

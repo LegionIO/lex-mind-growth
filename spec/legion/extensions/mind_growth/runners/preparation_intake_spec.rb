@@ -94,7 +94,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'ordinary 
   end
 
   it 'leaves a disabled or explicitly mismatched independent reviewer unspent across ticks' do
-    reviewer = route.merge(instance: 'different-worker', maximum_attempts: 1, max_tokens: limit)
+    reviewer = route.merge(instance: 'different-worker')
     Legion::Settings.with_overlay(codegen: { self_generate: { validation: { review_models: [reviewer], review_k: 1 } } }) do
       2.times do
         result = described_class.run_growth_cycle
@@ -105,7 +105,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'ordinary 
     expect(Dir.glob(File.join(File.dirname(@root), 'validated-*'))).to be_empty
     expect(state[:history].size).to eq(1)
     Legion::Settings.with_overlay(codegen: { self_generate: { validation: { llm_review: false } } }) do
-      expect(helpers::SuccessorSettings.review_policy(route: route, limit: limit)).to be_nil
+      expect(helpers::SuccessorSettings.review_policy(route: route)).to be_nil
     end
   end
 

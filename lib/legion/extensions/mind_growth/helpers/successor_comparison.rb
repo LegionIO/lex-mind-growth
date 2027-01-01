@@ -229,24 +229,23 @@ module Legion
           end
 
           # Custody authenticates each reply individually. A causal comparison
-          # also requires the same executable ceiling and observed route, even
-          # when the two proposals happen to contain identical edits.
+          # requires the same observed route and serving revision, even when the
+          # two proposals happen to contain identical edits.
           def native_control_rejection(controls:)
             first, second = PROPOSERS.map do |role|
               metadata = controls[role]
               return :unbound_comparison_controls unless metadata.is_a?(Hash)
 
               routing = metadata[:routing]
-              limit = metadata[:output_limit]
               return :unbound_comparison_controls unless routing.is_a?(Hash) && ROUTE_FIELDS.all? do |key|
                 routing[key].is_a?(String) && !routing[key].strip.empty?
               end
-              return :unbound_comparison_controls unless limit in { requested_max_tokens: Integer, effective_max_tokens: Integer }
 
-              { routing: routing.slice(*ROUTE_FIELDS), revision: routing[:model_revision],
-                limit: limit.slice(:requested_max_tokens, :effective_max_tokens) }
+              output = metadata.dig(:tokens, :output) || metadata.dig(:tokens, :output_tokens)
+              return :unbound_comparison_controls unless output.is_a?(Integer) && output.positive?
+
+              { routing: routing.slice(*ROUTE_FIELDS), revision: routing[:model_revision] }
             end
-            return :comparison_output_limit_mismatch unless first[:limit] == second[:limit]
             return :comparison_route_mismatch unless first[:routing] == second[:routing]
             return :comparison_revision_unavailable unless [first, second].all? { |arm| arm[:revision].is_a?(String) && !arm[:revision].strip.empty? }
             return :comparison_revision_mismatch unless first[:revision] == second[:revision]

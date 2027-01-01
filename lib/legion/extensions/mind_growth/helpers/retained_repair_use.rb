@@ -498,7 +498,7 @@ module Legion
 
           def observed_proposal?(proposal:)
             return false unless @input && @reply && @call
-            return false unless proposal[:native_metadata] == @reply[:metadata]&.slice(:request_id, :output_limit, :stop, :tokens, :routing)
+            return false unless proposal[:native_metadata] == @reply[:metadata]&.slice(:request_id, :stop, :tokens, :routing)
             return false unless proposal[:raw] == @reply[:raw] && proposal[:edits] == @reply.dig(:data, :edits)
 
             proposal.dig(:binding, :input_mechanism) == @input[:mechanism] &&

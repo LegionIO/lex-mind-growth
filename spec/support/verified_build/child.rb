@@ -116,14 +116,31 @@ module VerifiedBuildSupport
 
     def instrument_transport
       allow(Legion::LLM).to receive(:started?).and_return(true)
-      allow(Legion::LLM).to receive(:chat) { |**arguments| generated_reply(arguments: arguments) }
-      allow(Legion::LLM).to receive(:structured) do |**arguments|
-        raise 'unexpected test structured transport' unless arguments.dig(:caller, :operation).to_s == 'agentic_review'
-
-        @report[:transport_calls] += 1
-        { valid: true, data: { recommendation: 'approve', confidence: 1.0, issues: [],
-                              explanation: 'Deterministic test transport, not an independent model judgment.' } }
+      allow(Legion::LLM).to receive(:chat) do |**arguments|
+        if arguments.dig(:caller, :operation).to_s == 'implement_stub'
+          generated_reply(arguments: arguments)
+        else
+          review_response
+        end
       end
+      allow(Legion::Extensions::Codegen::Runners::FromGap).to receive(:llm_chat) do |*positional, **arguments|
+        message = arguments[:message] || positional.first
+        generated_reply(arguments: arguments.merge(message: message))
+      end
+      allow(Legion::Extensions::Codegen::Runners::FromGap).to receive(:llm_available?).and_return(true)
+    end
+
+    def review_response
+      @report[:transport_calls] += 1
+      body = { recommendation: 'approve', confidence: 1.0, issues: [],
+               explanation: 'Deterministic test transport, not an independent model judgment.' }
+      Legion::LLM::Inference::Response.build(
+        request_id: "verified-build-review-#{@report[:transport_calls]}",
+        conversation_id: "verified-build-conversation-#{@report[:transport_calls]}",
+        message: { content: Legion::JSON.dump(body) },
+        routing: { provider: 'test', instance: 'verified-build', model: 'test-review' },
+        tokens: { output: 32 }, stop: { reason: 'end_turn' }
+      )
     end
 
     def instrument_scaffold

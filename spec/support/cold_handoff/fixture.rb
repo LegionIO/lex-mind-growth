@@ -263,7 +263,6 @@ module Legion
                         edits: [{ path: FEEDBACK, before: BEFORE_FEEDBACK, after: AFTER_FEEDBACK }], raw: raw,
                         raw_sha256: sha(raw), native_metadata: { routing: { provider: 'fixture', model: 'fixture-model' },
                           request_id: 'cold-handoff-g1-request', stop: { reason: 'end_turn' },
-                          output_limit: { requested_max_tokens: @limits[:output_tokens], effective_max_tokens: @limits[:output_tokens] },
                           tokens: { output: 128 } } }
             marker[:binding] = artifact[:binding]
             artifact[:admission_sha256] = digest(marker)

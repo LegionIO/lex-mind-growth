@@ -7,7 +7,7 @@ require 'timeout'
 require 'legion/logging'
 require 'legion/settings'
 require 'legion/json/helper'
-require 'legion/llm/helper'
+require 'legion/llm'
 require 'legion/extensions/mind_growth/helpers/successor_settings'
 require 'legion/extensions/mind_growth/helpers/recovery_evidence_reader'
 require 'legion/extensions/mind_growth/helpers/candidate_repair'
@@ -22,7 +22,7 @@ module Legion
         class SuccessorWorker
           include Legion::Settings::Helper
           include Legion::Logging::Helper
-          include Legion::LLM::Helper
+          include Legion::JSON::Helper
 
           REVIEW_FIELDS = %i[spec_timeout_seconds spec_output_bytes project_input_bytes project_file_limit
                              minimum_confidence light_review_confidence auto_approve_confidence experiment_tie_margin review_models].freeze
@@ -62,10 +62,10 @@ module Legion
               request
             end
 
-            def llm_connected? = @connected == true
+            def connected? = @connected == true
 
-            def llm_structured(**options)
-              raise IOError, 'Growth dispatch already spent' unless llm_connected?
+            def request(**options)
+              raise IOError, 'Growth dispatch already spent' unless connected?
 
               @connected = false
               write(dispatch: options)
@@ -297,7 +297,7 @@ module Legion
             end
             response, status = Timeout.timeout(timeout.fdiv(1000)) do
               wire = Channel.new(socket: parent)
-              wire.write(root: @root, profile: profile, task: task, connected: (@channel || self).llm_connected?)
+              wire.write(root: @root, profile: profile, task: task, connected: (@channel ? @channel.connected? : Legion::LLM.started?))
               [exchange(wire: wire, task: task), ::Process.wait2(pid).last]
             end
             reaped = true
@@ -355,13 +355,10 @@ module Legion
             raise IOError, 'Unenrolled Growth dispatch' unless dispatch_allowed?(request: request, policy: policy, task: task)
 
             # JSON preserves symbol keys, but enum values cross the pipe as strings.
-            request[:messages].first[:role] = :user
             request[:intent][:capability] = :reasoning
-            request[:tool_choice][:mode] = :none
             request[:caller][:requested_by].merge!(type: :service, credential: :internal)
-            reply = Legion::Settings.with_overlay(llm: { structured_output: { retry_on_parse_failure: false, max_retries: 0 } }) do
-              (@channel || self).llm_structured(**request)
-            end
+            response = Legion::LLM.chat(**request) # rubocop:disable Legion/HelperMigration/DirectLlm
+            reply = response_reply(response: response)
             wire.write(reply: reply)
             wire.read
           end
@@ -372,8 +369,7 @@ module Legion
             return false unless successor_worker_dispatch_caller?(request: request, task: task)
 
             pins = %i[model provider instance seed temperature top_p]
-            request[:max_tokens] == settings.dig(:canary_limits, :output_tokens) &&
-              request.slice(*pins) == policy.slice(*pins).compact
+            request.slice(*pins) == policy.slice(*pins).compact
           end
 
           def successor_worker_dispatch_policy?(policy:)
@@ -382,14 +378,12 @@ module Legion
 
           def successor_worker_dispatch_request?(request:)
             return false unless request.is_a?(Hash)
-            return false unless request[:messages].is_a?(Array) && request[:messages].size == 1
-            return false unless request.dig(:messages, 0, :role).to_s == 'user' &&
-                                request.dig(:messages, 0, :content).is_a?(String)
+            return false unless request[:message].is_a?(String)
             return false unless request[:system].is_a?(String) && request.dig(:schema, :name).to_s == 'mind_growth_edits'
-            return false unless request[:tools] == [] && request.dig(:tool_choice, :mode).to_s == 'none'
             return false unless request.dig(:intent, :capability).to_s == 'reasoning' && request[:debate] == false
+            return false if request.key?(:tools) || request.key?(:tool_choice) || request.key?(:max_tokens)
 
-            request[:maximum_attempts] == 1 && request[:include_metadata] == true
+            true
           end
 
           def successor_worker_dispatch_caller?(request:, task:)
@@ -407,6 +401,24 @@ module Legion
             )
             evidence && evidence.dig(:rollback, :generation_id) == task.dig(:selection, :generation_id) &&
               evidence.dig(:rollback, :selected_manifest_sha256) == task.dig(:selection, :reference, :manifest_sha256)
+          end
+
+          def response_reply(response:)
+            return response if response.is_a?(Hash)
+
+            message = response.message
+            raw = message.is_a?(Hash) ? (message[:content] || message['content']).to_s : message.to_s
+            data = json_load(strip_fences(raw))
+            { valid: true, data: data, raw: raw,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :debug, operation: :parse_successor_response)
+            { valid: false, data: nil, raw: raw.to_s,
+              metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
+          end
+
+          def strip_fences(value)
+            value.strip.delete_prefix('```json').delete_prefix('```').delete_suffix('```').strip
           end
 
           def held(reason:) = { success: false, status: :held, reason: reason, approved: false, qualified: false }

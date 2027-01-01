@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.112] - 2027-01-01
+
+### Fixed
+- Use public Legion LLM response fields rather than an unpublished helper/metadata contract. Preserve real routing, request, token and stop evidence while holding optional Step07 comparison where serving identity is unavailable.
+
 ## [0.3.111] - 2027-01-01
 
 ### Added

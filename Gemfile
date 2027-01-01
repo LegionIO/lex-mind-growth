@@ -9,7 +9,7 @@ group :test do
   gem 'lex-agentic-affect', '>= 0.1.20', require: false
   gem 'lex-agentic-learning', '>= 0.1.25', require: false
   gem 'lex-codegen', '>= 0.2.25', require: false
-  gem 'lex-eval', '>= 0.3.54', require: false
+  gem 'lex-eval', '>= 0.3.60', require: false
   gem 'lex-exec', '>= 0.1.25', require: false
   gem 'lex-llm', '>= 0.8.20', require: false
   gem 'lex-llm-vllm', '>= 0.4.9', require: false

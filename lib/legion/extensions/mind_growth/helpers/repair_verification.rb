@@ -363,7 +363,7 @@ module Legion
             enrollment = settings.dig(:local_verification, :enrollment)
             if !fixture_repair? && enrollment &&
                !Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.review_pinned?(
-                 validation: @policy[:validation], route: enrollment[:route], limit: @limits[:output_tokens]
+                 validation: @policy[:validation], route: enrollment[:route]
                )
               return refused(reason: :unpinned_independent_review)
             end

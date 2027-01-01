@@ -66,16 +66,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
   before do
     stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor })
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |**arguments|
+    allow(Legion::LLM).to receive(:chat) do |**arguments|
       @calls << arguments
       if arguments.dig(:caller, :operation).to_s == 'local_verification_repair'
         edits = { edits: [{ path: path, before: statement, after: generation_statement }] }
         { valid: true, data: edits, raw: Legion::JSON.dump(edits), metadata: {
           request_id: "unit-native-generation-#{@calls.size}", routing: { provider: 'unit-provider', model: 'unit-model' },
-          stop: { reason: 'end_turn' }, tokens: { output: 32 }, output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 }
+          stop: { reason: 'end_turn' }, tokens: { output: 32 }
         } }
       else
-        { valid: true, data: { recommendation: review_recommendation, confidence: 1.0, issues: [], explanation: 'Independent review is retained.' } }
+        review_response
       end
     end
   end
@@ -83,6 +83,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
   def sha(value) = Digest::SHA256.hexdigest(value)
   def generation_statement = 'data = input.to_s'
   def example_count = 3
+
+  def review_response
+    body = { recommendation: review_recommendation, confidence: 1.0, issues: [], explanation: 'Independent review is retained.' }
+    Legion::LLM::Inference::Response.build(
+      request_id: "unit-native-review-#{@calls.size}", conversation_id: "unit-native-conversation-#{@calls.size}",
+      message: { content: Legion::JSON.dump(body) },
+      routing: { provider: 'unit-provider', instance: 'unit-instance', model: 'unit-model' },
+      tokens: { output: 32 }, stop: { reason: 'end_turn' }
+    )
+  end
+
+  def repair_request
+    @calls.reverse.find { |call| call.dig(:caller, :operation).to_s == 'local_verification_repair' }
+  end
 
   def pin(request, name, bytes)
     location = File.join(@root, "#{name}.json")
@@ -292,7 +306,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
         expect(metadata).to eq(preview[:rejected_history])
         expect(metadata.except(:projection_sha256)).to eq(reference)
         expect(proposal.dig(:binding, :input_mechanism, :rejected_history)).to eq(metadata)
-        prompt = @calls.last[:messages].last[:content]
+        prompt = repair_request.fetch(:message)
         projection = Legion::JSON.load(prompt).dig(:evidence, :rejected_history)
         expect(projection).to include(source: 'independent_rejected_repair', reference: reference)
         expect(projection.dig(:outcome, :stage)).to eq('specs')
@@ -333,7 +347,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
       expect(metadata.except(:projection_sha256)).to eq(@request[:task_context])
       expect(preview[:task_context]).to eq(metadata)
       expect(proposal.dig(:binding, :input_mechanism, :task_context)).to eq(metadata)
-      projection = Legion::JSON.load(@calls.first[:messages].last[:content]).dig(:evidence, :task_context)
+      projection = Legion::JSON.load(repair_request.fetch(:message)).dig(:evidence, :task_context)
       expect(projection[:excerpt]).to eq(source.lines[2..5].join.chomp)
       expect(sha(Legion::JSON.dump(projection))).to eq(metadata[:projection_sha256])
       expect(Legion::JSON.dump(@calls)).not_to include(sentinel, 'unseen_policy', 'SEALED_SUITE_SENTINEL')

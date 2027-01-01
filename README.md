@@ -5,7 +5,7 @@
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
 Install with `bundle add lex-mind-growth` on Ruby 3.4 or later. Model operations
-use the native helpers in `legion-llm` 0.16.61 or later. The Analyzer runs
+use the public `Legion::LLM` API in `legion-llm` 0.16.41 or later. The Analyzer runs
 standalone. A LegionIO host discovers the extension and supplies its timer and runner
 infrastructure. GAIA remains an optional integration.
 Read-only Analyzer, Monitor and DreamIdeation queries can load without Eval or

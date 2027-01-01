@@ -196,7 +196,8 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
   end
 
   describe 'attempt-keyed recovery and idempotency' do
-    let(:repair) { Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new }
+    let(:router) { double('provider boundary', connected?: true, request: reply) }
+    let(:repair) { Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router) }
     let(:identity) { { kind: 'evaluation', id: 'a' * 64 } }
     let(:path) { 'input.rb' }
     let(:statement) { 'data = input' }
@@ -217,7 +218,6 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
     let(:reply) do
       { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
         metadata: { request_id: 'unit-native-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
-                    output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
                     stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
     end
 
@@ -234,7 +234,6 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
     before do
       editor = Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor }
       stub_const('Legion::Extensions::Codegen::Client', editor)
-      allow(repair).to receive_messages(llm_connected?: true, llm_structured: reply)
       reader = double('authenticated execution reader')
       allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_return(reader)
       allow(reader).to receive(:execution_evidence) do
@@ -251,7 +250,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
     it 'recovers a known reply from the saved receipt without another generator call' do
       first = repair.advance(parent: identity)
       expect(first).to include(success: true, status: :revision_generated)
-      expect(repair).to have_received(:llm_structured).once
+      expect(router).to have_received(:request).once
 
       artifact_path = File.join(@root, first[:artifact])
       File.delete(artifact_path)
@@ -264,7 +263,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
 
       recovered = repair.advance(parent: identity)
       expect(recovered).to include(success: true, status: :revision_generated)
-      expect(repair).to have_received(:llm_structured).once
+      expect(router).to have_received(:request).once
     end
 
     it 'returns held when only the marker exists (crash before receipt)' do
@@ -273,7 +272,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
 
       result = repair.advance(parent: identity)
       expect(result).to include(success: false, reason: :repair_already_attempted)
-      expect(repair).not_to have_received(:llm_structured)
+      expect(router).not_to have_received(:request)
     end
 
     it 'is idempotent when artifact already exists' do
@@ -283,7 +282,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
       second = repair.advance(parent: identity)
       expect(second).to include(success: true, status: :revision_ready)
       expect(second[:generation_id]).to be_a(String)
-      expect(repair).to have_received(:llm_structured).once
+      expect(router).to have_received(:request).once
     end
 
     it 'does not create duplicate artifacts on concurrent reserve attempts' do
@@ -293,8 +292,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
       marker_path = File.join(@root, "repair-attempt-#{identity[:id]}.json")
       expect(File.file?(marker_path)).to be(true)
 
-      second_repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new
-      allow(second_repair).to receive_messages(llm_connected?: true, llm_structured: reply)
+      second_repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       artifact = File.join(@root, "repair-#{identity[:id]}.json")
       receipt = File.join(@root, "repair-receipt-#{identity[:id]}.json")
       FileUtils.rm_f(artifact)
@@ -302,7 +300,7 @@ RSpec.describe 'canonical baseline mismatch and verification recovery' do
 
       result = second_repair.advance(parent: identity)
       expect(result).to include(success: false, reason: :repair_already_attempted)
-      expect(second_repair).not_to have_received(:llm_structured)
+      expect(router).to have_received(:request).once
     end
   end
 

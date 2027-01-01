@@ -67,7 +67,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison, 'G1
   def unit_native_metadata_for(role:)
     { request_id: pair.fetch(role).fetch(:request_id),
       routing: policy[:repair].merge(model_revision: 'unscored-control-1'),
-      output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
       tokens: { output: 32 }, stop: { reason: 'end_turn' } }
   end
 

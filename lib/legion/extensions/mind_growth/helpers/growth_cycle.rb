@@ -399,7 +399,7 @@ module Legion
                 next
               end
               next if Legion::Extensions::MindGrowth::Helpers::SuccessorSettings.review_policy(
-                route: contract[:route], limit: contract.dig(:limits, :output_tokens)
+                route: contract[:route]
               )
 
               readiness[id] = { status: :awaiting_preparation, reason: :unpinned_independent_review }

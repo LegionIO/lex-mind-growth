@@ -70,6 +70,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CanaryPractice do
       fields = schema.dig(:schema, :properties, :edits, :items, :properties)
       reply(fields.key?(:statement_id) ? statement : literal)
     end
+    # Practice examples keep their deterministic response fixture at the
+    # boundary. Production Canary calls the public chat facade directly.
+    allow(Legion::LLM).to receive(:chat) do |message:, system:, schema:, **options|
+      Legion::LLM.structured(messages: [{ role: :user, content: message }], system: system, schema: schema, **options)
+    end
   end
 
   def reply(edit)

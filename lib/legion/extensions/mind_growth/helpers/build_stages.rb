@@ -350,10 +350,8 @@ module Legion
 
           def codegen_options
             configuration = settings
-            limits = configuration.fetch(:canary_limits)
             route = configuration.dig(:local_verification, :enrollment, :route) || {}
-            { provider: route[:provider], instance: route[:instance], model: route[:model], maximum_attempts: 1,
-              max_tokens: limits.fetch(:output_tokens) }
+            { provider: route[:provider], instance: route[:instance], model: route[:model] }.compact
           end
 
           # --- Dependency availability checks ---
