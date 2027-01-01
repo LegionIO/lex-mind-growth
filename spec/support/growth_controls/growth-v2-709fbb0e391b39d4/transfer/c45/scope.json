@@ -1,0 +1,15 @@
+{
+  "case_id": "c45",
+  "source": "operator",
+  "objective": "Repair only C45.call(statuses:, tallies:, **); map :pending to the :evaluating tally, preserve every other bucket and the zero fallback.",
+  "source_path": "c45/source.rb",
+  "source_sha256": "8a41dc2113c5bfa04ccb686a3705abfb9816203dbe3d176eb040bf1ab8b7479e",
+  "files": [
+    {
+      "path": "c45/source.rb",
+      "sha256": "8a41dc2113c5bfa04ccb686a3705abfb9816203dbe3d176eb040bf1ab8b7479e"
+    }
+  ],
+  "module": "C45",
+  "method": "call"
+}

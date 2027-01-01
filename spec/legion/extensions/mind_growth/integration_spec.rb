@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'support/phase_probe'
 require 'tmpdir'
 
 RSpec.describe 'Self-Improvement Pipeline Integration' do
@@ -11,15 +12,15 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   let(:growth) { { autonomous_build: true, base_path: @build_root } }
 
   around do |example|
-    Dir.mktmpdir('mind-growth-integration') do |directory|
+    Dir.mktmpdir('mind-growth-integration', Etc.systmpdir) do |directory|
       @build_root = File.realpath(directory)
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }) { example.run }
     end
   end
 
   before do
-    proposer.instance_variable_set(:@proposal_store, nil)
-    governance.instance_variable_set(:@votes_store, nil)
+    proposer.instance_variable_get(:@proposal_store).set(nil)
+    governance.instance_variable_get(:@votes_store).set(nil)
   end
 
   describe 'autonomous cycle risk gate' do
@@ -94,9 +95,11 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   end
 
   describe 'post-build pipeline' do
+    include_context 'a demonstrated sensory phase'
+
     it 'transitions from passing through wire to activation' do
       prop = proposer.propose_concept(
-        name: 'lex-postbuild-test', category: :safety,
+        name: 'lex-agentic-attention', category: :perception,
         description: 'post-build test', enrich: false
       )
       proposal_id = prop[:proposal][:id]
@@ -106,19 +109,15 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
                                            implementability: 0.95, composability: 0.95 })
 
       proposal = proposer.get_proposal_object(proposal_id)
+      proposal.runner_methods << { name: 'filter_signals' }
       proposal.transition!(:building)
       proposal.transition!(:passing)
 
-      allow(Legion::Extensions::MindGrowth::Runners::Wirer)
-        .to receive(:wire_extension)
-        .and_return({ success: true, extension: proposal.name, phase: :safety })
-      allow(Legion::Extensions::MindGrowth::Runners::IntegrationTester)
-        .to receive(:test_extension_in_tick)
-        .and_return({ success: true, phase: :safety_integration })
-
       result = orchestrator.post_build_pipeline(proposal_id: proposal_id)
-      expect(result).to have_key(:wire)
-      expect(result).to have_key(:integration_test)
+      expect(result).to include(success: true, activated: true, scope: :process)
+      expect(result[:wire]).to include(success: true, phase: :sensory_processing)
+      expect(result[:integration_test]).to include(success: true, phase: :sensory_processing)
+      expect(executions).to eq([:sensory_processing])
 
       proposal = proposer.get_proposal_object(proposal_id)
       expect(proposal.status).to eq(:active)

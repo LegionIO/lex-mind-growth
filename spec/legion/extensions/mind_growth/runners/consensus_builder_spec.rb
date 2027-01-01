@@ -89,6 +89,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::ConsensusBuilder do
           charter_id: charter_id, proposal_id: proposal_id, proposer_agent_id: 'agent-1'
         )
       end
+
+      it 'does not mutate an existing proposal list when the write is refused' do
+        previous = [].freeze
+        stub_workspace_get(key: 'pending_proposals', value: previous)
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put).and_return(success: false)
+        result = consensus_builder.propose_to_swarm(charter_id: charter_id, proposal_id: proposal_id, proposer_agent_id: 'first')
+        expect(result).to include(success: false, reason: :workspace_write_unconfirmed)
+        expect(previous).to be_empty
+      end
     end
 
     context 'when lex-swarm workspace is unavailable' do
@@ -111,6 +120,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::ConsensusBuilder do
         consensus_builder.propose_to_swarm(
           charter_id: charter_id, proposal_id: proposal_id, proposer_agent_id: 'agent-1'
         )
+      end
+
+      it 'propagates a refused governance fallback' do
+        allow(governance).to receive(:submit_proposal).and_return(success: false, error: :not_found)
+        result = consensus_builder.propose_to_swarm(charter_id: charter_id, proposal_id: proposal_id, proposer_agent_id: 'first')
+        expect(result).to include(success: false, error: :not_found)
       end
     end
   end
@@ -162,6 +177,26 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::ConsensusBuilder do
         )
       end
 
+      it 'rejects unconfirmed writes without changing historical ballots' do
+        previous = [{ voter_agent_id: 'first', vote: :reject }].freeze
+        stub_workspace_get(key: "votes:#{proposal_id}", value: previous)
+        allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put).and_return(success: false)
+        result = consensus_builder.vote_in_swarm(charter_id: charter_id, proposal_id: proposal_id, voter_agent_id: 'second', vote: :approve)
+        expect(result).to include(success: false, reason: :workspace_write_unconfirmed)
+        expect(previous.size).to eq(1)
+      end
+
+      it 'ignores repeated deliveries by one reviewer' do
+        votes = Array.new(4) { { voter_agent_id: 'first', vote: :approve } }
+        stub_workspace_get(key: "votes:#{proposal_id}", value: votes)
+        expect(Legion::Extensions::Swarm::Runners::Workspace).not_to receive(:workspace_put)
+        first = consensus_builder.vote_in_swarm(charter_id: charter_id, proposal_id: proposal_id, voter_agent_id: 'first', vote: :approve)
+        expect(first).to include(success: true, duplicate: true)
+        changed = consensus_builder.vote_in_swarm(charter_id: charter_id, proposal_id: proposal_id, voter_agent_id: 'first', vote: :reject)
+        expect(changed).to include(success: false, reason: :already_voted)
+        expect(consensus_builder.tally_swarm_votes(charter_id: charter_id, proposal_id: proposal_id)).to include(total: 1)
+      end
+
       it 'accepts string vote values' do
         result = consensus_builder.vote_in_swarm(
           charter_id: charter_id, proposal_id: proposal_id,
@@ -172,13 +207,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::ConsensusBuilder do
     end
 
     context 'when lex-swarm workspace is unavailable' do
-      it 'still validates the vote and returns result' do
+      it 'does not report a recorded ballot when the workspace is unavailable' do
         result = consensus_builder.vote_in_swarm(
           charter_id: charter_id, proposal_id: proposal_id,
           voter_agent_id: 'agent-1', vote: :approve
         )
-        expect(result[:success]).to be true
-        expect(result[:vote]).to eq(:approve)
+        expect(result).to include(success: false, reason: :swarm_unavailable, vote: :approve)
       end
 
       it 'rejects invalid vote even without workspace' do
@@ -207,6 +241,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::ConsensusBuilder do
         stub_workspace_get(key: "votes:#{proposal_id}", value: [])
         result = consensus_builder.tally_swarm_votes(charter_id: charter_id, proposal_id: proposal_id)
         expect(result[:threshold]).to eq(0.67)
+      end
+
+      it 'applies a live majority threshold and rejects inverted escalation settings' do
+        stub_workspace_get(key: "votes:#{proposal_id}", value: cast_votes(approve_count: 3, reject_count: 1))
+        options = { threshold: 0.85, escalation_threshold: 0.7 }
+        Legion::Settings.with_overlay(extensions: { mind_growth: { consensus: options } }) do
+          tally = consensus_builder.tally_swarm_votes(charter_id: charter_id, proposal_id: proposal_id)
+          expect(tally).to include(threshold: 0.85, consensus: :no_consensus)
+          expect(consensus_builder.resolve_disagreement(charter_id: charter_id, proposal_id: proposal_id)[:resolution]).to eq(:escalated_to_human)
+          options[:escalation_threshold] = 0.9
+          expect { consensus_builder.tally_swarm_votes(charter_id: charter_id, proposal_id: proposal_id) }.to raise_error(ArgumentError, /consensus/)
+        end
       end
 
       it 'returns :no_consensus when no votes cast' do

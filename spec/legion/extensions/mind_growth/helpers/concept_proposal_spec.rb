@@ -101,6 +101,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ConceptProposal do
     it 'sets scores' do
       proposal.evaluate!(passing_scores)
       expect(proposal.scores).to eq(passing_scores)
+      expect(proposal.score_source).to eq(:supplied)
+    end
+
+    it 'preserves direct dimension keywords and rejects forged legacy provenance before changing a score' do
+      proposal.evaluate!(**passing_scores)
+      expect(proposal).to be_passing_evaluation
+      expect { proposal.evaluate!(scores: failing_scores, score_source: :legacy_unknown) }.to raise_error(ArgumentError, /source/)
+      expect(proposal.scores).to eq(passing_scores)
+      expect(proposal.score_source).to eq(:supplied)
     end
 
     it 'sets evaluated_at' do
@@ -179,6 +188,41 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ConceptProposal do
       scores[scores.keys.first] = 0.8
       proposal.evaluate!(scores)
       expect(proposal.auto_approvable?).to be false
+    end
+  end
+
+  describe '.from_h' do
+    let(:high) { Legion::Extensions::MindGrowth::Helpers::Constants::EVALUATION_DIMENSIONS.to_h { |dimension| [dimension, 0.95] } }
+
+    it 'keeps fallback separate from manual approval and rejects inflated fallback scores after a JSON round trip' do
+      proposal.evaluate!(scores: high.transform_values { 0.7 }, score_source: :fallback)
+      proposal.transition!(:approved)
+      payload = Legion::JSON.load(Legion::JSON.dump(proposal.to_h))
+      restored = described_class.from_h(payload.merge(scores: high))
+      expect(restored.status).to eq(:approved)
+      expect(restored.score_source).to eq(:fallback)
+      expect(restored).not_to be_passing_evaluation
+      expect(restored).not_to be_auto_approvable
+    end
+
+    it 'keeps historical scores unattributed and preserves the original automatic gate' do
+      proposal.evaluate!(high)
+      historical = proposal.to_h.except(:score_source)
+      restored = described_class.from_h(historical)
+      expect(restored.score_source).to eq(:legacy_unknown)
+      expect(restored).not_to be_passing_evaluation
+      expect(restored).to be_auto_approvable
+      expect(described_class.from_h(restored.to_h)).to be_auto_approvable
+      lower = described_class.from_h(historical.merge(scores: high.transform_values { 0.899 }))
+      expect(lower.status).to eq(:approved)
+      expect(lower).not_to be_auto_approvable
+    end
+
+    it 'keeps an unrecognized source out of automatic approval even on a second restore' do
+      proposal.evaluate!(high)
+      restored = described_class.from_h(proposal.to_h.merge(score_source: 'invalid'))
+      expect(restored).not_to be_passing_evaluation
+      expect(described_class.from_h(restored.to_h)).not_to be_auto_approvable
     end
   end
 

@@ -1,0 +1,211 @@
+{
+  "checks": [
+    {
+      "id": "c83.a",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-0-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-0-0"
+              ],
+              "must_fix": [
+                "c83-fix-0-0"
+              ]
+            },
+            "limit": 159,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-0-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-0-0"
+              ],
+              "must_fix": [
+                "c83-fix-0-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-0-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-0-1"
+              ],
+              "must_fix": [
+                "c83-fix-0-1"
+              ]
+            },
+            "limit": 162,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-0-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-0-1"
+              ],
+              "must_fix": [
+                "c83-fix-0-1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "c83.b",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-1-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-1-0"
+              ],
+              "must_fix": [
+                "c83-fix-1-0"
+              ]
+            },
+            "limit": 308,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-1-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-1-0"
+              ],
+              "must_fix": [
+                "c83-fix-1-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-1-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-1-1"
+              ],
+              "must_fix": [
+                "c83-fix-1-1"
+              ]
+            },
+            "limit": 311,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-1-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-1-1"
+              ],
+              "must_fix": [
+                "c83-fix-1-1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "c83.c",
+      "vectors": [
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-2-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-2-0"
+              ],
+              "must_fix": [
+                "c83-fix-2-0"
+              ]
+            },
+            "limit": 329,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-2-0",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-2-0"
+              ],
+              "must_fix": [
+                "c83-fix-2-0"
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "context": {
+              "task": "c83-task-2-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "feedback": {
+              "must_keep": [
+                "c83-keep-2-1"
+              ],
+              "must_fix": [
+                "c83-fix-2-1"
+              ]
+            },
+            "limit": 332,
+            "mirror": false
+          },
+          "expected": {
+            "task": {
+              "task": "c83-task-2-1",
+              "body": "\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317\u5317"
+            },
+            "obligations": {
+              "must_keep": [
+                "c83-keep-2-1"
+              ],
+              "must_fix": [
+                "c83-fix-2-1"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

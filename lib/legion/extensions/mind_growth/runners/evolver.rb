@@ -25,6 +25,7 @@ module Legion
             eligible = eligible_extensions(Array(extensions))
             ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(extensions: eligible, evolution: evolution)
             bottom_n = ranked.last(count.nil? ? evolution[:candidate_count] : count)
+            log.debug { "operation=select_for_improvement eligible=#{eligible.size} candidates=#{bottom_n.size}" }
             { success: true, candidates: bottom_n, count: bottom_n.size, total_evaluated: eligible.size }
           end
 
@@ -36,7 +37,8 @@ module Legion
             weaknesses = identify_weaknesses(extension, evolution: evolution)
             suggestions = generate_suggestions(weaknesses)
 
-            suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_available?
+            suggestions = llm_suggestions(name, fitness, weaknesses) || suggestions if llm_connected?
+            log.debug { "operation=propose_improvement extension=#{name} fitness=#{fitness} weaknesses=#{weaknesses.size} suggestions=#{suggestions.size}" }
 
             { success: true, extension_name: name, fitness: fitness,
               weaknesses: weaknesses, suggestions: suggestions }
@@ -45,6 +47,7 @@ module Legion
           def replace_extension(old_name:, new_proposal_id:, **)
             status_store[old_name] = :pruned
             replacement_map[old_name] = new_proposal_id
+            log.info "operation=replace_extension scope=process extension=#{old_name} proposal_id=#{new_proposal_id}"
 
             { success: true, replaced: old_name, replacement_proposal_id: new_proposal_id }
           end
@@ -63,6 +66,10 @@ module Legion
               enrich:      false
             )
 
+            log.debug do
+              "operation=merge_extensions sources=#{name_a},#{name_b} target=#{merged} proposed=#{proposal[:success]} " \
+                "reason=#{proposal[:error] || :proposal_created}"
+            end
             { success: true, merged_proposal: proposal, sources: [name_a, name_b] }
           end
 
@@ -95,6 +102,10 @@ module Legion
                                median: median }
                            end
 
+            log.debug do
+              "operation=evolution_summary extensions=#{ranked.size} improve=#{improvement_candidates.size} " \
+                "prune=#{prune_candidates.size} speciate=#{speciation_candidates.size} mean_fitness=#{distribution[:mean]}"
+            end
             { success:                true,
               improvement_candidates: improvement_candidates,
               prune_candidates:       prune_candidates,

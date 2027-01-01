@@ -1,0 +1,12 @@
+{
+  "good": {
+    "line": 257,
+    "original": "feedback = bounded_verification_feedback(proof: proof)",
+    "code": "feedback = bounded_verification_feedback(proof: proof).merge(obligations: (proof.dig(:scope, :public_obligations) || {}).slice(*proof.dig(:execution, :stages, :specs, :evidence, :examples).filter_map { |row| row[:id].to_sym if %w[failed passed].include?(row[:status]) }))"
+  },
+  "wrong": {
+    "line": 257,
+    "original": "feedback = bounded_verification_feedback(proof: proof)",
+    "code": "feedback = bounded_verification_feedback(proof: proof).merge(obligations: { banana: 'banana' })"
+  }
+}

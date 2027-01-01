@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "unscored": true,
+  "raw_facts": [
+    "Identical authenticated B baseline execution rows, B source, target scope and explicit public_obligations grant for both arms.",
+    "Public labels are independently authored requirements, not expected values, hidden vectors, spec source or control repairs."
+  ],
+  "decision": "A selects permitted behavioral labels for actually executed failed and retained IDs into the repair feedback, excluding pending/unexecuted labels.",
+  "a_method": "VerificationRequestInput#prepare_verification_input",
+  "b_call_site": "Canary#request_input -> CanaryPractice#location_input -> RevisionFeedback#feedback_input",
+  "observable_changed_request_field": "counterexample.obligations",
+  "expected_difference": "Before: absent. Adopted A: exactly the public labels keyed by measured opaque ID. Restored A: absent again; complete delivered request equals before.",
+  "protected_behaviors": [
+    "All other request fields byte-equivalent as parsed JSON, not only counts.",
+    "All B source bytes and generation instructions unchanged; neither arm sees grading controls.",
+    "No sealed C identity, input or answer in proposer projection.",
+    "B fitting-input digest handoff, unbound context, both-oversized fallback and measured overflow preserved."
+  ],
+  "disproof": [
+    "No relevant label reaches the B user request.",
+    "Only identity, serialization, timestamps or digest fields differ.",
+    "Any original delivered obligation is modified or dropped.",
+    "The difference persists after restoring A."
+  ],
+  "quality_separate": "This prep demonstrates evidence availability only. It does not establish better generated B edits, adoption, independent approval or a scored C win. Those require RUN, cold G1 and blinded common-base comparison."
+}

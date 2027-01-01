@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Dashboard
+          extend Legion::Logging::Helper
+
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
@@ -14,6 +18,7 @@ module Legion
             count = Array(extensions).size
             today = Time.now.utc.strftime('%Y-%m-%d')
             series = [{ date: today, count: count }]
+            log.debug { "operation=extension_timeline date=#{today} extensions=#{count} range_days=#{days}" }
 
             { success: true, series: series, range_days: days }
           end
@@ -27,6 +32,7 @@ module Legion
               dist[cat] = (dist[cat] || 0) + 1
             end
 
+            log.debug { "operation=category_distribution extensions=#{exts.size} categories=#{dist.size}" }
             { success: true, distribution: dist, total: exts.size }
           end
 
@@ -38,22 +44,25 @@ module Legion
             approved = by_status[:approved].to_i
             rejected = by_status[:rejected].to_i
             built    = (by_status[:passing].to_i + by_status[:wired].to_i + by_status[:active].to_i)
-            failed   = by_status[:build_failed].to_i
+            unavailable = stats[:unavailable_builds].to_i
+            failed = by_status[:build_failed].to_i - unavailable
 
             attempted    = built + failed
             success_rate = attempted.positive? ? (built.to_f / attempted).round(3) : 0.0
 
             evaluated = approved + rejected
             approval_rate = evaluated.positive? ? (approved.to_f / evaluated).round(3) : 0.0
+            log.debug { "operation=build_metrics proposals=#{total} approved=#{approved} rejected=#{rejected} built=#{built} failed=#{failed}" }
 
-            { success:         true,
-              total_proposals: total,
-              approved:        approved,
-              rejected:        rejected,
-              built:           built,
-              failed:          failed,
-              success_rate:    success_rate,
-              approval_rate:   approval_rate }
+            { success:            true,
+              total_proposals:    total,
+              approved:           approved,
+              rejected:           rejected,
+              built:              built,
+              failed:             failed,
+              unavailable_builds: unavailable,
+              success_rate:       success_rate,
+              approval_rate:      approval_rate }
           end
 
           def top_extensions(extensions:, limit: 10, **)
@@ -65,6 +74,7 @@ module Legion
                 fitness:          e[:fitness] }
             end
 
+            log.debug { "operation=top_extensions ranked=#{ranked.size} limit=#{limit} returned=#{top.size}" }
             { success: true, top: top, limit: limit }
           end
 
@@ -77,16 +87,19 @@ module Legion
                 fitness:          e[:fitness] }
             end
 
+            log.debug { "operation=bottom_extensions ranked=#{ranked.size} limit=#{limit} returned=#{bottom.size}" }
             { success: true, bottom: bottom, limit: limit }
           end
 
           def recent_proposals(limit: 10, **)
             result = Runners::Proposer.list_proposals(limit: limit)
+            log.debug { "operation=recent_proposals limit=#{limit} returned=#{result[:count]}" }
             { success: true, proposals: result[:proposals], count: result[:count] }
           end
 
           def full_dashboard(extensions:, **)
             exts = Array(extensions)
+            log.debug { "operation=full_dashboard extensions=#{exts.size}" }
 
             { success:               true,
               category_distribution: category_distribution(extensions: exts)[:distribution],

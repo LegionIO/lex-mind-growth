@@ -5,7 +5,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::RiskAssessor do
 
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
-  before { proposer.instance_variable_set(:@proposal_store, nil) }
+  before { proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   def create_proposal(name: 'lex-risk-test', category: :cognition, helpers: [], runner_methods: [])
     result = proposer.propose_concept(name: name, category: category, description: 'risk test', enrich: false)
@@ -292,7 +292,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::RiskAssessor do
   # ─── risk_summary ─────────────────────────────────────────────────────────
 
   describe '.risk_summary' do
-    before { proposer.instance_variable_set(:@proposal_store, nil) }
+    before { proposer.instance_variable_get(:@proposal_store).set(nil) }
 
     it 'returns success: true' do
       result = risk_assessor.risk_summary

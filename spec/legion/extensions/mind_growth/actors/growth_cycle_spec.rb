@@ -24,9 +24,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
     end
   end
 
-  describe '#runner_function' do
+  describe '#function' do
     it 'returns run_growth_cycle' do
-      expect(actor.runner_function).to eq('run_growth_cycle')
+      expect(actor.function).to eq(:run_growth_cycle)
     end
   end
 
@@ -61,6 +61,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
     it 'returns false when neither codegen nor exec is loaded' do
       hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
       hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+      expect(actor.log).to receive(:warn).with(a_string_including('enabled=false', 'reason=missing_codegen_and_exec'))
       expect(actor.enabled?).to be_falsey
     end
 
@@ -83,14 +84,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
   end
 
   describe '#use_runner?' do
-    it 'returns false' do
-      expect(actor.use_runner?).to be false
+    it 'runs through the host runner' do
+      expect(actor.use_runner?).to be true
     end
   end
 
   describe '#check_subtask?' do
-    it 'returns true' do
-      expect(actor.check_subtask?).to be true
+    it 'does not start a recursive task chain' do
+      expect(actor.check_subtask?).to be false
     end
   end
 

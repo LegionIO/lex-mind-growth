@@ -81,8 +81,9 @@ module Legion
             end
 
             def score_withheld(state:, hit:, required:)
-              # Compaction can remove the misses that originally started the pause.
-              if state[:evaluated].zero? && state[:withheld].zero?
+              # The first withheld trial proves a pause even if only some
+              # triggering misses expired. Late trials cannot reopen a recovery.
+              if state[:mode] == :eligible && state[:withheld].zero?
                 state[:mode] = :shadow
                 state[:reason] = :revalidating
               end

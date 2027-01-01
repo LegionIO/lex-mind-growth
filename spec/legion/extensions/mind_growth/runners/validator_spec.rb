@@ -4,7 +4,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Validator do
   subject(:validator) { described_class }
 
   # Reset proposer store before each example
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   let(:proposal_id) do
     result = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(

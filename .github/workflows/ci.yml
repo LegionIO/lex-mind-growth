@@ -10,12 +10,100 @@ on:
 jobs:
   ci:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
+    with:
+      run-rspec: false
+      # The sealed transfer contract requires Seatbelt on every Ruby version.
+      runner: macos-15-intel
+      companion-gems: &growth-gems >-
+        {
+          "legion-llm":{"repository":"LegionIO/legion-llm","ref":"f6ee5e4f1392320dd608c50ad68a7ec48ad466f1"},
+          "lex-coldstart":{"repository":"LegionIO/lex-coldstart","ref":"4d5e5ecffec149651ed394183fcebfead7e2d67f"},
+          "lex-agentic-self":{"repository":"LegionIO/lex-agentic-self","ref":"192810aaa9490ff76dfd19798fdc632b122aa1c7"},
+          "lex-codegen":{"repository":"LegionIO/lex-codegen","ref":"b026884941d78b5805d48f7a668a923cb05f1467"},
+          "lex-factory":{"repository":"LegionIO/lex-factory","ref":"44538d630de74d6787aa25b7a5b9f5a572ea9b29"}
+        }
+
+  rspec:
+    # Both full matrices run two 69-execution panels and cold cross-trial handoffs.
+    name: ci / RSpec (Ruby ${{ matrix.ruby }})
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    continue-on-error: ${{ contains(fromJSON('["4.0.10", "4.1"]'), matrix.ruby) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.4', '4.0', '4.0.10', '4.1']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out growth companions
+        uses: LegionIO/.github/actions/companion-gems@ef14bb68db4bc530509f5c31b1de364a5575a16b
+        with:
+          repositories: *growth-gems
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ fromJSON('{"4.0":"4.0.5","4.1":"4.1.0-preview2"}')[matrix.ruby] || matrix.ruby }}
+          bundler-cache: false
+      - name: Install declared gems outside the protected controller tree
+        run: |
+          bundle config set --local path "$RUNNER_TEMP/growth-bundle"
+          bundle install --jobs 4
+      - name: Run full suite with native transfer isolation
+        run: |
+          test -x /usr/bin/sandbox-exec
+          mkdir -p tmp
+          bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_stdout.txt 2> tmp/rspec_stderr.txt
+      - name: Retain matrix suite reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: growth-ruby-${{ matrix.ruby }}
+          path: |
+            tmp/rspec_*.txt
+            tmp/rspec_results.json
+
+  native-isolation:
+    name: Native isolation (Ruby ${{ matrix.ruby }})
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.4', '4.0']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out growth companions
+        uses: LegionIO/.github/actions/companion-gems@ef14bb68db4bc530509f5c31b1de364a5575a16b
+        with:
+          repositories: *growth-gems
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: false
+      - name: Install declared gems outside the protected controller tree
+        run: |
+          bundle config set --local path "$RUNNER_TEMP/growth-bundle"
+          bundle install --jobs 4
+      - name: Run full suite with native transfer isolation
+        run: |
+          test -x /usr/bin/sandbox-exec
+          mkdir -p tmp
+          bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_stdout.txt 2> tmp/rspec_stderr.txt
+      - name: Retain native suite reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-growth-ruby-${{ matrix.ruby }}
+          path: |
+            tmp/rspec_*.txt
+            tmp/rspec_results.json
 
   excluded-files:
     uses: LegionIO/.github/.github/workflows/excluded-files.yml@main
 
   security:
     uses: LegionIO/.github/.github/workflows/security-scan.yml@main
+    with:
+      companion-gems: *growth-gems
 
   version-changelog:
     uses: LegionIO/.github/.github/workflows/version-changelog.yml@main
@@ -28,7 +116,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/stale.yml@main
 
   release:
-    needs: [ci, excluded-files]
+    needs: [ci, rspec, native-isolation, excluded-files]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: LegionIO/.github/.github/workflows/release.yml@main
     secrets:

@@ -117,6 +117,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
   end
 
   describe '#build_queue' do
+    it 'keeps unscored and fallback approvals available without ranking them above measured work' do
+      proposal.review!(decision: :approved)
+      fallback = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
+        name: 'lex-other', module_name: 'Other', category: :memory, description: 'Other'
+      )
+      fallback.evaluate!(scores: approved_proposal.scores.transform_values { 0.85 }, score_source: :fallback)
+      store.store(proposal)
+      store.store(fallback)
+      store.store(approved_proposal)
+      expect(store.build_queue).to eq([approved_proposal, proposal, fallback])
+    end
+
     it 'returns approved proposals sorted by average score descending' do
       p1 = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.new(
         name: 'lex-low', module_name: 'Low', category: :memory, description: 'low'
@@ -177,6 +189,67 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
     end
   end
 
+  describe '#clear_persisted!' do
+    let(:cache) { Concurrent::Map.new }
+    let(:records) { Legion::Extensions::MindGrowth::Helpers::ProposalPersistence.new }
+
+    before do
+      allow(Legion::Cache).to receive(:connected?).and_return(true)
+      allow(Legion::Cache).to receive(:get) { |key| cache[key] }
+      allow(Legion::Cache).to receive(:set) { |key, value, **| cache[key] = value }
+      allow(Legion::Cache).to receive(:delete) { |key, **| cache.delete(key) }
+    end
+
+    it 'uses local IDs after the cache evicts its index, without claiming a complete reset' do
+      expect(store.store(proposal)).to be(true)
+      records.cache_delete(':index')
+      expect(described_class.new.clear_persisted!).to be(false)
+      expect(records.load_proposal(proposal.id)).not_to be_nil
+
+      expect(store.clear_persisted!).to be(false)
+      expect(store.all).to be_empty
+      expect(records.load_proposal(proposal.id)).to be_nil
+    end
+
+    it 'leaves persisted records alone when only local state is cleared' do
+      store.store(proposal)
+      store.clear
+      expect(described_class.new.all.map(&:id)).to eq([proposal.id])
+    end
+
+    [false, true].each do |replacement|
+      it "retains a concurrent write to a #{replacement ? 'previous' : 'new'} ID through another store" do
+        store.store(proposal)
+        other = described_class.new(rehydrate: false)
+        saved = proposal.to_h.merge(description: 'Submitted during reset')
+        saved[:id] = 'new-proposal' unless replacement
+        version = Legion::Extensions::MindGrowth::Helpers::ConceptProposal.from_h(saved)
+        started = Queue.new
+        release = Queue.new
+        allow(Legion::Cache).to receive(:delete) do |key, **|
+          if key.end_with?(proposal.id)
+            started << true
+            raise 'reset timed out' unless release.pop(timeout: 5)
+          end
+          cache.delete(key)
+        end
+
+        reset = Thread.new { store.clear_persisted! }
+        begin
+          expect(started.pop(timeout: 2)).to be(true)
+          expect(store.all).to be_empty
+          expect(other.store(version)).to be(false)
+          expect(other.get(version.id)).to equal(version)
+        ensure
+          release << true
+          reset.value
+        end
+        expect(described_class.new.all.map(&:description)).to eq([version.description])
+        expect(records.load_proposal(version.id)[:description]).to eq(version.description)
+      end
+    end
+  end
+
   describe 'configured proposal capacity' do
     let(:limits) { { capacity: 3 } }
 
@@ -226,6 +299,43 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ProposalStore do
   end
 
   describe 'thread safety' do
+    it 'publishes reads and a second write while the first cache write is paused, then restores both records' do
+      persistence_class = Legion::Extensions::MindGrowth::Helpers::ProposalPersistence
+      persistence = persistence_class.new
+      allow(persistence_class).to receive(:new).and_return(persistence)
+      allow(persistence).to receive(:cache_connected?).and_return(true)
+      cache = {}
+      started = Queue.new
+      release = Queue.new
+      first = proposal
+      second = approved_proposal
+      allow(persistence).to receive(:cache_get) { |key| cache[key] }
+      allow(persistence).to receive(:cache_set) do |key, value, **|
+        if key.end_with?(first.id)
+          started << true
+          raise 'cache write not released' unless release.pop(timeout: 5)
+        end
+        cache[key] = value
+      end
+
+      catalog = described_class.new(rehydrate: false)
+      writer = Thread.new { catalog.store(first) }
+      begin
+        expect(started.pop(timeout: 2)).to be(true)
+        reader = Thread.new do
+          catalog.store(second)
+          [catalog.get(first.id), catalog.approved, catalog.stats[:total]]
+        end
+        expect(reader.join(2)).to be(reader)
+        expect(reader.value).to eq([first, [second], 2])
+      ensure
+        release << true
+        writer.value
+        reader&.value
+      end
+      expect(described_class.new.all.map(&:id)).to contain_exactly(first.id, second.id)
+    end
+
     it 'handles concurrent stores without error' do
       threads = Array.new(10) do |i|
         Thread.new do

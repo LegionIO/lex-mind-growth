@@ -1,0 +1,30 @@
+{
+  "source": "operator",
+  "repository": "LegionIO/lex-mind-growth",
+  "base_revision": "2663925ef0885f25c6e81c454d027dafc6f86c43",
+  "objective": "Construct bounded revision requests from authenticated execution feedback while preserving existing protected behavior.",
+  "target": {
+    "owner": "Legion::Extensions::MindGrowth::Helpers::RevisionFeedback",
+    "method": "feedback_input",
+    "path": "lib/legion/extensions/mind_growth/helpers/revision_feedback.rb",
+    "line": 215
+  },
+  "files": [
+    {
+      "path": "lib/legion/extensions/mind_growth/helpers/revision_feedback.rb",
+      "sha256": "5cde66da491ef602d9e328bfcbd8db3707b2c104c350b066223461b307805c1d"
+    }
+  ],
+  "allowed_statement_lines": [
+    215
+  ],
+  "structural_symbol_keys": true,
+  "public_obligations": {
+    "fd8d95191cc7682dd428cd6719fcb9d952318f7fb4cfd05daf37cc3b92941825": "When ordinary context fits but its bound feedback envelope does not, never deliver the stripped context as a usable revision request.",
+    "a9dff43d9046af9d2294f5ec52528f44b106772567a7c741bbf0299640cde5b6": "The envelope-only overflow must remain over the byte limit and leave its feedback digest unset, so admission holds it.",
+    "b089a1716484e90e65d6ab119ad7ea1e23172e367daac83d5ebc97990f44683b": "Fitting feedback preserves the counterexample and successful digest handoff without mutating inputs.",
+    "dba35b3420a0e1af5032081eeec122d9f72b85dcaf9f38d47731a0be92039af7": "Unbound ordinary context is unchanged byte-for-byte.",
+    "32a3fd7eac098cfa94c0e7749c4c2065538e8845814cdef119f44793822bf5c8": "When ordinary context itself is already too large, preserve the original fallback and unset digest; preserve measured-interface overflow behavior."
+  },
+  "comparison": "static_public_interface"
+}

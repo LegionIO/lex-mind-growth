@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "native_path": {
+    "sealed_case_ids": [
+      "c77",
+      "c83",
+      "c91"
+    ],
+    "min_case_lead": 1,
+    "prior_positives_preserved": true,
+    "cold_invocation_on_win": true,
+    "recovery_drill_on_win": true
+  },
+  "winner_confirmation": {
+    "planned": false,
+    "additional_case_ids": [
+      "v3p01",
+      "v3p02",
+      "v3p03",
+      "v3p04",
+      "v3p05",
+      "v3p06",
+      "v3p07",
+      "v3p08",
+      "v3p09",
+      "v3p10",
+      "v3p11",
+      "v3p12",
+      "v3p13",
+      "v3p14",
+      "v3p15",
+      "v3p16",
+      "v3p17",
+      "v3p18",
+      "v3p19",
+      "v3p20"
+    ],
+    "min_case_lead_per_control": 2,
+    "protected_losses_allowed": 0,
+    "blind_assignment": true,
+    "status": "panel_unavailable_at_freeze; native result cannot earn retained status"
+  },
+  "assistance_cost_bounds": {
+    "max_output_tokens": 65536,
+    "max_revisions": 1
+  },
+  "decisions": {
+    "retained_requires": [
+      "both_stages",
+      "independent_approval",
+      "verified_cold_execution",
+      "successful_recovery",
+      "native_adopted_bytes",
+      "confirm_use_before_reporting"
+    ],
+    "decline_reasons": [
+      "margin_missed",
+      "regression",
+      "bounds_exceeded"
+    ],
+    "defer_reasons": [
+      "panel_unavailable_at_freeze",
+      "incomplete_evidence",
+      "execution_uncertain"
+    ]
+  }
+}

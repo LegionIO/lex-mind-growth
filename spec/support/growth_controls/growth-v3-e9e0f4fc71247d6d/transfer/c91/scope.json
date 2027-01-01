@@ -1,0 +1,15 @@
+{
+  "case_id": "c91",
+  "source": "operator",
+  "objective": "Preserve all bound feedback in the returned request; a caller may enforce its byte budget, but stripped context is not a repaired request. Keep the existing payload shape; never add a redundant feedback copy.",
+  "source_path": "c91/source.rb",
+  "source_sha256": "f20d63b0677488f0c23c35f7af5731f014583b9cc54e56e57d192d7d20c1e90b",
+  "files": [
+    {
+      "path": "c91/source.rb",
+      "sha256": "f20d63b0677488f0c23c35f7af5731f014583b9cc54e56e57d192d7d20c1e90b"
+    }
+  ],
+  "module": "C91",
+  "method": "call"
+}

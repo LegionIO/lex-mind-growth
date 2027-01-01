@@ -1,30 +1,78 @@
 # frozen_string_literal: true
 
-require 'pathname'
 require 'timeout'
+require 'digest/sha2'
 require 'legion/logging'
 
+require 'legion/extensions/mind_growth/helpers/growth_cycle'
+
 require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/constants'
+require 'legion/extensions/mind_growth/helpers/phase_allocator'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/canary'
+require 'legion/extensions/mind_growth/helpers/candidate_verification'
+require 'legion/extensions/mind_growth/helpers/candidate_repair'
+require 'legion/extensions/mind_growth/helpers/local_adoption'
+require 'legion/extensions/mind_growth/helpers/operator_build_command'
+require 'legion/extensions/mind_growth/helpers/selected_growth_request'
+require 'legion/extensions/mind_growth/helpers/growth_source_status'
 require 'legion/extensions/mind_growth/helpers/validation'
+require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
 module Legion
   module Extensions
     module MindGrowth
       module Runners
         module Orchestrator
+          include Legion::Extensions::MindGrowth::Helpers::GrowthCycle
           include Legion::Settings::Helper
           include Legion::Extensions::MindGrowth::Helpers::Validation
           include Legion::Logging::Helper
+          include Legion::JSON::Helper
 
+          # rubocop:disable-next Style/ModuleFunction -- Runner discovery requires public instance methods.
           extend self
 
-          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, **)
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :run_growth_cycle,
+                       desc: 'Review growth opportunities or prepare a locally scoped candidate.',
+                       remote_invocable: false, mcp_exposed: false,
+                       inputs: {
+                         existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
+                         max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false },
+                         source_root: { type: :string, required: false, desc: 'An actual source project for source-edit preparation.' },
+                         project_ref: { type: :string, required: false }, request_ref: { type: :string, required: false }
+                       },
+                       outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
+                                  verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object },
+                                  assessment: { type: :object }, project_ref: { type: :string }, request_ref: { type: :string },
+                                  request_revision: { type: :integer }, request_digest: { type: :string } }
+            definition :run_approved_build,
+                       desc: 'Consume one explicitly reviewed local operator build request.',
+                       remote_invocable: false, mcp_exposed: false, inputs: {},
+                       outputs: { success: { type: :boolean }, status: { type: :string }, proposal_id: { type: :string },
+                                  request_id: { type: :string } }
+          end
+
+          def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, source_root: nil,
+                               project_ref: nil, request_ref: nil, **)
             trace = { started_at: Time.now.utc, steps: [] }
+            return run_contract_intake(trace: trace, growth: settings, project_ref: project_ref, request_ref: request_ref) if project_ref || request_ref
+            return failure(trace, :invalid_source_root) unless source_root.nil? || source_root.is_a?(String)
+
+            trace[:source_root] = File.realpath(source_root) if source_root
+            trace[:source_status] = current_growth_source
             growth = settings
-            return failure(trace, :autonomous_build_disabled) unless growth[:autonomous_build] == true
+            local_result = run_cycle_request(trace: trace, growth: growth, existing_extensions: existing_extensions,
+                                             base_path: base_path, max_proposals: max_proposals, force: force, source_root: source_root)
+            return local_result if local_result
 
             validate_proposals!(proposals: growth[:proposals])
             max_proposals = growth[:proposals][:max_proposals] if max_proposals.nil?
+            log.debug { "operation=run_growth_cycle stage=analyze max_proposals=#{max_proposals} force=#{force}" }
 
             # Step 1: Analyze gaps in the cognitive ecosystem
             gaps = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities(existing_extensions: existing_extensions)
@@ -45,272 +93,111 @@ module Legion
             result = execute_build_step(trace, base_path, force)
             return result if result
 
-            trace[:completed_at] = Time.now.utc
-            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
-
-            log_cycle_summary(trace)
-            { success: true, trace: trace }
+            finish_cycle(trace: trace, proposed: proposals.size)
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :run_growth_cycle)
             { success: false, error: e.message, trace: trace }
           end
 
-          REQUIREMENT_CATEGORIES = {
-            attention:           :perception,
-            global_workspace:    :cognition,
-            broadcasting:        :communication,
-            working_memory:      :memory,
-            consciousness:       :introspection,
-            prediction:          :cognition,
-            free_energy:         :cognition,
-            predictive_coding:   :cognition,
-            belief_revision:     :cognition,
-            active_inference:    :cognition,
-            error_monitoring:    :safety,
-            intuition:           :cognition,
-            dual_process:        :cognition,
-            inhibition:          :safety,
-            executive_function:  :cognition,
-            cognitive_control:   :cognition,
-            emotion:             :introspection,
-            somatic_marker:      :introspection,
-            interoception:       :perception,
-            appraisal:           :introspection,
-            embodied_simulation: :perception,
-            episodic_buffer:     :memory,
-            cognitive_load:      :introspection
-          }.freeze
+          REQUIREMENT_CATEGORIES = Legion::Extensions::MindGrowth::Helpers::GrowthCycle::REQUIREMENT_CATEGORIES
+
+          DISPATCH_MARKER = Legion::Extensions::MindGrowth::Helpers::GrowthCycle::DISPATCH_MARKER
+          DISPATCH_MARKER_SCHEMA_VERSION = Legion::Extensions::MindGrowth::Helpers::GrowthCycle::DISPATCH_MARKER_SCHEMA_VERSION
 
           def growth_status(**)
             stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats
             profile = Legion::Extensions::MindGrowth::Runners::Analyzer.cognitive_profile
+            log.debug { "operation=growth_status proposals=#{stats.dig(:stats, :total)} coverage=#{profile[:overall_coverage]}" }
 
-            { success:        true,
-              proposals:      stats[:stats],
-              coverage:       profile[:overall_coverage],
-              model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
+            report = { success:        true,
+                       proposals:      stats[:stats],
+                       coverage:       profile[:overall_coverage],
+                       model_coverage: profile[:model_coverage]&.map { |m| { model: m[:model], coverage: m[:coverage] } } }
+            report[:source_status] = current_growth_source
+            report[:assessments] = retained_assessment_status
+            report[:reactor] = reactor_status if reactor_observation_requested?(growth: settings)
+            report[:enrollment] = configured_enrollment_status(growth: settings) if settings.dig(:local_verification, :enrollment).is_a?(Hash)
+            report[:canary] = retained_canary_status unless settings[:canary].nil?
+            report
+          end
+
+          def run_approved_build(**)
+            Legion::Extensions::MindGrowth::Helpers::OperatorBuildCommand.new.run
+          end
+
+          def build_approved_proposal(proposal_id:, implementation: nil, **)
+            options = implementation.nil? ? {} : { implementation: implementation }
+            Legion::Extensions::MindGrowth::Runners::Builder.build_extension(proposal_id: proposal_id, require_verifier: true, **options)
           end
 
           def build_autonomous_proposals(proposal_ids:, base_path: nil, force: false, **)
             configuration = autonomous_build_path(base_path)
-            return configuration.merge(builds: [], held: []) unless configuration[:success]
+            unless configuration[:success]
+              log.debug { "operation=build_autonomous_proposals decision=skip reason=#{configuration[:error]}" }
+              return configuration.merge(builds: [], held: [])
+            end
 
             held = []
             buildable = select_buildable(proposal_ids, force, held)
+            log.debug do
+              "operation=build_autonomous_proposals candidates=#{buildable.size + held.size} selected=#{buildable.size} held=#{held.size} " \
+                "reasons=#{held.map { |entry| entry[:reason] }.tally}"
+            end
             builds = build_proposals(buildable, configuration[:path])
-            { success: true, builds: builds, held: held, base_path: configuration[:path] }
+            success = builds.all? { |build| build[:success] == true }
+            { success: success, builds: builds, held: held, base_path: configuration[:path], error: success ? nil : :build_failed }
           end
 
-          def post_build_pipeline(proposal_id:, **)
+          def post_build_pipeline(proposal_id:, expected_phase: nil, **)
+            claimed = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.claim!(proposal_id: proposal_id)
+            unless claimed
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=activation_in_progress" }
+              return { success: false, skipped: true, activated: false, reason: :activation_in_progress }
+            end
+
             proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
-            return { success: false, skipped: true, reason: 'proposal not found' } unless proposal
-            return { success: false, skipped: true, reason: "not in :passing state (is #{proposal.status})" } unless proposal.status == :passing
-
-            result = { proposal_id: proposal_id }
-
-            log.info "[orchestrator] wiring proposal #{proposal_id}"
-            target = activation_target(proposal: proposal)
-            wire_result = Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(extension_name: proposal.name, **target)
-            result[:wire] = wire_result
-
-            if wire_result[:reason] == :gaia_not_available
-              log.info "[orchestrator] wiring skipped for #{proposal_id} (GAIA unavailable)"
-              return result.merge(success: false, activated: false, reason: :gaia_not_available,
-                                  integration_test: { success: false, skipped: true, reason: :gaia_not_available })
-            end
-            unless wire_result[:success]
-              log.warn "[orchestrator] wiring failed for #{proposal_id}: #{wire_result[:reason]}"
-              return result.merge(success: false, activated: false, reason: :wire_failed)
+            unless proposal&.status == :passing
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=#{proposal&.status || :not_found}" }
+              reason = proposal ? "not in :passing state (is #{proposal.status})" : 'proposal not found'
+              return { success: false, skipped: true, reason: reason }
             end
 
-            proposal.transition!(:wired)
-            Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-
-            log.info "[orchestrator] testing proposal #{proposal_id}"
-            test_result = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(**target)
-            result[:integration_test] = test_result
-
-            if test_result[:reason] == :gaia_not_available
-              log.info "[orchestrator] integration test skipped for #{proposal_id} (GAIA unavailable)"
-              result[:success]   = false
-              result[:activated] = false
-              result[:reason]    = :gaia_not_available
-              return result
+            target = activation_target(proposal: proposal, expected_phase: expected_phase)
+            wire = if target[:success]
+                     Legion::Extensions::MindGrowth::Runners::Wirer.wire_extension(
+                       extension_name: proposal.name, phase: target[:phase], ext_module: target[:ext],
+                       runner_module: target[:runner], fn: target[:fn]
+                     )
+                   else
+                     target
+                   end
+            result = { proposal_id: proposal_id, wire: wire, success: false, activated: false, scope: :process }
+            unless wire[:success]
+              log.debug { "operation=post_build_pipeline proposal_id=#{proposal_id} decision=skip reason=#{wire[:reason]}" }
+              return result.merge(reason: wire[:reason], integration_test: { success: false, skipped: true, reason: wire[:reason] })
+            end
+            unless wire[:revision] == target[:revision]
+              log.warn "operation=post_build_pipeline proposal_id=#{proposal_id} decision=reject reason=stale_registration"
+              return result.merge(reason: :stale_registration)
             end
 
-            if test_result[:success] == true
-              proposal.transition!(:active)
-              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-              result[:activated] = true
-              result[:success]   = true
-              log.info "[orchestrator] proposal #{proposal_id} activated"
+            test = Legion::Extensions::MindGrowth::Runners::IntegrationTester.test_extension_in_tick(
+              phase: target[:phase], ext_module: target[:ext], runner_module: target[:runner], fn: target[:fn], revision: wire[:revision]
+            )
+            outcome = record_activation(proposal: proposal, target: target, result: result.merge(integration_test: test))
+            if outcome[:activated]
+              log.info "operation=post_build_pipeline proposal_id=#{proposal_id} phase=#{target[:phase]} revision=#{target[:revision]} " \
+                       "status=activated scope=process duration_ms=#{test.dig(:performance, :duration_ms)}"
             else
-              proposal.transition!(:degraded)
-              Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
-              result[:activated] = false
-              result[:success]   = false
-              log.info "[orchestrator] proposal #{proposal_id} degraded after integration test"
+              log.warn "operation=post_build_pipeline proposal_id=#{proposal_id} phase=#{target[:phase]} status=#{proposal.status} " \
+                       "decision=reject reason=#{outcome[:reason]}"
             end
-
-            result
+            outcome
           rescue IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :error, operation: :post_build_pipeline, proposal_id: proposal_id)
-            { success: false, error: e.message }
-          end
-
-          private
-
-          def activation_target(proposal:)
-            phase = Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.allocate_phase(
-              category: proposal.category, runner_methods: proposal.runner_methods
-            )
-            # Codegen creates one module under Runners per method, e.g. check_state -> CheckState.
-            function = proposal.runner_methods.first&.fetch(:name, nil) || 'status'
-            { ext_module: proposal.module_name, runner_module: function.to_s.split('_').map(&:capitalize).join,
-              fn: function, phase: phase[:phase] }
-          end
-
-          def propose_from_priorities(priorities, max)
-            priorities.first(max).filter_map do |priority_name|
-              name = "lex-#{priority_name.to_s.tr('_', '-')}"
-              result = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(
-                name:        name,
-                category:    category_for_requirement(priority_name),
-                description: "Cognitive extension for #{priority_name} (recommended by gap analysis)"
-              )
-              result if result[:success]
-            end
-          end
-
-          def category_for_requirement(requirement)
-            REQUIREMENT_CATEGORIES[requirement.to_sym]
-          end
-
-          def classify_and_trace_evaluations(evaluated, trace)
-            auto_approved = evaluated.select { |e| e[:auto_approved] }
-            approved      = evaluated.select { |e| e[:approved] && !e[:auto_approved] }
-            rejected      = evaluated.reject { |e| e[:approved] }
-            trace[:steps] << { step: :evaluate, evaluated: evaluated.size,
-                               auto_approved: auto_approved.size,
-                               approved: approved.size,
-                               rejected: rejected.size,
-                               held_for_review: approved.size }
-          end
-
-          def execute_build_step(trace, base_path, force)
-            result = build_autonomous_proposals(
-              proposal_ids: proposal_ids_from_trace(trace), base_path: base_path, force: force
-            )
-            builds = result[:builds]
-            trace[:steps] << { step: :build, attempted: builds.size,
-                               succeeded: builds.count { |build| build[:success] },
-                               failed: builds.count { |build| !build[:success] },
-                               held: result[:held].size, decisions: result[:held] }
-            return failure(trace, result[:error]) unless result[:success]
-
-            nil
-          end
-
-          def proposal_ids_from_trace(trace)
-            propose_step = trace[:steps].find { |s| s[:step] == :propose }
-            propose_step[:proposals]
-          end
-
-          def select_buildable(proposal_ids, force, held)
-            proposal_ids.filter_map do |id|
-              proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(id)
-              unless proposal&.status == :approved
-                held << { proposal_id: id, reason: :not_approved }
-                next
-              end
-
-              risk = Legion::Extensions::MindGrowth::Runners::RiskAssessor.assess_risk(proposal_id: id)
-              reason = autonomous_hold_reason(id, risk)
-              reason ||= :score_threshold unless force || proposal.auto_approvable?
-              if reason
-                held << { proposal_id: id, reason: reason, risk: risk }
-                next
-              end
-
-              { proposal: proposal.to_h }
-            end
-          end
-
-          def autonomous_hold_reason(proposal_id, risk)
-            return :risk_assessment_failed unless risk[:success]
-
-            case risk[:recommendation]
-            when :auto_approve, :governance
-              tally = Legion::Extensions::MindGrowth::Runners::Governance.tally_votes(proposal_id: proposal_id)
-              return :governance_failed unless tally[:success]
-              return :governance_rejected if tally[:verdict] == :rejected
-              return :governance if risk[:recommendation] == :governance && tally[:verdict] != :approved
-
-              nil
-            when :human_required, :blocked
-              risk[:recommendation]
-            else
-              :risk_assessment_failed
-            end
-          end
-
-          def autonomous_build_path(base_path)
-            growth = settings
-            return { success: false, error: :autonomous_build_disabled } unless growth[:autonomous_build] == true
-
-            configured = growth[:base_path]
-            return { success: false, error: :base_path_required } unless configured.is_a?(String) && !configured.strip.empty?
-
-            return { success: false, error: :invalid_base_path } unless base_path.nil? || base_path.is_a?(String) || base_path.is_a?(Pathname)
-
-            configured_path = Pathname.new(configured).realpath
-            target = base_path ? Pathname.new(base_path).realpath : configured_path
-            working_tree = daemon_working_tree
-            unless configured_path.directory? && target.directory? && target.ascend.include?(configured_path)
-              return { success: false, error: :invalid_base_path }
-            end
-            if configured_path.ascend.include?(working_tree) || target.ascend.include?(working_tree)
-              return { success: false, error: :base_path_in_working_tree }
-            end
-
-            { success: true, path: target.to_s }
-          rescue SystemCallError, ArgumentError => e
-            handle_exception(e, level: :warn, operation: :autonomous_build_path)
-            { success: false, error: :invalid_base_path }
-          end
-
-          def daemon_working_tree
-            directory = Pathname.pwd.realpath
-            directory.ascend.find { |parent| parent.join('.git').exist? } || directory
-          end
-
-          def evaluate_proposals(proposals)
-            proposals.filter_map do |p|
-              result = Legion::Extensions::MindGrowth::Runners::Proposer.evaluate_proposal(proposal_id: p[:proposal][:id])
-              result if result[:success]
-            end
-          end
-
-          def build_proposals(proposals, base_path)
-            proposals.map do |a|
-              Legion::Extensions::MindGrowth::Runners::Builder.build_extension(
-                proposal_id: a[:proposal][:id],
-                base_path:   base_path
-              )
-            end
-          end
-
-          def failure(trace, reason)
-            trace[:completed_at] = Time.now.utc
-            trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
-            trace[:failure_reason] = reason
-            { success: false, trace: trace, error: reason }
-          end
-
-          def log_cycle_summary(trace)
-            build_step = trace[:steps].find { |s| s[:step] == :build }
-            succeeded = build_step ? build_step[:succeeded] : 0
-            log.info "[mind_growth:orchestrator] cycle complete: #{succeeded} extensions built"
+            { success: false, activated: false, reason: :activation_failed, error: e.message }
+          ensure
+            Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.release!(proposal_id: proposal_id) if claimed
           end
         end
       end

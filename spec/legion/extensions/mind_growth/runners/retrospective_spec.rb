@@ -3,7 +3,7 @@
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Retrospective do
   subject(:retrospective) { described_class }
 
-  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_set(:@proposal_store, nil) }
+  before { Legion::Extensions::MindGrowth::Runners::Proposer.instance_variable_get(:@proposal_store).set(nil) }
 
   describe '.session_report' do
     context 'with an empty proposal store' do
@@ -108,8 +108,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Retrospective do
       end
 
       before do
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive(:proposal_stats).and_return(proposal_stats)
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive(:list_proposals).and_return(list_result)
+        allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive_messages(proposal_stats: proposal_stats, list_proposals: list_result)
       end
 
       it 'categorises active proposals into recent_built' do
@@ -273,6 +272,34 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Retrospective do
   end
 
   describe '.learning_extraction' do
+    it 'keeps new, fallback-approved and rejected concepts out of build recommendations' do
+      client = Legion::Extensions::MindGrowth::Client.new
+      proposer = Legion::Extensions::MindGrowth::Runners::Proposer
+      allow(proposer).to receive(:llm_connected?).and_return(false)
+      ids = Array.new(3) do |index|
+        client.propose_concept(name: "lex-review-#{index}", category: :safety, enrich: false).dig(:proposal, :id)
+      end
+      empty = { total_analyzed: 3, builds_attempted: 0, category_stats: {}, recommendations: [], failure_patterns: [] }
+      expect(client.learning_extraction[:learnings]).to include(empty)
+      ids.each { |id| client.evaluate_proposal(proposal_id: id) }
+      expect(client.learning_extraction[:learnings]).to include(empty)
+      ids.each { |id| client.reject_proposal(proposal_id: id) }
+      expect(client.learning_extraction[:learnings]).to include(empty.merge(rejection_rate: 1.0))
+      summary = client.session_report[:summary]
+      expect(summary[:recent_failed]).to be_empty
+      expect(summary[:recent_rejected].map { |row| row[:id] }).to match_array(ids)
+    end
+
+    it 'counts distinct completed builds when pending work and duplicate observations surround one success' do
+      statuses = %i[passing rejected rejected approved proposed evaluating building testing degraded pruned]
+      rows = statuses.each_with_index.map { |status, index| { id: index.to_s, name: "lex-#{index}", category: :memory, status: status } }
+      allow(Legion::Extensions::MindGrowth::Runners::Proposer).to receive(:list_proposals).and_return(proposals: rows + ([rows.first] * 3))
+      learned = retrospective.learning_extraction[:learnings]
+      expect(learned).to include(total_analyzed: 10, builds_attempted: 1, success_rate: 1.0, build_failure_rate: 0.0,
+                                 rejection_rate: 0.2, recommendations: [])
+      expect(learned[:category_stats][:memory]).to include(total: 1, succeeded: 1, success_rate: 1.0)
+    end
+
     context 'with an empty proposal store' do
       it 'returns success: true' do
         result = retrospective.learning_extraction

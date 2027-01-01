@@ -12,6 +12,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.calibrate_fo
     described_class.calibrate_forecast(focus: 'rollback', grades: grades)
   end
 
+  it 'reports why the forecast was withheld and what is needed to recover' do
+    messages = []
+    allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+    expect(calibrate(grades: misses)).to include(mode: :shadow)
+    expect(messages).to include(a_string_including('focus=rollback mode=shadow reason=repeated_misses', 'hits_needed=2', 'duration_ms='))
+  end
+
   it 'holds only the repeatedly wrong forecast and leaves other actions eligible' do
     expect(calibrate(grades: misses)).to include(mode: :shadow, reason: :repeated_misses, hits_needed: 2, evaluated: 2)
     expect(calibrate(grades: [trial(index: 1), trial(index: 2, focus: 'tests')])).to include(mode: :eligible, evaluated: 1)
@@ -50,6 +57,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.calibrate_fo
     result = Legion::Extensions::MindGrowth::Client.new.calibrate_forecast(focus: :rollback, grades: remaining)
     expect(result).to include(mode: :eligible, hits_needed: 0)
     expect(result.to_s).not_to include('answer-', 'anchor-')
+  end
+
+  it 'keeps a partial pause when the window drops only the first miss' do
+    first = trial(index: 3, withheld: true, correct: true)
+    retained = [misses.last, first, first.dup]
+    expect(calibrate(grades: retained)).to include(mode: :shadow, reason: :revalidating, evaluated: 1, withheld: 1, hits_needed: 1)
+
+    restored = Legion::JSON.load(Legion::JSON.dump(retained))
+    restored << trial(index: 4, withheld: true, correct: true)
+    expect(calibrate(grades: restored)).to include(mode: :eligible, reason: :requalified, evaluated: 1, withheld: 2)
+    expect(calibrate(grades: restored + [trial(index: 5, withheld: true)])).to include(mode: :eligible, hits_needed: 0)
+  end
+
+  it 'restarts the recovery streak after a withheld miss even when one earlier miss expired' do
+    retained = [misses.last, trial(index: 3, withheld: true, correct: true), trial(index: 4, withheld: true)]
+    expect(calibrate(grades: retained)).to include(mode: :shadow, hits_needed: 2)
+    retained << trial(index: 5, correct: true)
+    retained << trial(index: 6, withheld: true, correct: true)
+    expect(calibrate(grades: retained)).to include(mode: :shadow, hits_needed: 1)
+    retained << trial(index: 7, withheld: true, correct: true)
+    expect(calibrate(grades: retained)).to include(mode: :eligible, reason: :requalified, evaluated: 2, withheld: 4)
   end
 
   describe 'forecast settings' do

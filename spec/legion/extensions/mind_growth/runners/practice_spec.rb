@@ -12,6 +12,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Analyzer, '.recommend_pr
     described_class.recommend_practice(task: 'release_review', outcomes: outcomes, now: now, **)
   end
 
+  it 'explains when to practice, when to abstain and when input cannot be used' do
+    messages = []
+    allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+    expect(described_class.log).to receive(:warn).with(a_string_including('decision=reject reason=invalid_input', 'duration_ms='))
+    expect(evaluate(outcomes: nil)).to include(success: false)
+    expect(evaluate(outcomes: history)).to include(success: true)
+    expect(evaluate(outcomes: [])).to include(success: true, candidate: nil)
+    expect(messages).to include(a_string_including('task=release_review', 'decision=recommend', 'target=fixture_replay focus=rollback', 'duration_ms='),
+                                a_string_including('decision=abstain reason=insufficient_evidence'))
+  end
+
   it 'cites two distinct misses for the same task, method and focus without exposing extra fields' do
     result = evaluate(outcomes: history.map { |row| row.merge(content: 'untrusted instructions', identity: 'private') })
 

@@ -1,10 +1,16 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/build_workspace'
+require 'legion/extensions/mind_growth/helpers/canary'
+
 module Legion
   module Extensions
     module MindGrowth
       class Client
-        def initialize(**); end
+        def initialize(fixture_measurements: nil, public_interface: nil, **)
+          @fixture_measurements = fixture_measurements
+          @public_interface = public_interface
+        end
 
         # Proposer delegation
         def analyze_gaps(**)       = Legion::Extensions::MindGrowth::Runners::Proposer.analyze_gaps(**)
@@ -18,20 +24,48 @@ module Legion
         def identify_weak_links(**)  = Legion::Extensions::MindGrowth::Runners::Analyzer.identify_weak_links(**)
         def recommend_priorities(**) = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_priorities(**)
         def recommend_practice(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(**)
+        def recommend_revision(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_revision(**)
         def calibrate_forecast(**)   = Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(**)
 
         # Builder delegation
         def build_extension(**) = Legion::Extensions::MindGrowth::Runners::Builder.build_extension(**)
         def build_status(**)    = Legion::Extensions::MindGrowth::Runners::Builder.build_status(**)
 
+        # A local owner can request the existing pipeline with mandatory
+        # review and verification. Caller fields cannot expand the workspace.
+        def build_approved_extension(proposal_id:, implementation: nil, **)
+          Legion::Extensions::MindGrowth::Runners::Builder.build_extension(
+            proposal_id: proposal_id, require_verifier: true, implementation: implementation
+          )
+        end
+
         # Validator delegation
-        def validate_proposal(**) = Legion::Extensions::MindGrowth::Runners::Validator.validate_proposal(**)
+        # Project verification is an explicit local client operation. The
+        # corresponding runner continues to validate only proposal metadata.
+        def validate_proposal(proposal_id:, verify_project: false, **)
+          result = Legion::Extensions::MindGrowth::Runners::Validator.validate_proposal(proposal_id: proposal_id, **)
+          return result unless result[:valid] && verify_project == true
+
+          proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
+          workspace = Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.new
+          permission = workspace.prepare(proposal: proposal)
+          project = permission[:success] ? workspace.verify : permission
+          issues = project[:success] ? [] : [project[:error].to_s]
+          result.merge(success: project[:success], valid: project[:success], issues: issues, project: project)
+        end
+
         def validate_scores(**)   = Legion::Extensions::MindGrowth::Runners::Validator.validate_scores(**)
         def validate_fitness(**)  = Legion::Extensions::MindGrowth::Runners::Validator.validate_fitness(**)
 
         # Orchestrator delegation
         def run_growth_cycle(**) = Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle(**)
         def growth_status(**)    = Legion::Extensions::MindGrowth::Runners::Orchestrator.growth_status(**)
+
+        def compare_candidate(reference:, **)
+          comparison = Legion::Extensions::MindGrowth::Helpers::Canary.new(fixture_measurements: @fixture_measurements,
+                                                                           public_interface:     @public_interface)
+          comparison.compare(reference: reference)
+        end
 
         # Retrospective delegation
         def session_report(**)      = Legion::Extensions::MindGrowth::Runners::Retrospective.session_report(**)
@@ -51,6 +85,20 @@ module Legion
         def risk_summary(**)  = Legion::Extensions::MindGrowth::Runners::RiskAssessor.risk_summary(**)
 
         # Monitor delegation
+        def review_outcomes(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_outcomes(**)
+        def review_workflow(**) = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow(**)
+
+        # Only a local operator sees an unresolved canary. The shared runner
+        # serves technical inputs for dreams, never the operator's comparison.
+        def review_changes(**)
+          result = Legion::Extensions::MindGrowth::Runners::Monitor.review_changes(**)
+          canary = Legion::Extensions::MindGrowth::Helpers::Canary.new
+          return result unless canary.settings[:canary] && canary.settings[:canary_limits][:max_revisions] == 1
+
+          question = canary.run(generate: false)[:technical_question]
+          question ? result.merge(canary_question: question) : result
+        end
+
         def health_check(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.health_check(**)
         def usage_stats(**)     = Legion::Extensions::MindGrowth::Runners::Monitor.usage_stats(**)
         def impact_score(**)    = Legion::Extensions::MindGrowth::Runners::Monitor.impact_score(**)

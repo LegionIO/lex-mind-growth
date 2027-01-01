@@ -5,7 +5,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
-  before { proposer.instance_variable_set(:@proposal_store, nil) }
+  before do
+    proposer.instance_variable_get(:@proposal_store).set(nil)
+    stub_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS', [:attention])
+  end
 
   # ─── generate_dream_proposals ─────────────────────────────────────────────
 
@@ -65,6 +68,34 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
   # ─── dream_agenda_items ───────────────────────────────────────────────────
 
   describe '.dream_agenda_items' do
+    it 'does not report a gap for categories that the reference models cannot measure' do
+      complete = Legion::Extensions::MindGrowth::Helpers::CognitiveModels::MODELS.values.flat_map { |model| model[:required] }.uniq
+      expect(dream.dream_agenda_items(existing_extensions: complete)).to include(success: true, items: [], count: 0)
+      partial = dream.dream_agenda_items(existing_extensions: complete - [:broadcasting])
+      expect(partial[:items]).to contain_exactly(include(
+                                                   type:    :architectural_gap,
+                                                   content: include(gap_name: :communication, missing: [:broadcasting],
+                                                                    question: a_string_including('broadcasting'))
+                                                 ))
+    end
+
+    it 'never proposes extensions based on an unavailable inventory' do
+      hide_const('Legion::Extensions::Agentic::Self::Metacognition::Helpers::Constants::SUBSYSTEMS')
+      expect(proposer).not_to receive(:propose_concept)
+      expect(dream.generate_dream_proposals).to include(success: true, count: 0, proposals: [])
+      expect(dream.dream_agenda_items).to include(items: [], count: 0, reason: :inventory_unavailable)
+    end
+
+    it 'identifies the architectural gaps passed to the dream runner' do
+      messages = []
+      allow(dream.log).to receive(:debug) { |&message| messages << message.call }
+      result = dream.dream_agenda_items(existing_extensions: [])
+      categories = result[:items].map { |item| item[:content][:gap_name] }
+      expect(categories).not_to be_empty
+      expect(messages).to include(a_string_including('operation=dream_agenda_items', 'reason=architectural_gap',
+                                                     "categories=#{categories.join(',')}", 'duration_ms='))
+    end
+
     it 'returns success: true' do
       result = dream.dream_agenda_items
       expect(result[:success]).to be true
@@ -82,7 +113,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :type key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:type) }
+      expect(result[:items]).to all(have_key(:type))
     end
 
     it 'item type is :architectural_gap' do
@@ -92,7 +123,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :content key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:content) }
+      expect(result[:items]).to all(have_key(:content))
     end
 
     it 'each item content has :gap_name' do
@@ -112,7 +143,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
 
     it 'each item has a :weight key' do
       result = dream.dream_agenda_items
-      result[:items].each { |item| expect(item).to have_key(:weight) }
+      expect(result[:items]).to all(have_key(:weight))
     end
 
     it 'weight is between MIN and MAX bounds' do
@@ -225,10 +256,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
                  dream_ideation: { min_agenda_weight: 0.25, max_agenda_weight: 0.6 } }
       Legion::Settings.with_overlay(extensions: { mind_growth: growth }) do
         expect(proposer.propose_concept(name: 'lex-extra', enrich: false)[:proposal][:category]).to eq(:memory)
-        items = dream.dream_agenda_items(existing_extensions: %i[working_memory episodic_buffer attention])[:items]
+        items = dream.dream_agenda_items(existing_extensions: %i[working_memory attention])[:items]
         categories = items.map { |item| item[:content][:gap_name] }
         expect(categories).not_to include(:cognition)
-        expect(items).to include(type: :architectural_gap, content: { gap_name: :memory, model: :target_distribution, coverage: 0.6 }, weight: 0.25)
+        expect(items).to include(include(type: :architectural_gap, weight: 0.25,
+                                         content: include(gap_name: :memory, model: :target_distribution, coverage: 0.5, missing: [:episodic_buffer])))
         expect(items.find { |item| item[:content][:gap_name] == :safety }[:weight]).to eq(0.6)
       end
     end

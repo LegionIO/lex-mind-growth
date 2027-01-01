@@ -1,0 +1,12 @@
+{
+  "good": {
+    "line": 215,
+    "original": "json_dump(context)",
+    "code": "input && json_dump(context).bytesize <= @limits[:input_bytes] ? input : json_dump(context)"
+  },
+  "wrong": {
+    "line": 215,
+    "original": "json_dump(context)",
+    "code": "json_dump(context.except(:objective))"
+  }
+}
