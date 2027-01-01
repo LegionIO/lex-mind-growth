@@ -48,15 +48,14 @@ RSpec.describe 'Factory retry evidence reaching the native Codegen request' do
       File.write(File.join(source_dir, 'connection.rb'), fixtures::PRIMARY_TARGET)
       File.write(File.join(source_dir, 'pool.rb'), fixtures::SIBLING_WITH_ACCESSORS)
       File.write(@spec_path, "# Fix connection pool\n\n## Requirements\n\n- Preserve the connection API.\n")
-      example.run
+      Legion::Settings.with_overlay(extensions: { factory: {
+                                      output_dir: @output_dir, satisfaction_threshold: 0.8, max_retries_per_stage: 2,
+                                    checkout_root: @checkout_root, proposal_only: true
+                                    } }) { example.run }
     end
   end
 
   before do
-    allow(Legion::Extensions::Factory).to receive(:settings).and_return(
-      output_dir: @output_dir, satisfaction_threshold: 0.8, max_retries_per_stage: 2,
-      checkout_root: @checkout_root, proposal_only: true
-    )
     # Only the provider boundary is replaced. FromGap generates the actual
     # invalid-proposal diagnostics; Factory and Codegen are not mocked.
     allow(codegen).to receive(:llm_available?).and_return(true)

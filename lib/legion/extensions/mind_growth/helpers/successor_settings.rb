@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mind_growth/settings'
+require 'legion/llm'
 
 module Legion
   module Extensions
@@ -9,28 +10,29 @@ module Legion
         module SuccessorSettings
           extend Legion::Settings::Helper
 
-          # Pinned generation needs the native logical route and terminal
-          # receipt API. Ordinary unpinned model work keeps its existing API.
+          # Pinned generation is authenticated from the actual public-chat
+          # receipt. Do not couple admission to an unpublished gem version or
+          # a provider-reported output cap; the response routing and terminal
+          # receipt are verified after the call.
           def self.pinned_generation_supported?(route:)
             return true unless Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.pinned_route?(
               route: route, policy: 'enrollment_pinned_v1'
             )
 
-            producer = Gem.loaded_specs['legion-llm']
-            producer && producer.version >= Gem::Version.new('0.16.91')
+            Legion::LLM.respond_to?(:chat)
           end
 
           # A host that enables review but specifies no reviewer can use the
           # enrolled lane. Never replace an explicit, incompatible review policy.
-          def self.review_policy(route:, limit:)
+          def self.review_policy(route:)
             validation = Legion::Settings.dig(:codegen, :self_generate, :validation)
             enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
-            return validation if enrollment.review_pinned?(validation: validation, route: route, limit: limit)
+            return validation if enrollment.review_pinned?(validation: validation, route: route)
             return unless validation in { run_specs: true, llm_review: true }
             return if validation.key?(:review_models) || validation.fetch(:review_k, 1) != 1
-            return unless enrollment.pinned_route?(route: route, policy: 'enrollment_pinned_v1') && limit.is_a?(Integer) && limit.positive?
+            return unless enrollment.pinned_route?(route: route, policy: 'enrollment_pinned_v1')
 
-            validation.merge(review_k: 1, review_models: [route.merge(maximum_attempts: 1, max_tokens: limit)])
+            validation.merge(review_k: 1, review_models: [route])
           end
 
           # A nil layer breaks recursive hash merging and array union between
@@ -56,7 +58,7 @@ module Legion
               projection[:local_verification] = policy
               projection[:base_path] = job[:base_path] if job.key?(:base_path)
               projection[:canary_limits] = job[:canary_limits] if job.key?(:canary_limits)
-              validation = review_policy(route: policy.dig(:enrollment, :route), limit: job.dig(:canary_limits, :output_tokens))
+              validation = review_policy(route: policy.dig(:enrollment, :route))
               controls[:codegen] = { self_generate: { validation: validation } } if validation
             end
 

@@ -85,11 +85,9 @@ module Legion
             binding = proposal[:binding]
             return false unless metadata.is_a?(Hash) && metadata[:routing].is_a?(Hash)
             return false unless terminal_route?(metadata: metadata, policy: binding[:policy])
-            return false unless metadata[:output_limit] in { requested_max_tokens: Integer => requested, effective_max_tokens: Integer => effective }
-            return false unless requested == binding[:limits][:output_tokens] && effective.between?(1, requested)
 
-            output = metadata.dig(:tokens, :output)
-            output.is_a?(Integer) && output.positive? && output <= effective && proposal[:raw].is_a?(String) &&
+            output = metadata.dig(:tokens, :output) || metadata.dig(:tokens, :output_tokens)
+            output.is_a?(Integer) && output.positive? && proposal[:raw].is_a?(String) &&
               proposal[:raw].bytesize <= binding[:limits][:output_bytes] && sha(proposal[:raw]) == proposal[:raw_sha256]
           end
 

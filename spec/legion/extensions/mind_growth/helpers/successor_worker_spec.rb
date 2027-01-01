@@ -159,9 +159,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorWorker do
 
     it 'refuses to route confirmation without authenticated completed recovery' do
       request = {
-        messages: [{ role: 'user', content: 'public transfer input' }], system: 'transfer confirmation',
-        schema: { name: 'mind_growth_edits' }, intent: { capability: 'reasoning' },
-        tools: [], tool_choice: { mode: 'none' }, debate: false, maximum_attempts: 1, include_metadata: true, max_tokens: 2048,
+        message: 'public transfer input', system: 'transfer confirmation',
+        schema: { name: 'mind_growth_edits' }, intent: { capability: 'reasoning' }, debate: false,
         caller: { source: 'lex-mind-growth', extension: 'lex-mind-growth', operation: 'local_verification_transfer_repair',
                   requested_by: { identity: 'mind_growth', type: 'service', credential: 'internal' } }
       }
@@ -169,7 +168,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorWorker do
       described_class::Channel.new(socket: child).write(dispatch: request)
       wire = described_class::Channel.new(socket: parent)
       worker = described_class.new(root: @root)
-      expect(Legion::LLM).not_to receive(:structured)
+      expect(Legion::LLM).not_to receive(:chat)
       expect { worker.send(:exchange, wire: wire, task: { role: 'g1', selection: selection }) }
         .to raise_error(IOError, 'Unenrolled Growth dispatch')
     ensure

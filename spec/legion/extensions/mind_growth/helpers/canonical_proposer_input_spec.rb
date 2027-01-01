@@ -56,7 +56,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'canoni
   before do
     stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor })
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |**arguments|
+    allow(Legion::LLM).to receive(:chat) do |**arguments|
       @submitted << arguments
       { valid: false, raw: '{}', data: {}, metadata: {} }
     end
@@ -100,7 +100,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'canoni
       required_example_count: 3, required_pending: 0, required_suite_errors: 0, required_checks: checks }
   end
 
-  it 'keeps private execution dependency bodies out of the final native structured request' do
+  it 'keeps private execution dependency bodies out of the final native chat request' do
     result = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verify(request: @request, canary: nil)
     expect(result).to include(success: true, status: :baseline_recorded, assessment_status: :failed)
     expect(@submitted).to be_empty
@@ -115,9 +115,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'canoni
 
     expect(@submitted.size).to eq(1)
     final_request = @submitted.first
-    expect(final_request[:messages].last[:content]).to include(statement)
+    expect(final_request[:message]).to include(statement)
     expect(Legion::JSON.dump(final_request)).not_to include(sentinel, 'unseen_policy')
-    payload = Legion::JSON.load(final_request[:messages].last[:content])
+    payload = Legion::JSON.load(final_request[:message])
     expect(payload[:caller_context]).to be_nil
     expect(generated).to include(success: false, approved: false, reason: :invalid_native_receipt)
   end

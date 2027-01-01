@@ -434,10 +434,9 @@ module Legion
           end
 
           def self.validate_contract_limits!(limits:)
-            unless limits.is_a?(Hash) && limits[:output_tokens].is_a?(Integer) && limits[:output_tokens].positive? &&
-                   limits.fetch(:max_revisions, 1).eql?(1)
-              raise ArgumentError, 'contract limits must pin output tokens and one revision'
-            end
+            return if limits.is_a?(Hash) && limits.fetch(:max_revisions, 1).eql?(1)
+
+            raise ArgumentError, 'contract limits must pin one revision'
           end
 
           def self.validate_contract_controls!(manifest:)

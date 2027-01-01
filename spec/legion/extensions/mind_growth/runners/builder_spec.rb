@@ -442,8 +442,11 @@ total_files: 1 })
       it 'passes system instructions to chat' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(Legion::LLM).to have_received(:chat)
-          .with(hash_including(system: a_string_including('Ruby code generator'), debate: false, tools: [],
-                               tool_choice: { mode: :none })).at_least(:once)
+          .at_least(:once) do |arguments|
+            expect(arguments).to include(system: a_string_including('Ruby code generator'), debate: false)
+            expect(arguments).not_to have_key(:tools)
+            expect(arguments).not_to have_key(:tool_choice)
+          end
       end
 
       it 'includes proposal description in prompt' do
@@ -555,15 +558,15 @@ total_files: 1 })
 
       after { FileUtils.rm_rf(ext_dir) }
 
-      it 'delegates to FromGap.implement_stub with the pinned route budget' do
+      it 'delegates to FromGap.implement_stub without a Growth output cap' do
         builder.build_extension(proposal_id: proposal_id, base_path: ext_dir)
         expect(from_gap_calls.size).to eq(1)
-        expect(from_gap_calls.first).to include(file_path: a_string_ending_with('example.rb'),
-                                                provider: nil, instance: nil, model: nil,
-                                                maximum_attempts: 1, max_tokens: 65_536)
+        expect(from_gap_calls.first).to include(file_path: a_string_ending_with('example.rb'))
+        expect(from_gap_calls.first).not_to have_key(:maximum_attempts)
+        expect(from_gap_calls.first).not_to have_key(:max_tokens)
       end
 
-      it 'forwards the configured local route and budget to FromGap through the public build' do
+      it 'forwards the configured local route without an output cap to FromGap through the public build' do
         route = { provider: :vllm, instance: :local, model: 'local-codegen' }
         Legion::Settings.with_overlay(extensions: { mind_growth: {
                                         local_verification: { enrollment: { route: route } },
@@ -573,8 +576,11 @@ total_files: 1 })
         end
 
         expect(from_gap_calls).to include(include(file_path: a_string_ending_with('example.rb'),
-                                                  provider: :vllm, instance: :local, model: 'local-codegen',
-                                                  maximum_attempts: 1, max_tokens: 65_536))
+                                                  provider: :vllm, instance: :local, model: 'local-codegen'))
+        from_gap_calls.each do |call|
+          expect(call).not_to have_key(:maximum_attempts)
+          expect(call).not_to have_key(:max_tokens)
+        end
       end
 
       it 'includes proposal context in call' do

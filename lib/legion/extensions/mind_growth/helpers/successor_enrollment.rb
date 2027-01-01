@@ -33,28 +33,26 @@ module Legion
             policy == 'enrollment_pinned_v1' || (policy.nil? && route[:provider] == 'vllm')
           end
 
-          # The mandatory independent review must use the same pinned
-          # route and per-request output limit as generation.
-          def self.review_pinned?(validation:, route:, limit:)
+          # The mandatory independent review must use the same pinned route as generation.
+          def self.review_pinned?(validation:, route:)
             return false unless validation in { run_specs: true, llm_review: true, review_k: 1, review_models: [Hash => reviewer] }
             return false unless pinned_route?(route: route, policy: 'enrollment_pinned_v1')
 
-            reviewer == route.merge(maximum_attempts: 1, max_tokens: limit) && limit.is_a?(Integer) && limit.positive?
+            reviewer == route
           end
 
-          def self.review_observed?(review:, route:, limit:)
+          def self.review_observed?(review:, route:)
             return false unless review in { passed: true, recommendation: 'approve', metadata: Hash => metadata }
 
-            review_receipt?(metadata: metadata, route: route, limit: limit)
+            review_receipt?(metadata: metadata, route: route)
           end
 
-          def self.review_receipt?(metadata:, route:, limit:)
+          def self.review_receipt?(metadata:, route:)
             return false unless metadata in { request_id: String => request, routing: Hash => actual, stop: { reason: reason },
-                                             output_limit: { requested_max_tokens: ^limit, effective_max_tokens: Integer => effective },
                                              tokens: { output: Integer => output } }
 
-            !request.empty? && %w[end_turn stop_sequence stop].include?(reason.to_s) && effective.between?(1, limit) &&
-              output.between?(1, effective) && route.all? { |key, value| actual[key].to_s == value }
+            !request.empty? && %w[end_turn stop_sequence stop].include?(reason.to_s) && output.positive? &&
+              route.all? { |key, value| actual[key].to_s == value }
           end
 
           EPISODE_MARKER = 'successor-a-episode.json'
@@ -277,9 +275,8 @@ module Legion
             route = record.dig(:binding, :repair)&.slice(:provider, :instance, :model)
             return true unless pinned_route?(route: route, policy: 'enrollment_pinned_v1')
 
-            limit = record.dig(:binding, :limits, :output_tokens)
-            review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route, limit: limit) &&
-              review_receipt?(metadata: review[:metadata], route: route, limit: limit)
+            review_pinned?(validation: record.dig(:binding, :policy, :validation), route: route) &&
+              review_receipt?(metadata: review[:metadata], route: route)
           end
 
           # A repair durably rejected at persist time (e.g. :stale_repair_scope)

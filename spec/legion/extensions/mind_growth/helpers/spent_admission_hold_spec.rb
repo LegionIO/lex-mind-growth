@@ -20,7 +20,6 @@ RSpec.describe 'spent admission and review hold lifecycle' do
     edits = [{ path: 'input.rb', before: 'data = input', after: 'data = input.to_s' }]
     { valid: true, data: { edits: edits }, raw: Legion::JSON.dump({ edits: edits }),
       metadata: { request_id: 'spent-request', routing: { provider: 'unit', instance: nil, model: 'unit' },
-                  output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
                   stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
   end
 
@@ -58,8 +57,8 @@ RSpec.describe 'spent admission and review hold lifecycle' do
   end
 
   def create_spent_admission(root:)
-    router = double('provider boundary', llm_connected?: true)
-    allow(router).to receive(:llm_structured).and_raise(SystemExit.new(1))
+    router = double('provider boundary', connected?: true)
+    allow(router).to receive(:request).and_raise(SystemExit.new(1))
     repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
     expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
 
@@ -85,7 +84,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
     end
 
     it 'returns nil when a published artifact exists' do
-      router = double('provider boundary', llm_connected?: true, llm_structured: reply)
+      router = double('provider boundary', connected?: true, request: reply)
       repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       result = repair.advance(parent: identity)
       expect(result[:success]).to be(true)
@@ -95,7 +94,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
     end
 
     it 'returns nil when a receipt exists after crash before publication' do
-      router = double('provider boundary', llm_connected?: true, llm_structured: reply)
+      router = double('provider boundary', connected?: true, request: reply)
       repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       allow(repair).to receive(:materialize).and_raise(SystemExit.new(1))
       expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
@@ -168,7 +167,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
 
     it 'returns nil when the admission is recoverable (receipt exists)' do
       write_baseline_marker(root: @root, evaluation_id: identity[:id])
-      router = double('provider boundary', llm_connected?: true, llm_structured: reply)
+      router = double('provider boundary', connected?: true, request: reply)
       repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       allow(repair).to receive(:materialize).and_raise(SystemExit.new(1))
       expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
@@ -280,7 +279,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
 
   describe 'reply recovery preserves receipt binding checks' do
     it 'rejects a receipt whose call_id does not match its admission' do
-      router = double('provider boundary', llm_connected?: true, llm_structured: reply)
+      router = double('provider boundary', connected?: true, request: reply)
       repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       allow(repair).to receive(:materialize).and_raise(SystemExit.new(1))
       expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
@@ -295,7 +294,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
     end
 
     it 'recovers a valid receipt exactly once then replays the published artifact' do
-      router = double('provider boundary', llm_connected?: true, llm_structured: reply)
+      router = double('provider boundary', connected?: true, request: reply)
       repair = Legion::Extensions::MindGrowth::Helpers::CandidateRepair.new(router: router)
       allow(repair).to receive(:materialize).and_raise(SystemExit.new(1))
       expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
@@ -311,7 +310,7 @@ RSpec.describe 'spent admission and review hold lifecycle' do
 
       expect(File.binread(File.join(@root, "repair-receipt-#{identity[:id]}.json"))).to eq(receipt_bytes)
       expect(File.binread(File.join(@root, "repair-attempt-#{identity[:id]}.json"))).to eq(marker_bytes)
-      expect(router).to have_received(:llm_structured).once
+      expect(router).to have_received(:request).once
     end
   end
 end

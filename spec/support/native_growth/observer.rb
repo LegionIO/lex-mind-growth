@@ -10,7 +10,7 @@ TracePoint.new(:return) do |event|
   method = event.method_id.to_s
   target = (owner == 'Legion::Extensions::MindGrowth::Helpers::CandidateVerification' && method == 'verify') ||
            (owner == 'Legion::Extensions::Eval::Runners::CodeReview' && method == 'evaluate_behavior')
-  model = owner == 'Legion::LLM::Helper' && method == 'llm_structured'
+  model = defined?(Legion::LLM) && event.self.equal?(Legion::LLM) && method == 'chat'
   ready = owner == '#<Class:Legion::Events>' && method == 'emit' &&
           event.binding.local_variable_get(:event_name) == 'service.ready'
   next unless target || model || ready

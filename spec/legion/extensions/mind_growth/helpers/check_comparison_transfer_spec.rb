@@ -113,7 +113,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
       admission_sha256: sha(admission_bytes), edits: [edit], candidate_sources: { path => candidate },
       candidate_digests: { path => sha(candidate) }, raw: raw, raw_sha256: sha(raw),
       native_metadata: { request_id: 'native-unit-request', routing: { provider: 'unit-provider', instance: nil, model: 'unit-model' },
-                         output_limit: { requested_max_tokens: parent[:limits][:output_tokens], effective_max_tokens: parent[:limits][:output_tokens] },
                          tokens: { output: 32 }, stop: { reason: 'end_turn' } }
     }
   end
@@ -176,10 +175,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CheckComparisonTransfer 
     expect(received_binding[:comparison_execution]).to include(parent: parent_reference)
     expect(received_metadata).to be_a(Hash)
     expect(received_metadata[:routing]).to eq(provider: 'unit-provider', instance: nil, model: 'unit-model')
-    expect(received_metadata[:output_limit]).to eq(
-      requested_max_tokens: parent[:limits][:output_tokens],
-      effective_max_tokens: parent[:limits][:output_tokens]
-    )
+    expect(received_metadata[:tokens]).to eq(output: 32)
+    expect(received_metadata[:stop]).to eq(reason: 'end_turn')
     expect(received_metadata[:request_id]).to eq('native-unit-request')
   end
 

@@ -79,12 +79,13 @@ settings = if %w[prepare probe].include?(mode)
            end
 requests = []
 allow(Legion::LLM).to receive(:started?).and_return(true)
-allow(Legion::LLM).to receive(:structured) do |messages:, schema:, **options|
+allow(Legion::LLM).to receive(:chat) do |message:, schema:, **options|
   raise 'unexpected inference' unless member && requests.empty?
   raise 'routing override' if options.keys.intersect?(%i[provider model])
+  raise 'tool override' if options.keys.intersect?(%i[tools tool_choice max_tokens])
 
   choices = schema.dig(:schema, :properties, :edits, :items, :properties, :member, :enum)
-  requests << { prompt: Legion::JSON.load(messages.last[:content]), choices: choices }
+  requests << { prompt: Legion::JSON.load(message), choices: choices }
   { valid: true, data: { edits: [{ member: member }] }, metadata: { stop: { reason: :end_turn } } }
 end
 

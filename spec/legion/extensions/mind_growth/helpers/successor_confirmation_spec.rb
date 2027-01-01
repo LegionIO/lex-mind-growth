@@ -223,7 +223,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation, '
                  candidate_sources: { b_path => candidate }, candidate_digests: { b_path => sha(candidate) },
                  raw: raw, raw_sha256: sha(raw),
                  native_metadata: { request_id: "fixture-#{arm_id}", routing: route,
-                                    output_limit: { requested_max_tokens: limits[:output_tokens], effective_max_tokens: limits[:output_tokens] },
                                     tokens: { output: 42 }, stop: { reason: 'end_turn' } } }
     proposal[:generation_id] = sha(Legion::JSON.dump(proposal))
     proposal_bytes = Legion::JSON.dump(proposal)
@@ -264,17 +263,16 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorConfirmation, '
       candidate_sha256: @orig_comparison[:references][:g1][:candidate_sha256]
     )
 
-    # Deterministic model boundary: TransferRepair LLM call returns fixed edit
-    allow_any_instance_of(helpers::TransferRepair).to receive(:llm_structured) do |_repair, **_kwargs|
+    # Deterministic model boundary: TransferRepair calls the public LLM facade.
+    allow(Legion::LLM).to receive(:chat) do |**_kwargs|
       body = "    value.nil? ? false : !value.to_s.empty?\n"
       { valid:    true,
         data:     { body: body },
         raw:      Legion::JSON.dump({ body: body }),
-        metadata: { request_id:   "det-#{SecureRandom.hex(8)}",
-                    routing:      { provider: 'deterministic', instance: 'local', model: 'unit' },
-                    stop:         { reason: 'end_turn' },
-                    output_limit: { requested_max_tokens: 65_536, effective_max_tokens: 65_536 },
-                    tokens:       { input: 100, output: 25 } } }
+        metadata: { request_id: "det-#{SecureRandom.hex(8)}",
+                    routing:    { provider: 'deterministic', instance: 'local', model: 'unit' },
+                    stop:       { reason: 'end_turn' },
+                    tokens:     { input: 100, output: 25 } } }
     end
   end
 

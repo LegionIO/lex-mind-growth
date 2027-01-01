@@ -124,7 +124,19 @@ def primary_review(root:, job:, contract:)
   output, error, status = Open3.capture3(RbConfig.ruby, script, path)
   raise "primary review child failed: #{output}\n#{error}" unless status.success?
 
-  Legion::JSON.load(output.lines.last)
+  result = nil
+  output.lines.reverse_each do |line|
+    value = Legion::JSON.load(line)
+    next unless value.is_a?(Hash) && value.key?(:success)
+
+    result = value
+    break
+  rescue Legion::JSON::ParseError
+    next
+  end
+  raise 'primary review child emitted no result JSON' unless result
+
+  result
 end
 
 helpers = Legion::Extensions::MindGrowth::Helpers
@@ -133,11 +145,11 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
   prior_root = File.realpath(prior_dir)
   route = { provider: 'vllm', instance: 'fixture-instance', model: 'fixture-model' }
   validation = { syntax_check: true, run_specs: true, llm_review: true, review_k: 1,
-                 review_models: [route.merge(maximum_attempts: 1, max_tokens: 2048)] }
+                 review_models: [route] }
   review_receipt = {
     passed: true, recommendation: 'approve',
     metadata: { request_id: 'upstream-fixture-review', routing: route, stop: { reason: 'end_turn' },
-                output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 }, tokens: { output: 32 } }
+                tokens: { output: 32 } }
   }
   fixture = Legion::Settings.with_overlay(codegen: { self_generate: { validation: validation } }) do
     Legion::Extensions::MindGrowth::SpecSupport::ColdHandoffFixture.build(
@@ -237,20 +249,19 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
                      after: "data = context.merge(counterexample: @feedback, revision_mark: 's1', followup_mark: 's2')" }
             reply = { valid: true, data: { edits: [edit] }, raw: Legion::JSON.dump({ edits: [edit] }),
                       metadata: { request_id: 'retained-use-request', routing: route,
-                                  output_limit: { requested_max_tokens: 2048, effective_max_tokens: 2048 },
                                   stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
             calls = []
             router = Object.new
-            router.define_singleton_method(:llm_connected?) { true }
-            router.define_singleton_method(:llm_structured) do |**arguments|
+            router.define_singleton_method(:connected?) { true }
+            router.define_singleton_method(:request) do |**arguments|
               calls << arguments
               raise 'spent repair was sent twice' unless calls.one?
 
               reply
             end
+            Legion::LLM.define_singleton_method(:started?) { true }
+            Legion::LLM.define_singleton_method(:chat) { |**arguments| router.request(**arguments) }
             episode_worker = helpers::SuccessorWorker.new(root: next_root)
-            episode_worker.define_singleton_method(:llm_connected?) { router.llm_connected? }
-            episode_worker.define_singleton_method(:llm_structured) { |**arguments| router.llm_structured(**arguments) }
             first_tick = episode_worker.start_episode(selection: parent_selection)
             measured = first_tick[:verification]
             unless first_tick[:success] && measured && measured[:assessment_status].to_s == 'failed' && calls.empty?
@@ -290,7 +301,7 @@ Dir.mktmpdir('retained-prior-', Etc.systmpdir) do |prior_dir|
             measurement_pid = proof.dig(:execution, :stages, :specs, :evidence, :pid)
             raise 'baseline did not execute in a real Eval child' unless measurement_pid.is_a?(Integer) && measurement_pid != Process.pid
 
-            delivered = Legion::JSON.load(calls.fetch(0).fetch(:messages).fetch(0).fetch(:content))
+            delivered = Legion::JSON.load(calls.fetch(0).fetch(:message))
             raise 'retained effect did not reach the provider boundary' unless delivered[:revision_mark] == 's1'
 
             use = Legion::JSON.load(File.binread(File.join(prior_root, 'retention-use-confirmed.json')))

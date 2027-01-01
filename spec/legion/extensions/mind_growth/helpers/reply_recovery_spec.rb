@@ -18,10 +18,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'durabl
     edits = [{ path: 'input.rb', before: 'data = input', after: 'data = input.to_s' }]
     { valid: true, data: { edits: edits }, raw: Legion::JSON.dump({ edits: edits }),
       metadata: { request_id: 'receipt-control-request', routing: { provider: 'unit', instance: nil, model: 'unit' },
-                  output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
                   stop: { reason: 'end_turn' }, tokens: { output: 32 } } }
   end
-  let(:router) { double('provider boundary', llm_connected?: true, llm_structured: reply) }
+  let(:router) { double('provider boundary', connected?: true, request: reply) }
   let(:repair) { described_class.new(router: router) }
 
   around do |example|
@@ -71,7 +70,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'durabl
     expect(replay).to include(success: true, status: :revision_ready, generation: published)
     expect(File.binread(@receipt)).to eq(receipt)
     expect(File.binread(@marker)).to eq(admission)
-    expect(router).to have_received(:llm_structured).once
+    expect(router).to have_received(:request).once
   end
 
   it 'refuses a reply whose input binding no longer matches its spent admission' do
@@ -85,11 +84,11 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'durabl
     expect(result).to include(success: false, reason: :invalid_repair_receipt)
     expect(File).not_to exist(@artifact)
     expect(File.binread(@marker)).to eq(admission)
-    expect(router).to have_received(:llm_structured).once
+    expect(router).to have_received(:request).once
   end
 
   it 'keeps an interrupted call without a returned receipt spent across restart' do
-    allow(router).to receive(:llm_structured).and_raise(SystemExit.new(1))
+    allow(router).to receive(:request).and_raise(SystemExit.new(1))
     expect { repair.advance(parent: identity) }.to raise_error(SystemExit)
     admission = File.binread(@marker)
     expect(File).not_to exist(@receipt)
@@ -99,6 +98,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateRepair, 'durabl
     expect(result).to include(success: false, reason: :repair_already_attempted)
     expect(File).not_to exist(@artifact)
     expect(File.binread(@marker)).to eq(admission)
-    expect(router).to have_received(:llm_structured).once
+    expect(router).to have_received(:request).once
   end
 end

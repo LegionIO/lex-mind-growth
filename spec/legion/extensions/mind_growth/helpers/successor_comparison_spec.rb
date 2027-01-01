@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'tmpdir'
 require 'legion/extensions/mind_growth/helpers/successor_comparison'
+require 'legion/extensions/mind_growth/helpers/successor_outcome'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
   let(:helpers) { Legion::Extensions::MindGrowth::Helpers }
@@ -110,7 +111,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
 
         { request_id: "unit-#{role}",
           routing: { provider: 'local', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
-          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
           tokens: { output: 32 }, stop: { reason: 'end_turn' } }
       end
 
@@ -223,20 +223,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorComparison do
         expect(assessment.dig(:qualification_results, :g1)).to eq(status: 'unobserved')
       end
 
-      it 'rejects proposals with differing effective output ceilings and same requested cap' do
-        @native_metadata_per_role[:g1] = {
-          request_id: 'unit-g1', routing: { provider: 'local', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
-          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 4096 },
-          tokens: { output: 32 }, stop: { reason: 'end_turn' }
-        }
-        expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_output_limit_mismatch)
+      it 'rejects proposals without a positive observed output receipt' do
+        @native_metadata_per_role[:g1] = unit_native_metadata_for(role: :g1).merge(tokens: { output: 0 })
+        expect(driver.compare(proposals: pair)).to include(success: false, reason: :unbound_comparison_controls)
         expect(File.exist?(File.join(@root, 'comparison/plan.json'))).to be(false)
       end
 
       it 'rejects proposals with differing observed provider or model route' do
         @native_metadata_per_role[:g1] = {
           request_id: 'unit-g1', routing: { provider: 'other-provider', instance: 'local-one', model: 'unit', model_revision: 'build-3' },
-          output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 },
           tokens: { output: 32 }, stop: { reason: 'end_turn' }
         }
         expect(driver.compare(proposals: pair)).to include(success: false, reason: :comparison_route_mismatch)

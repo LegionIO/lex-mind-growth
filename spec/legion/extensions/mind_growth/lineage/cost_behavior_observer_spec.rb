@@ -42,7 +42,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
 
     expect(summary['G0']).to include(records_total: 1, evaluation_records: 1, verification_records: 0)
     expect(summary['G0'][:model_invocations][:count]).to eq(0)
-    expect(summary['G0'][:tokens]).to include(output_token_limit_max: 2_048, usage_total: nil)
+    expect(summary['G0'][:tokens]).to include(usage_total: nil)
+    expect(summary['G0'][:tokens]).not_to have_key(:output_token_limit_max)
     expect(summary['G0'][:behavior][:counts]).to eq(examples: 12, failures: 4, pending: 0)
 
     expect(summary['G1']).to include(records_total: 1, evaluation_records: 0, verification_records: 1)
@@ -65,7 +66,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
                          ])
   end
 
-  it 'leaves token usage nil when records contain only output limits' do
+  it 'leaves token usage nil when records contain no response usage' do
     summary = observer.summarize(generation_records: { 'G0' => [evaluation] })
 
     tokens = summary['G0'][:tokens]
@@ -74,7 +75,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
     expect(tokens[:observed_input_tokens]).to be_nil
     expect(tokens[:observed_output_tokens]).to be_nil
     expect(tokens[:observed_total_tokens]).to be_nil
-    expect(tokens[:output_token_limit_max]).to eq(2_048)
+    expect(tokens).not_to have_key(:output_token_limit_max)
     expect(tokens[:coverage_complete]).to eq(false)
     expect(tokens[:requests_with_usage]).to eq(0)
     expect(tokens[:requests_without_usage]).to eq(0)
@@ -93,11 +94,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
       call_id:          'a' * 24,
       admission_sha256: 'sha256-admission',
       native_metadata:  {
-        request_id:   'req-rejected-001',
-        output_limit: { requested_max_tokens: 2_048, effective_max_tokens: 2_048 },
-        stop:         { reason: 'end_turn' },
-        tokens:       { output: 85 },
-        routing:      { provider: 'bedrock', model: 'claude-sonnet' }
+        request_id: 'req-rejected-001',
+        stop:       { reason: 'end_turn' },
+        tokens:     { output: 85 },
+        routing:    { provider: 'bedrock', model: 'claude-sonnet' }
       },
       raw_sha256:       'sha256-raw',
       evaluation_id:    'eval-rejection'
@@ -267,11 +267,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
             passed:         true,
             recommendation: 'approve',
             metadata:       {
-              request_id:   'req-review-003',
-              routing:      { provider: 'bedrock', model: 'claude-sonnet' },
-              stop:         { reason: 'end_turn' },
-              output_limit: { requested_max_tokens: 2_048, effective_max_tokens: 2_048 },
-              tokens:       { output: 45 }
+              request_id: 'req-review-003',
+              routing:    { provider: 'bedrock', model: 'claude-sonnet' },
+              stop:       { reason: 'end_turn' },
+              tokens:     { output: 45 }
             }
           }
         }
@@ -325,7 +324,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
     expect(tokens[:observed_output_tokens]).to eq(300)
     expect(tokens[:observed_total_tokens]).to eq(1_500)
     expect(tokens[:usage_total]).to eq(1_500)
-    expect(tokens[:output_token_limit_max]).to eq(4_096)
+    expect(tokens).not_to have_key(:output_token_limit_max)
   end
 
   # --- Envelope payload unwrapping ---
@@ -485,10 +484,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
     expect(tokens[:usage_total]).to be_nil
     expect(tokens[:observed_input_tokens]).to be_nil
     expect(tokens[:observed_output_tokens]).to be_nil
-    expect(tokens[:output_token_limit_max]).to be_nil
+    expect(tokens).not_to have_key(:output_token_limit_max)
   end
 
-  it 'does not count configured output_tokens limits as consumed usage' do
+  it 'does not report configured token budgets as provider usage' do
     record = {
       binding:       { limits: { output_tokens: 8_192 } },
       evaluation_id: 'eval-limitsonly'
@@ -497,7 +496,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
     summary = observer.summarize(generation_records: { 'L0' => [record] })
     tokens = summary['L0'][:tokens]
 
-    expect(tokens[:output_token_limit_max]).to eq(8_192)
+    expect(tokens).not_to have_key(:output_token_limit_max)
     expect(tokens[:observed_input_tokens]).to be_nil
     expect(tokens[:observed_output_tokens]).to be_nil
     expect(tokens[:observed_total_tokens]).to be_nil
@@ -576,7 +575,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
       expect(tokens[:observed_input_tokens]).to eq(600)
       expect(tokens[:observed_output_tokens]).to eq(90)
       expect(tokens[:usage_total]).to eq(690)
-      expect(tokens[:output_token_limit_max]).to eq(2_048)
+      expect(tokens).not_to have_key(:output_token_limit_max)
     end
 
     it 'falls back to receipt when proposal lacks native_metadata' do
@@ -743,11 +742,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
               passed:         true,
               recommendation: 'approve',
               metadata:       {
-                request_id:   'req-review-trial',
-                tokens:       { output: 55 },
-                stop:         { reason: 'end_turn' },
-                output_limit: { requested_max_tokens: 2_048, effective_max_tokens: 2_048 },
-                routing:      { provider: 'bedrock' }
+                request_id: 'req-review-trial',
+                tokens:     { output: 55 },
+                stop:       { reason: 'end_turn' },
+                routing:    { provider: 'bedrock' }
               }
             }
           }
@@ -770,7 +768,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Lineage::CostBehaviorObserver do
       expect(invocations[:count]).to eq(0)
       expect(invocations[:coverage_complete]).to eq(false)
       expect(tokens[:usage_total]).to be_nil
-      expect(tokens[:output_token_limit_max]).to be_nil
+      expect(tokens).not_to have_key(:output_token_limit_max)
     end
 
     it 'skips non-hex-id filenames' do

@@ -54,12 +54,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory do
   before do
     stub_const('Legion::Extensions::Codegen::Client', Class.new { include Legion::Extensions::Codegen::Helpers::StatementEditor })
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |**arguments|
+    allow(Legion::LLM).to receive(:chat) do |**arguments|
       expect(arguments.dig(:caller, :operation)).to eq('local_verification_repair')
       edits = { edits: [{ path: path, before: statement, after: replacement }] }
       { valid: true, data: edits, raw: Legion::JSON.dump(edits), metadata: {
         request_id: 'native-unit-history-attempt', routing: { provider: 'unit-provider', model: 'unit-model' },
-        stop: { reason: 'end_turn' }, tokens: { output: 32 }, output_limit: { requested_max_tokens: 8192, effective_max_tokens: 8192 }
+        stop: { reason: 'end_turn' }, tokens: { output: 32 }
       } }
     end
   end
@@ -137,14 +137,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory do
       expect(Legion::JSON.dump(facts)).not_to include('PRIVATE_EXECUTION_BODY_SENTINEL', 'SEALED_SUITE_SENTINEL', 'spec_code', 'issues', source)
       before.each { |file, checksum| expect(sha(File.binread(file))).to eq(checksum) }
     end
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'requires a fresh independent evaluation identity instead of granting another attempt to the original parent' do
     reference, original = rejected_episode
     expect(described_class.new.read(reference: reference, parent: original)).to be_nil
     expect(described_class.new.read(reference: reference, parent: reference.slice(:kind, :id))).to be_nil
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'refuses the same run even when a new history field produced a distinct evaluation record' do
@@ -152,7 +152,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory do
     fresh_episode(reference: reference, run_id: 'first') do |parent|
       expect(described_class.new.read(reference: reference, parent: parent)).to be_nil
     end
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'refuses changed controls without weakening the original evidence or spending another call' do
@@ -160,7 +160,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory do
     fresh_episode(reference: reference, limits: { output_tokens: 4096 }) do |parent|
       expect(described_class.new.read(reference: reference, parent: parent)).to be_nil
     end
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'refuses a raw receipt digest mismatch and an untrusted caller-supplied parent body' do
@@ -206,6 +206,6 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::RejectedRepairHistory do
     fresh_episode(reference: nested, run_id: 'third') do |parent|
       expect(described_class.new.read(reference: nested, parent: parent)).to be_nil
     end
-    expect(Legion::LLM).to have_received(:structured).twice
+    expect(Legion::LLM).to have_received(:chat).twice
   end
 end
