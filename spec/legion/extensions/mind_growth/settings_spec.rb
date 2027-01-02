@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     expect(defaults[:local_verification]).to include(enabled: true, request: nil)
     expect(defaults[:local_verification][:repair]).to include(enabled: true, scope: nil)
     expect(defaults[:local_adoption]).to include(enabled: true, worker_id: nil)
+    expect(defaults[:local_adoption][:rollback]).to include(enabled: true, expected_generation_id: nil)
     expect(defaults[:canary_limits]).to include(max_revisions: 1, max_recovery_attempts: 1)
 
     builder = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment.new
@@ -44,7 +45,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
       enabled: false, autonomous_build: false,
       approved_build: { enabled: false },
       local_verification: { enabled: false, repair: { enabled: false } },
-      local_adoption: { enabled: false }
+      local_adoption: { enabled: false, rollback: { enabled: false } }
     }
     merged = Legion::Settings::DeepMerge.merge_defaults(defaults: described_class.default_settings, settings: settings)
 
@@ -53,6 +54,7 @@ RSpec.describe Legion::Extensions::MindGrowth, '.default_settings' do
     expect(merged[:local_verification]).to include(enabled: false)
     expect(merged[:local_verification][:repair][:enabled]).to be(false)
     expect(merged[:local_adoption][:enabled]).to be(false)
+    expect(merged[:local_adoption][:rollback][:enabled]).to be(false)
   end
 
   it 'rejects an enrolled trial without an explicit route' do

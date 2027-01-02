@@ -191,10 +191,14 @@ module Legion
           private
 
           def adoption_command_absent?(policy:)
-            policy.is_a?(Hash) && policy[:enabled] == true && policy[:mode] == 'explicit' &&
+            return false unless policy.is_a?(Hash)
+
+            rollback = policy[:rollback]
+            policy[:enabled] == true && policy[:mode] == 'explicit' &&
               policy[:worker_id].nil? && policy[:verification_id].nil? && policy[:scope_sha256].nil? &&
               policy[:feature_set].nil? && policy[:source_scopes].nil? && policy[:retained_parent].nil? &&
-              policy[:rollback] == { enabled: false, expected_generation_id: nil } && !adoption_store_present?
+              rollback.is_a?(Hash) && (rollback[:enabled] == false || rollback[:expected_generation_id].nil?) &&
+              !adoption_store_present?
           end
 
           def adoption_store_present?

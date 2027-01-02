@@ -952,7 +952,8 @@ module Legion
             raise ArgumentError, 'local_adoption must be a Hash' unless policy.is_a?(Hash)
             raise ArgumentError, 'local_adoption.rollback must be a Hash' unless policy[:rollback].is_a?(Hash)
 
-            policy[:rollback][:enabled] == true
+            policy[:rollback][:enabled] == true && policy[:rollback][:expected_generation_id].is_a?(String) &&
+              !policy[:rollback][:expected_generation_id].empty?
           end
 
           def run_local_rollback(trace:)
