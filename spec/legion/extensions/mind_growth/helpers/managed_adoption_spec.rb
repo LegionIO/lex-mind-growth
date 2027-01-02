@@ -233,4 +233,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption, 'managed 
       expect(restored_use.dig(:execution, :start_id)).not_to eq(second.dig(:execution, :start_id))
     end
   end
+
+  it 'uses original managed archive proof through the existing rollback entry without a fake Canary scope' do
+    with_release do |adoption, qualification|
+      selected = adoption.select(verification_id: qualification[:verification_id])
+      state[:current] = false
+      Legion::Settings.with_overlay(extensions: { mind_growth: {
+                                      local_adoption: { rollback: { enabled: true, expected_generation_id: selected[:generation_id] } }
+                                    } }) do
+        result = Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle
+        expect(result).to include(success: true, rollback: include(status: :rolled_back, rolled_back_from: selected[:generation_id]))
+        expect(Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle).to include(
+          success: true, rollback: include(status: :already_rolled_back)
+        )
+      end
+    end
+  end
 end

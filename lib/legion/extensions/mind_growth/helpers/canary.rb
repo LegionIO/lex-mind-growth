@@ -7,6 +7,7 @@ require 'legion/json/helper'
 require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_review'
+require 'legion/extensions/mind_growth/helpers/project_custody'
 require 'legion/extensions/mind_growth/helpers/local_adoption'
 growth_settings = Legion::Settings[:extensions]&.dig(:mind_growth)
 if growth_settings && growth_settings[:enabled] == true &&
@@ -34,6 +35,7 @@ module Legion
         # only output is a proposal, never Ruby on a load path.
         class Canary
           include Legion::Extensions::MindGrowth::Helpers::CanaryReceiptState
+          include Legion::Extensions::MindGrowth::Helpers::ProjectCustody
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::JSON::Helper
@@ -52,6 +54,9 @@ module Legion
 
           def run(generate: true, **)
             reset_receipt_state
+            boundary = managed_project_effect_boundary
+            return hold(reason: boundary[:reason]) if boundary
+
             result = prepare
             return result unless result[:success]
             return hold(reason: :not_started) unless generate || @scope.key?(:assessment_sha256) || File.exist?(@marker) || File.exist?(@artifact)
@@ -248,6 +253,13 @@ module Legion
           end
 
           def evaluate(reference:)
+            if @public_interface.nil? && @contract[:method] == Legion::Extensions::MindGrowth::Helpers::CandidateReview::LEGACY[:method]
+              require 'legion/extensions/mind_growth/helpers/legacy_fixture_comparison_v1'
+              return Legion::Extensions::MindGrowth::Helpers::LegacyFixtureComparisonV1.new(measurements: @measurements).compare(
+                before: @sources, candidate: @candidate, reference: reference
+              )
+            end
+
             unavailable = { success: false, status: :unassessed, verified: false, executed: false, reason: :eval_unavailable }
             return unavailable unless defined?(Legion::Extensions::Eval::Client)
             if @location && @public_interface && (!@public_interface.is_a?(Hash) || @public_interface.slice(:path, :line) != @location)

@@ -9,6 +9,56 @@ module Legion
         module ProjectCustody
           private
 
+          # This distinguishes an existing native project job from independent
+          # legacy calls. No business keyword or caller flag supplies this proof.
+          def managed_project_effect_boundary(**)
+            return unless defined?(Legion::Context) && Legion::Context.respond_to?(:current_task_context)
+
+            context = project_request_context
+            original = context[:entry_binding]
+            return unless original.is_a?(Hash) && original[:scope_kind].to_s == 'project'
+            unless defined?(Legion::Runner::Status) && Legion::Runner::Status.respond_to?(:verified_entry_binding)
+              return { success: false, status: :held, reason: :project_origin_unavailable }
+            end
+
+            binding = Legion::Runner::Status.verified_entry_binding(task_context: context)
+            return { success: false, status: :held, reason: :project_origin_unavailable } unless binding.is_a?(Hash) && binding == original
+
+            operation = project_origin_operation(function_id: binding[:root_function_id])
+            return { success: false, status: :held, reason: :project_origin_unavailable } unless operation
+
+            owner = project_origin_owner(operation: operation)
+            return { success: false, status: :held, reason: :project_origin_unavailable } if owner == :unknown
+            return unless owner == 'Legion::Extensions::Developer::Helpers::ProjectRequest'
+
+            { success: false, status: :held, reason: :shared_construction_required }
+          end
+
+          def project_origin_operation(function_id:, **)
+            return unless Legion::Extensions.const_defined?(:Catalog, false) && Legion::Extensions::Catalog.const_defined?(:Registry, false)
+
+            snapshot = Legion::Extensions::Catalog::Registry.operation_snapshot(scope: { kind: 'local' })
+            return unless snapshot.is_a?(Hash) && snapshot[:operations].is_a?(Array)
+
+            matches = snapshot[:operations].select do |operation|
+              operation[:function_id] == function_id && operation.dig(:availability, :registered) == true &&
+                operation.dig(:native_destination, :verified) == true
+            end
+            matches.first if matches.one?
+          end
+
+          def project_origin_owner(operation:, **)
+            declaration = operation[:entry_binding]
+            return if declaration.nil?
+            return :unknown unless declaration.is_a?(Hash)
+            return unless declaration.key?(:origin_resolver)
+
+            resolver = declaration[:origin_resolver]
+            return :unknown unless resolver.is_a?(Hash) && resolver[:owner].is_a?(String) && !resolver[:owner].empty?
+
+            resolver[:owner]
+          end
+
           def resolve_project_custody(project_ref:, request_ref:, **)
             return { success: false, reason: :project_request_pair_required } if [project_ref, request_ref].any?(&:nil?)
 

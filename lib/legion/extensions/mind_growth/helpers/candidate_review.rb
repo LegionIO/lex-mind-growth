@@ -10,8 +10,8 @@ module Legion
         # digests or expected answer is part of a correction prompt.
         module CandidateReview
           UNASSESSED = %i[invalid_baseline invalid_reference missing_candidate eval_unavailable invalid_measurement].freeze
-          # Historical receipts and earlier optional Eval versions predate
-          # comparison_contract. Keep that one profile readable on its own.
+          # Original schema1 receipts predate explicit comparison contracts.
+          # Their static fixture profile belongs to this consumer's reader.
           REQUIREMENTS = {
             scope:              'Limit every edit to the approved relative file paths.',
             syntax:             'Keep each edited file valid Ruby.',
@@ -24,7 +24,7 @@ module Legion
           module_function
 
           def contract(method: nil, **)
-            return LEGACY if method.nil?
+            return LEGACY if [nil, LEGACY[:method]].include?(method)
             return unless method.is_a?(String) && method.match?(/\A[a-z][a-z0-9_]*\z/)
             return unless defined?(Legion::Extensions::Eval::Client)
 

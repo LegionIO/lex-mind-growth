@@ -973,7 +973,7 @@ module Legion
 
             growth = settings
             scope = growth[:canary] || growth.dig(:local_verification, :enrollment, :job, :canary)
-            return failure(trace, :rollback_scope_required) unless scope.is_a?(Hash) && !scope.empty?
+            return failure(trace, :rollback_scope_required) unless (scope.is_a?(Hash) && !scope.empty?) || managed_rollback_scope?
             return failure(trace, :local_adoption_disabled) unless growth[:local_adoption][:enabled] == true
 
             expected = growth[:local_adoption][:rollback][:expected_generation_id]
@@ -982,6 +982,16 @@ module Legion
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
             { success: result[:success] == true, rollback: result, trace: trace }
+          end
+
+          def managed_rollback_scope?(**)
+            policy = settings[:local_adoption]
+            return false unless policy.is_a?(Hash) && policy[:mode] == 'explicit' && policy[:feature_set].is_a?(String)
+            return false unless policy[:verification_id].is_a?(String)
+
+            record = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.source_verification(verification_id: policy[:verification_id])
+            record.is_a?(Hash) && record[:record_kind] == 'managed_qualification' && record[:qualified] == true &&
+              record[:verification_id] == policy[:verification_id]
           end
 
           def verify_local_candidate(canary:, read_only: false)

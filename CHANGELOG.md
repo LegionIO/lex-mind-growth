@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.122] - 2027-01-02
+
+### Changed
+- Retain the published schema1 agent-fixture recognizer with Growth's compatibility records instead of calling Common Eval's implicit fixture grader; preserve original static reports and explicit generic interface comparison.
+- Allow the existing rollback entry to use authenticated managed source/archive proof while retaining legacy scope requirements and LocalAdoption's sole binding controls.
+
 ## [0.3.121] - 2027-01-02
 
 ### Fixed

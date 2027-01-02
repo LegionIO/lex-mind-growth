@@ -61,6 +61,11 @@ Omitting both typed inputs preserves the existing idea heuristic.
 missing result/use explicit. Historical canary status restores its original
 grades, attempt refusals, feedback and diagnostics through shared receipt checks.
 Status does not run Canary, call a model, grade, build or write a new admission.
+Original schema1 agent-fixture records retain their static, non-executing
+comparison in Growth's versioned compatibility reader. Those reports cannot
+qualify managed work. Explicit static/measured public-interface comparisons keep
+their supported Eval contract; managed qualification consumes original native
+schema2 assessment receipts.
 Managed publication requires the existing explicit verification pin, independent
 qualification, exact original parent bytes and current native owner checks.
 Unknown selection/qualification versions remain untouched. Qualification and the
@@ -96,6 +101,10 @@ recheck it. Rollback authenticates original immutable invocation/source receipts
 then separately checks the parent's current eligibility. Historical evidence
 cannot authorize new use, and a late observation cannot automatically reselect a
 rolled-back generation.
+
+The existing rollback command can authenticate an original managed source archive
+without a legacy Canary scope. It still requires the exact selected generation
+and LocalAdoption's original owner, parent and release checks.
 
 An enrollment's explicit generation route does not select an unspecified
 independent reviewer. Reviewers omitted by the caller remain dynamically routed
