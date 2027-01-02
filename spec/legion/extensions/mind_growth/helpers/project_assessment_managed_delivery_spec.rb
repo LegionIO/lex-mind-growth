@@ -77,49 +77,49 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     it 'holds a managed assessment when the documented Requests API is not deployed' do
       result = orchestrator.send(:run_project_assessment, trace: trace, project_ref: project_ref, request_ref: request_ref)
 
-      expect(result).to include(success: false, status: :held, reason: :developer_requests_unavailable,
+      expect(result).to include(success: false, status: :held, reason: :developer_status_unavailable,
                                 project_ref: project_ref, request_ref: request_ref, request_revision: 1)
     end
 
-    it 'submits only the original public pair when the documented Requests API is available' do
+    it 'recovers the original native root through its pure owner instead of invoking Requests' do
       digest = request_digest
       requests = Module.new
-      requests.define_singleton_method(:submit) do |project_ref:, request_ref:, **|
+      requests.define_singleton_method(:read) do |project_ref:, request_ref:, **|
         {
           success:          true,
-          status:           'accepted',
+          status:           'task.pending',
           project_ref:      project_ref,
           request_ref:      request_ref,
           request_revision: 1,
           request_digest:   digest,
-          task_id:          44
+          scope_ref:        'scope-growth-1',
+          root_task_id:     44
         }
       end
-      stub_const('Legion::Extensions::Developer::Runners', Module.new)
-      stub_const('Legion::Extensions::Developer::Runners::Requests', requests)
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', requests)
 
       result = orchestrator.send(:run_project_assessment, trace: trace, project_ref: project_ref, request_ref: request_ref)
 
-      expect(result).to include(success: true, status: 'accepted', project_ref: project_ref, request_ref: request_ref,
+      expect(result).to include(success: true, status: :pending, project_ref: project_ref, request_ref: request_ref,
                                 request_revision: 1, task_id: 44, operation_id: 'operation-growth-1')
     end
 
     it 'holds a mismatched native admission rather than accepting a different custody revision' do
       digest = request_digest
       requests = Module.new
-      requests.define_singleton_method(:submit) do |project_ref:, request_ref:, **|
+      requests.define_singleton_method(:read) do |project_ref:, request_ref:, **|
         {
           success:          true,
-          status:           'accepted',
+          status:           'task.pending',
           project_ref:      project_ref,
           request_ref:      request_ref,
           request_revision: 2,
           request_digest:   digest,
-          task_id:          44
+          scope_ref:        'scope-growth-1',
+          root_task_id:     44
         }
       end
-      stub_const('Legion::Extensions::Developer::Runners', Module.new)
-      stub_const('Legion::Extensions::Developer::Runners::Requests', requests)
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', requests)
 
       result = orchestrator.send(:run_project_assessment, trace: trace, project_ref: project_ref, request_ref: request_ref)
 
@@ -128,21 +128,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   describe 'managed Developer status' do
-    it 'reads the exact retained binding through Requests.status without submitting work' do
+    it 'reads the exact retained binding through the pure owner reader without submitting work' do
       digest = request_digest
       requests = Module.new
-      requests.define_singleton_method(:status) do |project_ref:, request_ref:, **|
+      requests.define_singleton_method(:read) do |project_ref:, request_ref:, **|
         {
           success:          true,
           status:           'pending',
           project_ref:      project_ref,
           request_ref:      request_ref,
           request_revision: 1,
-          request_digest:   digest
+          request_digest:   digest,
+          scope_ref:        'scope-growth-1'
         }
       end
-      stub_const('Legion::Extensions::Developer::Runners', Module.new)
-      stub_const('Legion::Extensions::Developer::Runners::Requests', requests)
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', requests)
       binding = original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).merge(operation_id: 'operation-growth-1')
 
       result = orchestrator.send(:managed_assessment_status, records: [{ original_request: binding }])
@@ -157,7 +157,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
 
       result = orchestrator.send(:managed_assessment_status, records: [{ original_request: binding }])
 
-      expect(result).to include(success: false, status: :held, reason: :developer_requests_unavailable, count: 1, records: [])
+      expect(result).to include(success: false, status: :held, reason: :developer_status_unavailable, count: 1, records: [])
+    end
+
+    it 'does not reinterpret a retained request from another native tenant as this tenant work' do
+      reader = Module.new
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', reader)
+      expect(reader).not_to receive(:read)
+      binding = original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).merge(
+        operation_id: 'operation-growth-1', custody: { kind: 'fleet', tenant_id: 'different-fleet' }
+      )
+
+      result = orchestrator.send(:managed_assessment_status, records: [{ original_request: binding }])
+
+      expect(result).to include(success: false, count: 1)
+      expect(result[:records]).to contain_exactly(include(success: false, status: :held, reason: :project_custody_mismatch))
     end
   end
 end

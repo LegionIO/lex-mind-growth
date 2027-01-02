@@ -8,6 +8,7 @@ group :test do
   gem 'legion-mcp', '>= 0.9.14', require: false
   gem 'lex-agentic-affect', '>= 0.1.20', require: false
   gem 'lex-agentic-learning', '>= 0.1.25', require: false
+  gem 'lex-agentic-self', '>= 0.1.34', require: false
   gem 'lex-codegen', '>= 0.2.25', require: false
   gem 'lex-eval', '>= 0.3.60', require: false
   gem 'lex-exec', '>= 0.1.25', require: false
@@ -33,9 +34,8 @@ scoped_gem_home = if ENV.fetch('GEM_HOME', nil) && File.directory?(ENV.fetch('GE
 companions = scoped_gem_home ? File.join(scoped_gem_home, '.ci-dependencies') : File.expand_path('.ci-dependencies', __dir__)
 lockfile File.join(scoped_gem_home, 'Gemfile.lock') if scoped_gem_home
 companion_paths = {
-  'legion-llm'       => '../../legion-llm',
-  'lex-agentic-self' => '../lex-agentic-self',
-  'lex-coldstart'    => '../lex-coldstart'
+  'legion-llm'    => '../../legion-llm',
+  'lex-coldstart' => '../lex-coldstart'
 }
 companion_paths['lex-factory'] = '../../extensions-code/lex-factory' if scoped_gem_home
 companion_paths.each do |name, relative_path|

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.117] - 2027-01-02
+
+### Changed
+- Preserve competition winner history as reported metrics while refusing deployment from supplied scores; only the existing independently qualified selection owner may change a binding.
+- Keep swarm proposal, charter and status APIs while refusing role-driven parallel construction without original managed request custody.
+- Import and reauthenticate independent managed assessment receipts through Developer's pure owner reader, keeping technical qualification separate from release approval and preserving negative measurements.
+- Reuse authentic project custody for assessment and qualification reads, and expose terminal managed results without directly invoking a sibling runner.
+- Recheck LOCAL demand-assessment proofs through their original owner instead of the fleet reader, retaining the native custody identity and distinct intake/result operation bindings.
+- Declare the published Self test dependency required by cold build fixtures, qualify sibling constants explicitly, and report response-decoding exceptions at warning level.
+
 ## [0.3.116] - 2027-01-02
 
 ### Changed

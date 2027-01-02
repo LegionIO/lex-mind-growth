@@ -222,10 +222,10 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       evolver.run_trial(competition_id: competition_id, extension: ext_b)
     end
 
-    it 'returns success: true with the winner' do
+    it 'records the reported winner without claiming an active replacement' do
       result = evolver.declare_winner(competition_id: competition_id)
-      expect(result[:success]).to be true
-      expect(result[:winner]).to eq('champion')
+      expect(result).to include(success: false, status: :recorded, winner: 'champion', activated: false,
+                                reason: :independent_qualification_required)
     end
 
     it 'returns the losers list' do
@@ -245,10 +245,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       expect(status[:winner]).to eq('champion')
     end
 
-    it 'calls Evolver.replace_extension for each loser' do
-      expect(Legion::Extensions::MindGrowth::Runners::Evolver).to receive(:replace_extension)
-        .with(old_name: 'challenger', new_proposal_id: 'winner:champion')
-        .and_return({ success: true, replaced: 'challenger' })
+    it 'never calls the process-local replacement map for supplied metrics' do
+      expect(Legion::Extensions::MindGrowth::Runners::Evolver).not_to receive(:replace_extension)
       evolver.declare_winner(competition_id: competition_id)
     end
 
@@ -282,36 +280,20 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::CompetitiveEvolver do
       expect(evolver.competition_status(competition_id: cid)).to include(status: :active, winner: nil)
     end
 
-    it 'allows retry after a failed replacement without claiming a winner' do
-      allow(Legion::Extensions::MindGrowth::Runners::Evolver).to receive(:replace_extension)
-        .and_return({ success: false }, { success: true })
-      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: false, reason: :replacement_failed)
-      expect(evolver.competition_status(competition_id: competition_id)).to include(status: :active, winner: nil)
-      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: true, winner: 'champion')
+    it 'preserves one diagnostic decision without reopening a deployment attempt' do
+      expect(Legion::Extensions::MindGrowth::Runners::Evolver).not_to receive(:replace_extension)
+      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: false, winner: 'champion', activated: false)
+      expect(evolver.competition_status(competition_id: competition_id)).to include(status: :decided, winner: 'champion')
+      expect(evolver.declare_winner(competition_id: competition_id)).to include(success: false, reason: :already_decided)
     end
 
-    it 'does not replace a loser twice while another decision is being recorded' do
-      started = Queue.new
-      release = Queue.new
+    it 'records at most one concurrent diagnostic decision without replacement' do
       id = competition_id
-      expect(Legion::Extensions::MindGrowth::Runners::Evolver).to receive(:replace_extension).once do
-        started << true
-        raise 'replacement not released' unless release.pop(timeout: 5)
-
-        { success: true }
-      end
-
-      first = Thread.new { evolver.declare_winner(competition_id: id) }
-      begin
-        expect(started.pop(timeout: 2)).to be(true)
-        expect(evolver.declare_winner(competition_id: id)).to include(success: false, reason: :decision_in_progress)
-        late = evolver.run_trial(competition_id: id, extension: build_extension(name: 'challenger'))
-        expect(late).to include(success: false, reason: :trial_not_admitted)
-      ensure
-        release << true
-        result = first.value
-      end
-      expect(result).to include(success: true, winner: 'champion')
+      expect(Legion::Extensions::MindGrowth::Runners::Evolver).not_to receive(:replace_extension)
+      results = Array.new(2) { Thread.new { evolver.declare_winner(competition_id: id) } }.map(&:value)
+      expect(results.count { |result| result[:status] == :recorded }).to eq(1)
+      expect(results).to all(include(success: false))
+      expect(evolver.competition_status(competition_id: id)).to include(status: :decided, winner: 'champion')
     end
   end
 

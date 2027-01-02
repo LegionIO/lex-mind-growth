@@ -1,13 +1,25 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mind_growth/helpers/project_custody'
+require 'legion/extensions/mind_growth/helpers/managed_handoff'
+
 module Legion
   module Extensions
     module MindGrowth
       module Helpers
         module ProjectAssessment
+          include Legion::Extensions::MindGrowth::Helpers::ProjectCustody
+          include Legion::Extensions::MindGrowth::Helpers::ManagedHandoff
+
           MANAGED_REQUEST_KEYS = %i[project_ref request_ref request_revision request_digest scope_ref operation_id].freeze
 
           private
+
+          def run_managed_cycle(trace:, project_ref:, request_ref:, legacy:, **)
+            return failure(trace, :managed_request_pair_only) unless legacy.except(:force).values.all?(&:nil?) && legacy[:force] == false
+
+            run_contract_intake(trace: trace, growth: settings, project_ref: project_ref, request_ref: request_ref)
+          end
 
           def run_project_assessment(trace:, project_ref:, request_ref:, **)
             require 'legion/extensions/mind_growth/helpers/contract_preparation'
@@ -31,15 +43,7 @@ module Legion
             return { success: false, reason: :disabled } unless settings[:enabled] == true
             return { success: false, reason: :project_custody_unavailable } unless assessment_owners_available?
 
-            reader = project_request_reader
-            return { success: false, reason: reader[:reason] } unless reader[:success]
-
-            owner = reader[:owner]
-            original = owner.resolve_request(project_ref: project_ref, request_ref: request_ref, task_context: reader[:task_context])
-            return { success: false, reason: original[:reason] || :project_custody_unavailable } unless original[:success]
-
-            { success: true, owner: owner, original: original, project_ref: project_ref, request_ref: request_ref,
-              task_context: reader[:task_context], custody: reader[:custody] }
+            resolve_project_custody(project_ref: project_ref, request_ref: request_ref)
           end
 
           def project_technical_need(request:, **)
@@ -72,7 +76,8 @@ module Legion
 
             binding = request[:original].slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).merge(
               operation_id: material[:operation_id], material_ref: material[:declaration][:reference],
-              material_digest: material[:declaration][:sha256], material_bytes: material[:material][:material]
+              material_digest: material[:declaration][:sha256], material_bytes: material[:material][:material],
+              custody: project_custody_identity(custody: request)
             )
             prepared = prepare_growth_candidates(preparation: preparation, candidates: [], contracts: [], dispositions: {}, retained_parents: [], trace: trace,
                                                  request: material[:need], inventory: snapshot[:inventory], original_request: binding)
@@ -99,41 +104,6 @@ module Legion
           def assessment_owners_available?(**)
             !developer_project_request.nil? && Legion::Extensions.const_defined?(:Catalog, false) &&
               Legion::Extensions::Catalog.const_defined?(:Registry, false)
-          end
-
-          def project_request_reader(**)
-            context = project_request_context
-            if local_project_context?(context: context)
-              owner = developer_local_project_request
-              unless owner.respond_to?(:local_candidate?) && owner.local_candidate?(task_context: context)
-                return { success: false,
-                         reason:  :local_project_custody_unavailable }
-              end
-              return { success: false, reason: :local_project_custody_unavailable } unless owner.respond_to?(:local?) && owner.local?(task_context: context)
-
-              return { success: true, owner: owner, task_context: context, custody: :local }
-            end
-
-            return { success: false, reason: :tenant_scope_unavailable } unless fleet_project_context?(context: context)
-
-            owner = developer_project_request
-            return { success: false, reason: :project_custody_unavailable } unless owner
-
-            { success: true, owner: owner, task_context: context, custody: :fleet }
-          end
-
-          def project_request_context(**)
-            context = Legion::Context.current_task_context if defined?(Legion::Context)
-            context.is_a?(Hash) ? context : {}
-          end
-
-          def local_project_context?(context:, **)
-            context.is_a?(Hash) && context[:tenant_id].nil? &&
-              %i[entry_binding relationship_id chain_id parent_id master_id].all? { |key| context[key].nil? }
-          end
-
-          def fleet_project_context?(context:, **)
-            context.is_a?(Hash) && context[:tenant_id].is_a?(String) && !context[:tenant_id].strip.empty?
           end
 
           def scoped_technical_need?(need:, original:, **)
@@ -165,20 +135,31 @@ module Legion
           end
 
           def managed_assessment_status(records:, **)
-            bindings = Array(records).filter_map { |record| managed_request_binding(value: record[:original_request]) }
+            bindings = Array(records).filter_map { |record| managed_request_binding(value: record[:original_request]) }.uniq
             return { success: true, status: :empty, count: 0, records: [] } if bindings.empty?
 
-            requests = developer_requests_runner
-            return { success: false, status: :held, reason: :developer_requests_unavailable, count: bindings.size, records: [] } unless requests
+            reader = developer_status_reader
+            return { success: false, status: :held, reason: :developer_status_unavailable, count: bindings.size, records: [] } unless reader
 
             entries = bindings.map do |binding|
-              status = requests.status(project_ref: binding[:project_ref], request_ref: binding[:request_ref])
-              managed_status_projection(status: status, binding: binding)
+              observe_managed_request(reader: reader, binding: binding)
             end
             { success: entries.all? { |entry| entry[:success] == true }, status: :observed, count: entries.size, records: entries }
           rescue IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :read_managed_growth_status)
             { success: false, status: :held, reason: :developer_status_unavailable, count: nil, records: [] }
+          end
+
+          def observe_managed_request(reader:, binding:, **)
+            if binding.key?(:custody)
+              custody = project_request_reader
+              unless custody[:success] && binding[:custody] == project_custody_identity(custody: custody)
+                return binding.merge(success: false, status: :held, reason: :project_custody_mismatch)
+              end
+            end
+
+            status = reader.read(project_ref: binding[:project_ref], request_ref: binding[:request_ref], task_context: project_request_context)
+            managed_status_projection(status: status, binding: binding)
           end
 
           def retained_canary_status(**)
@@ -190,61 +171,60 @@ module Legion
             Legion::Extensions::MindGrowth::Helpers::CanaryReceipts.new.read
           end
 
-          def developer_project_request(**)
-            return unless Legion::Extensions.const_defined?(:Developer, false)
+          # Optional Developer releases before RequestStatus retain their
+          # original readers; managed observation waits for this owner API.
+          def developer_status_reader(**)
+            return unless developer_project_request
 
-            developer = Legion::Extensions.const_get(:Developer, false)
-            return unless developer.const_defined?(:Helpers, false)
-
-            helpers = developer.const_get(:Helpers, false)
-            helpers.const_get(:ProjectRequest, false) if helpers.const_defined?(:ProjectRequest, false)
-          end
-
-          def developer_local_project_request(**)
-            return unless Legion::Extensions.const_defined?(:Developer, false)
-
-            developer = Legion::Extensions.const_get(:Developer, false)
-            return unless developer.const_defined?(:Helpers, false)
-
-            helpers = developer.const_get(:Helpers, false)
-            require 'legion/extensions/developer/helpers/local_project_request' unless helpers.const_defined?(:LocalProjectRequest, false)
-            helpers.const_get(:LocalProjectRequest, false) if helpers.const_defined?(:LocalProjectRequest, false)
+            helpers = Legion::Extensions::Developer::Helpers
+            require 'legion/extensions/developer/helpers/request_status' unless helpers.const_defined?(:RequestStatus, false)
+            helpers.const_get(:RequestStatus, false)
           rescue LoadError => e
-            handle_exception(e, level: :warn, operation: :load_local_project_request)
+            handle_exception(e, level: :warn, operation: :load_managed_growth_status)
             nil
-          end
-
-          def developer_requests_runner(**)
-            return unless Legion::Extensions.const_defined?(:Developer, false)
-
-            developer = Legion::Extensions.const_get(:Developer, false)
-            return unless developer.const_defined?(:Runners, false)
-
-            runners = developer.const_get(:Runners, false)
-            runners.const_get(:Requests, false) if runners.const_defined?(:Requests, false)
           end
 
           def submit_managed_request(original:, project_ref:, request_ref:, operation_id:, **)
             binding = managed_request_binding(value: original.merge(operation_id: operation_id))
             return managed_hold(reason: :project_custody_unavailable) unless binding
 
-            requests = developer_requests_runner
-            return managed_hold(reason: :developer_requests_unavailable) unless requests
+            reader = developer_status_reader
+            return managed_hold(reason: :developer_status_unavailable) unless reader
 
-            submitted = requests.submit(project_ref: project_ref, request_ref: request_ref)
-            managed_submission_projection(submitted: submitted, binding: binding)
+            current = reader.read(project_ref: project_ref, request_ref: request_ref, task_context: project_request_context)
+            return admit_managed_local_origin(binding: binding) if current[:success] == false && current[:reason] == :submission_unavailable
+            return managed_hold(reason: current[:reason] || :developer_status_unavailable) unless current[:success] == true
+            return managed_hold(reason: :developer_submission_mismatch) unless managed_binding_matches?(value: current, binding: binding)
+            if current[:root_task_id].is_a?(Integer) && current[:root_task_id].positive? && !managed_current_origin?(status: current)
+              return reconcile_managed_root(status: current, binding: binding)
+            end
+            return reconcile_managed_root(status: current, binding: binding) if current[:status].to_s == 'task.completed'
+            return admit_managed_local_origin(binding: binding) unless project_request_context[:entry_binding].is_a?(Hash)
+
+            managed_native_handoff(binding: binding)
           rescue IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :submit_managed_growth_request)
             managed_hold(reason: :developer_submission_unavailable)
           end
 
-          def managed_submission_projection(submitted:, binding:, **)
-            return managed_hold(reason: :developer_submission_unavailable) unless submitted.is_a?(Hash) && submitted[:success] == true
-            return managed_hold(reason: :developer_submission_mismatch) unless managed_binding_matches?(value: submitted, binding: binding)
-            return managed_hold(reason: :developer_submission_unavailable) unless %w[accepted pending].include?(submitted[:status].to_s)
-            return managed_hold(reason: :developer_task_missing) unless submitted[:task_id].is_a?(Integer) && submitted[:task_id].positive?
+          def managed_current_origin?(status:, **)
+            context = project_request_context
+            status[:root_task_id] == context[:task_id] && status[:entry_binding].is_a?(Hash) &&
+              status[:entry_binding] == context[:entry_binding] && status[:entry_binding][:root_function_id] == context[:function_id]
+          end
 
-            submitted.slice(:success, :status, :project_ref, :request_ref, :request_revision, :task_id, :reason).merge(operation_id: binding[:operation_id])
+          def reconcile_managed_root(status:, binding:, **)
+            result = managed_status_projection(status: status, binding: binding).merge(task_id: status[:root_task_id])
+            return result.merge(status: :pending) unless status[:status].to_s == 'task.completed'
+
+            assessment = status[:assessment]
+            return result.merge(status: :recorded) unless assessment.is_a?(Hash)
+
+            verification = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.import_assessment(
+              project_ref: binding[:project_ref], request_ref: binding[:request_ref],
+              assessment_ref: assessment[:reference], assessment_digest: assessment[:digest]
+            )
+            result.merge(status: :recorded, verification: verification)
           end
 
           def managed_status_projection(status:, binding:, **)
@@ -253,7 +233,10 @@ module Legion
               return binding.merge(success: false, status: :held, reason: :developer_status_mismatch)
             end
 
-            status.slice(:success, :status, :receipt_ref, :receipt_digest, :outcome, :reason).merge(binding)
+            status.slice(:success, :status, :receipt_ref, :receipt_digest, :outcome, :reason, :result, :effect, :assessment,
+                         :root_task_id, :root_status, :graph_revision, :entry_binding).merge(
+                           binding
+                         ).merge(result_binding: status.slice(:scope_ref, :operation_id, :input_ref, :input_digest))
           end
 
           def managed_request_binding(value:, **)
@@ -261,7 +244,7 @@ module Legion
             return unless managed_request_identifiers?(value: value)
             return unless managed_request_revision?(value: value)
 
-            value.slice(*MANAGED_REQUEST_KEYS)
+            value.slice(*MANAGED_REQUEST_KEYS, :custody)
           end
 
           def managed_request_shape?(value:, **)
@@ -280,7 +263,7 @@ module Legion
           end
 
           def managed_binding_matches?(value:, binding:, **)
-            value.is_a?(Hash) && binding.slice(:project_ref, :request_ref, :request_revision, :request_digest).all? do |key, expected|
+            value.is_a?(Hash) && binding.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).all? do |key, expected|
               value[key] == expected
             end
           end

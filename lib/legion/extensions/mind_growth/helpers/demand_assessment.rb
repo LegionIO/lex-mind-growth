@@ -2,6 +2,7 @@
 
 require 'legion/settings/helper'
 require 'legion/extensions/mind_growth/helpers/assessment_input'
+require 'legion/extensions/mind_growth/helpers/project_custody'
 
 module Legion
   module Extensions
@@ -10,6 +11,8 @@ module Legion
         # Deterministic advice over original receipts. This path does not
         # reserve a trial, import qualification, construct, or select code.
         module DemandAssessment
+          include Legion::Extensions::MindGrowth::Helpers::ProjectCustody
+
           CHECK_RESULTS = %w[pass fail unknown].freeze
           CHECK_KEYS = %i[clause_id result proof_ref].freeze
           UNCHECKED_KINDS = %w[coverage commission].freeze
@@ -19,7 +22,7 @@ module Legion
                             'commission' => ['commissioned_alternative'].freeze }.freeze
           OPERATION_KEYS = %i[extension runner function].freeze
           CHECK_RECORD_KINDS = %w[assessment_check assessment_evidence].freeze
-          NATIVE_BINDING_KEYS = %i[project_ref request_ref request_revision request_digest scope_ref].freeze
+          NATIVE_BINDING_KEYS = %i[project_ref request_ref request_revision request_digest scope_ref custody].freeze
           CLOSED_STATES = %w[closed withdrawn].freeze
           REQUEST_KEYS = %i[schema_version kind need_ref need_revision scope_ref scope_revision obligation source_manifest_ref output_area_ref
                             parent search evidence reconsideration limits].freeze

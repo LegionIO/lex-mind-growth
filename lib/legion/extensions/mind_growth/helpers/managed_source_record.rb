@@ -1,0 +1,149 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/mind_growth/helpers/assessment_input'
+
+module Legion
+  module Extensions
+    module MindGrowth
+      module Helpers
+        # Resolve exact original source bytes and the independently assessed
+        # implementation. Control observations are never source ancestry.
+        module ManagedSourceRecord
+          def source_verified(verification_id:, **)
+            record = verified(verification_id: verification_id)
+            return record unless record && record[:record_kind] == 'managed_qualification'
+
+            materialize_managed_source(record: record)
+          rescue Legion::JSON::ParseError, Legion::Extensions::MindGrowth::Helpers::AssessmentInput::Rejected, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_managed_source)
+            nil
+          end
+
+          private
+
+          def materialize_managed_source(record:, **)
+            identity = record[:binding]
+            custody = managed_source_custody(identity: identity)
+            return unless custody
+
+            request = custody[:original][:request]
+            terminal = record[:terminal]
+            reference = terminal[:result].slice(:candidate_ref, :candidate_digest)
+            producer = managed_candidate_producer(request: request, reference: reference[:candidate_ref])
+            return unless producer
+
+            candidate = managed_source_material(custody: custody, operation_id: producer.first.to_s,
+                                                reference: reference[:candidate_ref], checksum: reference[:candidate_digest], role: 'candidate')
+            return unless candidate && managed_candidate_identity?(candidate: candidate, identity: identity)
+
+            before = managed_original_sources(custody: custody, operation_id: producer.first.to_s, request: request)
+            return unless before && candidate[:sources].is_a?(Hash)
+
+            after = candidate[:sources].transform_keys(&:to_s)
+            return unless before.keys.sort == after.keys.sort && after.values.all?(String)
+
+            changed = before.keys.reject { |path| before[path] == after[path] }
+            return unless changed.one?
+
+            implementation = managed_implementation_material(custody: custody, assessment: record[:assessment])
+            return unless implementation && managed_implementation_sources?(implementation: implementation, sources: after, assessment: record[:assessment])
+
+            managed_source_projection(record: record, before: before, after: after, changed: changed.first,
+                                      candidate_digest: reference[:candidate_digest], implementation: implementation)
+          end
+
+          def managed_source_custody(identity:, **)
+            custody = resolve_project_custody(project_ref: identity[:project_ref], request_ref: identity[:request_ref])
+            return unless custody[:success] && identity[:custody] == project_custody_identity(custody: custody)
+            return unless identity.except(:custody, :origin).all? { |key, value| custody[:original][key] == value }
+
+            custody
+          end
+
+          def managed_candidate_producer(request:, reference:, **)
+            return unless request.is_a?(Hash) && request[:operations].is_a?(Hash)
+
+            matches = request[:operations].select do |_id, operation|
+              operation[:action] == 'construct' && operation[:outputs].values.any? { |slot| slot[:role] == 'candidate' && slot[:reference] == reference }
+            end
+            matches.first if matches.one?
+          end
+
+          def managed_candidate_identity?(candidate:, identity:, **)
+            candidate.is_a?(Hash) && candidate[:schema] == 1 && candidate[:claim] == 'project_candidate' &&
+              identity.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).all? { |key, value| candidate[key] == value }
+          end
+
+          def managed_original_sources(custody:, operation_id:, request:, **)
+            entries = request.dig(:source_manifest, :entries)
+            return unless entries.is_a?(Array) && entries.any?
+            return if entries.size > settings[:canary_limits][:max_files]
+
+            rows = entries.map do |entry|
+              bytes = managed_source_bytes(custody: custody, operation_id: operation_id, reference: entry[:material_ref], checksum: entry[:sha256],
+                                           role: entry[:role])
+              next unless bytes && bytes.bytesize == entry[:byte_length]
+
+              [entry[:path], bytes]
+            end
+            return unless rows.all?
+
+            sources = rows.to_h
+            sources if sources.size == entries.size
+          end
+
+          def managed_implementation_material(custody:, assessment:, **)
+            pair = assessment[:artifact][:implementation_ref]
+            managed_source_material(custody: custody, operation_id: assessment[:operation_id], reference: pair[:reference], checksum: pair[:digest],
+                                    role: 'implementation')
+          end
+
+          def managed_implementation_sources?(implementation:, sources:, assessment:, **)
+            return false unless implementation.is_a?(Hash)
+
+            manifest = implementation[:manifest]
+            return false unless manifest.is_a?(Hash) && manifest[:entries].is_a?(Array)
+            return false unless implementation[:source_set_digest] == assessment[:artifact][:source_set_digest]
+            return false unless implementation[:parent_ref] == assessment[:artifact][:parent_ref]
+
+            sources.all? do |path, bytes|
+              matches = manifest[:entries].select { |entry| entry[:path] == path }
+              matches.one? && matches.first[:bytes] == bytes && matches.first[:sha256] == Digest::SHA256.hexdigest(bytes)
+            end
+          end
+
+          def managed_source_material(custody:, operation_id:, reference:, checksum:, role:, **)
+            bytes = managed_source_bytes(custody: custody, operation_id: operation_id, reference: reference, checksum: checksum, role: role)
+            return unless bytes
+
+            limits = settings[:assessment_limits]
+            Legion::Extensions::MindGrowth::Helpers::AssessmentInput.decode(bytes: bytes, max_bytes: limits[:result_bytes], max_depth: limits[:json_depth])
+          end
+
+          def managed_source_bytes(custody:, operation_id:, reference:, checksum:, role:, **)
+            material = custody[:owner].read_material(scope_ref: custody[:original][:scope_ref], operation_id: operation_id,
+                                                     reference: reference, digest: checksum, role: role, task_context: custody[:task_context])
+            return unless material[:success] && material[:material].is_a?(String)
+
+            bytes = material[:material]
+            bytes if bytes.bytesize <= settings[:canary_limits][:input_bytes] && Digest::SHA256.hexdigest(bytes) == checksum
+          end
+
+          def managed_source_projection(record:, before:, after:, changed:, candidate_digest:, implementation:, **)
+            before_digests = before.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
+            after_digests = after.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
+            binding = record[:binding].merge(
+              candidate_id: candidate_digest,
+              request: { path: changed, scope_sha256: record[:binding][:request_digest] },
+              source_digests: before_digests.slice(changed), candidate_digests: after_digests.slice(changed),
+              source_snapshot: { source_digests: before_digests, target_path: changed,
+                                 raw_target_sha256: before_digests.fetch(changed), raw_target_bytes: before.fetch(changed).bytesize }
+            )
+            record.merge(binding: binding, candidate_sources: after.slice(changed),
+                         source_material: { before: before, after: after, implementation: implementation })
+          end
+        end
+      end
+    end
+  end
+end

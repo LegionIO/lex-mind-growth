@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.111
+**Version** 0.3.117
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -22,8 +22,8 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 4. **Validate** — confirm proposal structure and fitness of live extensions
 5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
-7. **Evolve** — evolutionary pressure: select weak extensions for improvement, merge, replace. Competitive tournament evolution (v0.2.1).
-8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
+7. **Evolve** — identify weak extensions and retain diagnostic comparisons. Reported metrics can record a winner but cannot replace an implementation; independent qualification and the existing selection owner control deployment.
+8. **Swarm** — retain collaboration charters, proposals, attributed ballots and status. A role-only parallel build is held until original managed request custody exists.
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
 10. **CLI** — Inspect local proposals and status with `legionio ai mind-growth` in a host that loads this extension.
 
@@ -57,6 +57,21 @@ grades, attempt refusals, feedback and diagnostics through shared receipt checks
 Status does not run Canary, call a model, grade, build or write a new admission.
 Managed publication remains held, and unknown selection/qualification versions
 remain untouched. Existing human release decisions and source-set checks apply.
+
+`CandidateVerification#import_assessment(project_ref:, request_ref:,
+assessment_ref:, assessment_digest:)` reads the original terminal result through
+Developer's pure `Helpers::RequestStatus.read` interface. It requires the exact
+request revision, scope, result effect and independently committed Eval schema-2
+assessment. The imported immutable record keeps qualification separate from human
+release approval; it contains no synthesized approval. A completed construction
+without an independent grade cannot qualify. Negative measurements remain recorded,
+and changed, withdrawn or unavailable original custody withholds a saved
+qualification. Importing and reading do not execute a candidate or rerun Eval.
+
+`growth_status[:managed_requests]` uses that same pure owner reader, preserving
+the original terminal result, assessment and effect references without dispatch.
+Older Developer installations without this interface return an unavailable
+observation. A quorum, role label or diagnostic competition cannot select code.
 
 The gem packages its CLI policy for the existing dormant host registry. The
 legacy host binding remains the active command owner until the host explicitly

@@ -260,13 +260,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
                                                             compatible: false, conflicts: [:category], scope: :static))
       end
 
-      it 'dispatches to parallel_build for that charter type' do
+      it 'refuses a role-only parallel build even when no proposal was supplied' do
         stub_charter_status('c2', 'mind-growth-parallel_build')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
           .and_return({ success: true, entry: { value: [] } })
         result = swarm_builder.execute_swarm_build(charter_id: 'c2', agent_id: 'a1')
-        expect(result[:success]).to be true
-        expect(result[:charter_type]).to eq(:parallel_build)
+        expect(result).to include(success: false, charter_type: :parallel_build, reason: :original_request_required, results: [])
       end
 
       it 'leaves proposals unbuilt when unattended builds are not enabled' do
@@ -283,30 +282,27 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::SwarmBuilder do
           swarm_builder.execute_swarm_build(charter_id: 'gated', agent_id: 'builder')
         end
 
-        expect(result[:results]).to contain_exactly(success: false, proposal_id: id, error: :autonomous_build_disabled)
+        expect(result[:results]).to contain_exactly(success: false, proposal_id: id, error: :original_request_required)
         expect(result[:success]).to be(false)
         expect(proposer.get_proposal_object(id).status).to eq(:approved)
       end
 
-      it 'preserves completed, failed and held proposal outcomes from a mixed batch' do
+      it 'records refusals without calling the legacy constructor for role-only proposals' do
         ids = %w[completed failed held]
-        completed = { success: true, proposal_id: 'completed', pipeline: { success: true, activated: true } }
-        failed = { success: false, proposal_id: 'failed', error: :validation_failed }
+        refusals = ids.map { |id| { success: false, proposal_id: id, error: :original_request_required } }
         stub_charter_status('mixed', 'mind-growth-parallel_build')
         allow(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_get)
           .and_return(success: true, entry: { value: ids })
-        allow(Legion::Extensions::MindGrowth::Runners::Orchestrator).to receive(:build_autonomous_proposals)
-          .with(proposal_ids: ids)
-          .and_return(success: false, builds: [completed, failed], held: [{ proposal_id: 'held', reason: :approval_required }], error: :build_failed)
+        expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:build_autonomous_proposals)
         expect(Legion::Extensions::Swarm::Runners::Workspace).to receive(:workspace_put)
           .with(charter_id: 'mixed', key: 'build_results', author: 'mind-growth',
-                value: [completed.slice(:success, :proposal_id), failed, { success: false, proposal_id: 'held', error: :approval_required }])
+                value: refusals)
           .and_return(success: true)
 
         result = swarm_builder.execute_swarm_build(charter_id: 'mixed')
 
         expect(result[:success]).to be(false)
-        expect(result[:results]).to eq([completed, failed, { success: false, proposal_id: 'held', error: :approval_required }])
+        expect(result[:results]).to eq(refusals)
       end
 
       it 'dispatches to adversarial_review for that charter type' do

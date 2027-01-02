@@ -51,7 +51,7 @@ module Legion
             context = @contexts[verification_id]
             return search_in_context(verification_id: verification_id, context: context) if context
 
-            record = @local.verified(verification_id: verification_id)
+            record = source_record(verifier: @local, verification_id: verification_id)
             return record if record
 
             if @parent_context
@@ -106,8 +106,15 @@ module Legion
 
           def search_in_context(verification_id:, context:)
             Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.with_verification_context(context: context) do
-              Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.verified(verification_id: verification_id)
+              source_record(verifier: Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new, verification_id: verification_id)
             end
+          end
+
+          def source_record(verifier:, verification_id:, **)
+            record = verifier.verified(verification_id: verification_id)
+            return record unless record && record[:record_kind] == 'managed_qualification'
+
+            verifier.source_verified(verification_id: verification_id)
           end
         end
       end

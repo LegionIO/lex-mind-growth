@@ -10,6 +10,8 @@ require 'legion/extensions/mind_growth/helpers/repair_verification'
 require 'legion/extensions/mind_growth/helpers/canonical_verification'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_verification'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
+require 'legion/extensions/mind_growth/helpers/managed_qualification'
+require 'legion/extensions/mind_growth/helpers/managed_source_record'
 
 module Legion
   module Extensions
@@ -26,6 +28,8 @@ module Legion
           include Legion::Extensions::MindGrowth::Helpers::RepairVerification
           include Legion::Extensions::MindGrowth::Helpers::CanonicalVerification
           include Legion::Extensions::MindGrowth::Helpers::SelectedBaselineVerification
+          include Legion::Extensions::MindGrowth::Helpers::ManagedQualification
+          include Legion::Extensions::MindGrowth::Helpers::ManagedSourceRecord
 
           REQUEST_FIELDS = %i[mode trial_id run_id scope_path scope_sha256 source_root proposal_path proposal_sha256
                               path spec_path spec_sha256 prelude_path prelude_sha256].freeze
@@ -93,6 +97,7 @@ module Legion
             return unless bytes
 
             record = json_load(bytes)
+            return record if managed_qualification_record?(record: record, verification_id: verification_id)
             return unless valid_approved_record?(record: record, verification_id: verification_id)
 
             record
