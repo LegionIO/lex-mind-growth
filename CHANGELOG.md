@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.114] - 2027-01-01
+
+### Changed
+- Enable the local-adoption rollback capability by default while requiring an explicit expected generation identity before a rollback can dispatch; an explicit `false` override remains authoritative.
+- Keep autonomous build, approval, verification, repair, adoption, workflow review, and the growth-cycle schedule enabled by default without inventing a canary or rollback target.
+
 ## [0.3.113] - 2027-01-01
 
 ### Added

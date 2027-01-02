@@ -55,6 +55,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'scheduled
     expect(described_class.run_growth_cycle(force: true)).to include(success: false, error: :autonomous_build_disabled)
   end
 
+  it 'keeps the default-enabled capability inert until an expected generation is explicit' do
+    rollback[:expected_generation_id] = nil
+    expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
+    expect(described_class).to receive(:run_local_growth_request).and_return(success: true, status: :no_rollback_request)
+
+    expect(described_class.run_growth_cycle).to include(success: true, status: :no_rollback_request)
+  end
+
   it 'requires a scope instead of falling through into inventory generation' do
     growth[:canary] = nil
     expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
