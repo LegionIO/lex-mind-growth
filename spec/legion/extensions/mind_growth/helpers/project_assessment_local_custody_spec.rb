@@ -40,8 +40,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
       request_digest:   request_digest,
       scope_ref:        'scope-local-017',
       request:          {
-        materials:  [{ reference: 'technical-need-local-017', role: 'technical_need', sha256: material_digest }],
-        operations: { 'construct-local-017' => { input_ref: 'technical-need-local-017', materials: [], outputs: {} } }
+        initial_assignment: { operation_id: 'construct-local-017' },
+        materials:          [{ reference: 'technical-need-local-017', role: 'technical_need', sha256: material_digest }],
+        operations:         { 'construct-local-017' => { input_ref: 'technical-need-local-017', materials: [], outputs: {} } }
       }
     }
   end
@@ -148,7 +149,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
     expect(result).to include(success: true, status: :pending, project_ref: project_ref, request_ref: request_ref,
                               request_revision: 1, operation_id: 'construct-local-017')
     expect(local_resolution_contexts).to contain_exactly(include(task_id: 517, principal_id: 'process:owner-a', operation_owner: :process))
-    expect(local_material_contexts).to contain_exactly(include(task_id: 517, principal_id: 'process:owner-a', operation_owner: :process))
+    expect(local_material_contexts).to be_empty
     expect(fleet_resolution_contexts).to be_empty
     expect(fleet_material_contexts).to be_empty
     expect(submissions).to be_empty
@@ -159,7 +160,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
 
     expect(result).to include(success: true, status: :pending, project_ref: project_ref, request_ref: request_ref)
     expect(fleet_resolution_contexts).to contain_exactly(include(tenant_id: 'fleet-017'))
-    expect(fleet_material_contexts).to contain_exactly(include(tenant_id: 'fleet-017'))
+    expect(fleet_material_contexts).to be_empty
     expect(local_resolution_contexts).to be_empty
     expect(local_material_contexts).to be_empty
   end

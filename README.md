@@ -30,10 +30,16 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 ## Local demand assessment
 
 An existing local project owner can supply paired `project_ref:` and
-`request_ref:` to `client.run_growth_cycle`. Growth resolves the current request
-through Developer's existing custody API and reads its uniquely declared
-`technical_need` material. Missing, changed or ambiguous original material stays
-held. This does not create a project, request, task, trial or selection.
+`request_ref:` to `client.run_growth_cycle`. Growth first reconciles an already
+admitted request through the original owner's status and terminal receipts. This
+does not reopen intake or create another project, request or origin. The actual
+bound Growth root retains its normal native handoff.
+
+An unadmitted request still reads its uniquely declared `technical_need` material
+through Developer custody. Missing, changed or ambiguous original material stays
+held. Deterministic assessment creates no project, request, trial or selection;
+an eligible repair/create response uses the existing native admission and
+relationship for the original request.
 
 `ContractPreparation#assess_request(request:, inventory:, **)` calculates advice
 from a bounded version-1 technical need, the current Catalog snapshot and original

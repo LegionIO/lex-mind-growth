@@ -39,7 +39,49 @@ module Legion
           def run_managed_cycle(trace:, project_ref:, request_ref:, legacy:, **)
             return failure(trace, :managed_request_pair_only) unless legacy.except(:force).values.all?(&:nil?) && legacy[:force] == false
 
+            observed = observe_existing_managed_cycle(trace: trace, project_ref: project_ref, request_ref: request_ref)
+            return observed if observed
+
             run_contract_intake(trace: trace, growth: settings, project_ref: project_ref, request_ref: request_ref)
+          end
+
+          def observe_existing_managed_cycle(trace:, project_ref:, request_ref:, **)
+            return failure(trace, :disabled) unless settings[:enabled] == true
+
+            reader = developer_status_reader
+            return unless reader
+
+            custody = resolve_project_custody(project_ref: project_ref, request_ref: request_ref)
+            return failure(trace, custody[:reason]) unless custody[:success]
+
+            status = reader.read(project_ref: project_ref, request_ref: request_ref, task_context: custody[:task_context])
+            return failure(trace, :developer_status_unavailable) unless status.is_a?(Hash)
+            return if status[:success] == false && status[:reason] == :submission_unavailable
+            return failure(trace, status[:reason] || :developer_status_unavailable) unless status[:success] == true
+            return failure(trace, :developer_status_mismatch) unless managed_binding_matches?(value: status, binding: custody[:original])
+            return if managed_current_origin?(status: status)
+
+            binding = managed_observation_binding(custody: custody, status: status)
+            return failure(trace, :developer_status_mismatch) unless binding
+
+            observed = reconcile_managed_root(status: status, binding: binding)
+            trace[:steps] << { step: :managed_observation, result: observed }
+            trace[:completed_at] = Time.now.utc
+            observed.merge(trace: trace)
+          end
+
+          def managed_observation_binding(custody:, status:, **)
+            original = custody[:original]
+            return unless status[:root_task_id].is_a?(Integer) && status[:root_task_id].positive?
+
+            operation = status[:operation_id]
+            operation ||= original.dig(:request, :initial_assignment, :operation_id) unless status[:status].to_s == 'task.completed'
+            operations = original.dig(:request, :operations)
+            return unless operation.is_a?(String) && operations.is_a?(Hash) && operations.keys.one? { |key| key.to_s == operation }
+
+            original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).merge(
+              operation_id: operation, custody: project_custody_identity(custody: custody)
+            )
           end
 
           def run_project_assessment(trace:, project_ref:, request_ref:, **)

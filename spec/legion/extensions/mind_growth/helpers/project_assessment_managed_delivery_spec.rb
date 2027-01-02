@@ -281,4 +281,83 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
       expect(orchestrator.run_growth_cycle(existing_extensions: [])).to include(reason: :independent_inventory_control)
     end
   end
+
+  # Controller contract checks use the existing owner boundary doubles.
+  # Genuine qualification evidence belongs to the retained native chain fixture.
+  describe 'the existing native entry for an admitted project' do
+    let(:original) do
+      super().merge(request: { initial_assignment: { operation_id: 'result-original' }, materials: [],
+                              operations: { 'result-original' => { action: 'result' } } })
+    end
+    let(:native_status) do
+      original.except(:request).merge(status: 'task.completed', operation_id: 'result-original', root_task_id: 44,
+                                      receipt_ref: 'original-result', receipt_digest: 'c' * 64, outcome: 'declined',
+                                      result: { outcome: 'declined' }, effect: { reference: 'original-effect' })
+    end
+    let(:status_reader) { Module.new }
+
+    before do
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', status_reader)
+      allow(status_reader).to receive(:read).and_return(native_status)
+      expect(orchestrator).not_to receive(:project_technical_need)
+      expect(orchestrator).not_to receive(:prepare_growth_candidates)
+      expect(orchestrator).not_to receive(:submit_managed_request)
+      expect(Legion::LLM).not_to receive(:chat)
+    end
+
+    it 'reads the original completed receipt without requiring another technical need' do
+      result = orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)
+
+      expect(status_reader).to have_received(:read).with(project_ref: project_ref, request_ref: request_ref, task_context: fleet_context)
+      expect(result).to include(success: true, status: :recorded, operation_id: 'result-original', task_id: 44,
+                                outcome: 'declined', result: native_status[:result], effect: native_status[:effect])
+      expect(result).not_to have_key(:verification)
+    end
+
+    it 'keeps an admitted acknowledgment pending without importing a qualification' do
+      native_status[:status] = 'task.pending'
+      native_status.delete(:operation_id)
+      expect(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).not_to receive(:new)
+
+      result = orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)
+      expect(result).to include(success: true, status: :pending, task_id: 44, operation_id: 'result-original')
+    end
+
+    it 'preserves original owner refusal instead of opening another intake' do
+      allow(status_reader).to receive(:read).and_return(success: false, reason: :withdrawn_request)
+      expect(orchestrator).not_to receive(:run_contract_intake)
+      expect(orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)).to include(success: false, error: :withdrawn_request)
+    end
+
+    it 'holds a changed revision without treating a receipt as new intake' do
+      native_status[:request_revision] = 2
+      expect(orchestrator).not_to receive(:run_contract_intake)
+      expect(orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)).to include(success: false, error: :developer_status_mismatch)
+    end
+
+    it 'does not invent a terminal operation from the initial assignment' do
+      native_status.delete(:operation_id)
+      expect(orchestrator).not_to receive(:run_contract_intake)
+      expect(orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)).to include(success: false, error: :developer_status_mismatch)
+    end
+
+    it 'preserves original intake for an unadmitted request' do
+      allow(status_reader).to receive(:read).and_return(success: false, reason: :submission_unavailable)
+      expect(orchestrator).to receive(:run_contract_intake).with(hash_including(project_ref: project_ref, request_ref: request_ref)).and_return(
+        success: false, status: :held, reason: :original_intake_control
+      )
+      expect(orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)).to include(reason: :original_intake_control)
+    end
+
+    it 'preserves the actual bound Growth roots normal handoff path' do
+      binding = { root_function_id: 241 }
+      native_status.merge!(status: 'task.pending', entry_binding: binding)
+      context = fleet_context.merge(task_id: 44, function_id: 241, entry_binding: binding)
+      expect(orchestrator).to receive(:run_contract_intake).and_return(success: false, status: :held, reason: :original_handoff_control)
+
+      context_api.with_task_context(context) do
+        expect(orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref)).to include(reason: :original_handoff_control)
+      end
+    end
+  end
 end

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.121] - 2027-01-02
+
+### Fixed
+- Reconcile an already admitted original Developer request through the existing native Growth entry before requiring technical-need intake.
+- Preserve the active bound Growth root's normal handoff and unadmitted intake, and hold unavailable or mismatched original receipts without creating another request or context.
+
 ## [0.3.120] - 2027-01-02
 
 ### Fixed
