@@ -31,11 +31,15 @@ module Legion
             return { success: false, reason: :disabled } unless settings[:enabled] == true
             return { success: false, reason: :project_custody_unavailable } unless assessment_owners_available?
 
-            owner = developer_project_request
-            original = owner.resolve_request(project_ref: project_ref, request_ref: request_ref)
+            reader = project_request_reader
+            return { success: false, reason: reader[:reason] } unless reader[:success]
+
+            owner = reader[:owner]
+            original = owner.resolve_request(project_ref: project_ref, request_ref: request_ref, task_context: reader[:task_context])
             return { success: false, reason: original[:reason] || :project_custody_unavailable } unless original[:success]
 
-            { success: true, owner: owner, original: original, project_ref: project_ref, request_ref: request_ref }
+            { success: true, owner: owner, original: original, project_ref: project_ref, request_ref: request_ref,
+              task_context: reader[:task_context], custody: reader[:custody] }
           end
 
           def project_technical_need(request:, **)
@@ -48,7 +52,7 @@ module Legion
               reference:    declaration[:reference],
               digest:       declaration[:sha256],
               role:         'technical_need',
-              task_context: nil
+              task_context: request[:task_context]
             )
             return { success: false, reason: material[:reason] || :evidence_unavailable } unless material[:success]
 
@@ -95,6 +99,41 @@ module Legion
           def assessment_owners_available?(**)
             !developer_project_request.nil? && Legion::Extensions.const_defined?(:Catalog, false) &&
               Legion::Extensions::Catalog.const_defined?(:Registry, false)
+          end
+
+          def project_request_reader(**)
+            context = project_request_context
+            if local_project_context?(context: context)
+              owner = developer_local_project_request
+              unless owner.respond_to?(:local_candidate?) && owner.local_candidate?(task_context: context)
+                return { success: false,
+                         reason:  :local_project_custody_unavailable }
+              end
+              return { success: false, reason: :local_project_custody_unavailable } unless owner.respond_to?(:local?) && owner.local?(task_context: context)
+
+              return { success: true, owner: owner, task_context: context, custody: :local }
+            end
+
+            return { success: false, reason: :tenant_scope_unavailable } unless fleet_project_context?(context: context)
+
+            owner = developer_project_request
+            return { success: false, reason: :project_custody_unavailable } unless owner
+
+            { success: true, owner: owner, task_context: context, custody: :fleet }
+          end
+
+          def project_request_context(**)
+            context = Legion::Context.current_task_context if defined?(Legion::Context)
+            context.is_a?(Hash) ? context : {}
+          end
+
+          def local_project_context?(context:, **)
+            context.is_a?(Hash) && context[:tenant_id].nil? &&
+              %i[entry_binding relationship_id chain_id parent_id master_id].all? { |key| context[key].nil? }
+          end
+
+          def fleet_project_context?(context:, **)
+            context.is_a?(Hash) && context[:tenant_id].is_a?(String) && !context[:tenant_id].strip.empty?
           end
 
           def scoped_technical_need?(need:, original:, **)
@@ -159,6 +198,20 @@ module Legion
 
             helpers = developer.const_get(:Helpers, false)
             helpers.const_get(:ProjectRequest, false) if helpers.const_defined?(:ProjectRequest, false)
+          end
+
+          def developer_local_project_request(**)
+            return unless Legion::Extensions.const_defined?(:Developer, false)
+
+            developer = Legion::Extensions.const_get(:Developer, false)
+            return unless developer.const_defined?(:Helpers, false)
+
+            helpers = developer.const_get(:Helpers, false)
+            require 'legion/extensions/developer/helpers/local_project_request' unless helpers.const_defined?(:LocalProjectRequest, false)
+            helpers.const_get(:LocalProjectRequest, false) if helpers.const_defined?(:LocalProjectRequest, false)
+          rescue LoadError => e
+            handle_exception(e, level: :warn, operation: :load_local_project_request)
+            nil
           end
 
           def developer_requests_runner(**)

@@ -8,6 +8,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   let(:request_digest) { 'a' * 64 }
   let(:material_digest) { 'b' * 64 }
   let(:trace) { { started_at: Time.now.utc, steps: [] } }
+  let(:fleet_context) { { tenant_id: 'fleet-growth', principal_id: 'fleet-owner', principal_type: :human, source: 'api' } }
+  let(:context_api) do
+    Module.new.tap do |value|
+      value.define_singleton_method(:current_task_context) { Thread.current[:growth_project_delivery_context] }
+      value.define_singleton_method(:with_task_context) do |context, &block|
+        previous = Thread.current[:growth_project_delivery_context]
+        begin
+          Thread.current[:growth_project_delivery_context] = context
+          block.call
+        ensure
+          Thread.current[:growth_project_delivery_context] = previous
+        end
+      end
+    end
+  end
   let(:need) { { schema_version: 1, kind: 'technical_need', scope_ref: 'scope-growth-1' } }
   let(:original) do
     {
@@ -36,6 +51,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   let(:preparation) { instance_double(Legion::Extensions::MindGrowth::Helpers::ContractPreparation, inventory_for_request: { success: true, inventory: {} }) }
 
   before do
+    stub_const('Legion::Context', context_api)
     stub_const('Legion::Extensions::Developer', Module.new)
     stub_const('Legion::Extensions::Developer::Helpers', Module.new)
     stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', owner)
@@ -48,7 +64,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   around do |example|
-    Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: true } }) { example.run }
+    previous = Thread.current[:growth_project_delivery_context]
+    begin
+      Thread.current[:growth_project_delivery_context] = fleet_context
+      Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: true } }) { example.run }
+    ensure
+      Thread.current[:growth_project_delivery_context] = previous
+    end
   end
 
   describe 'managed Developer admission' do
