@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.115] - 2027-01-02
+
+### Fixed
+- Select Developer's owner-scoped `LocalProjectRequest` for tracked local human/process contexts without tenant or chain custody, while retaining the existing `ProjectRequest` reader for explicit fleet tenants.
+- Pass the authentic task context into local custody reads and hold unavailable or cross-owner local requests without inventing a tenant or falling back across custody owners.
+
 ## [0.3.114] - 2027-01-01
 
 ### Changed
