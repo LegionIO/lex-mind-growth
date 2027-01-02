@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.120] - 2027-01-02
+
+### Fixed
+- Leave unspecified independent reviewer selection with SSoT instead of silently assigning the enrollment's generation route as its reviewer model.
+- Preserve explicit review determinations, ordinary public-chat execution and original frozen comparison controls without adding inference or scoring shortcuts.
+
 ## [0.3.119] - 2027-01-02
 
 ### Changed

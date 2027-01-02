@@ -91,6 +91,10 @@ then separately checks the parent's current eligibility. Historical evidence
 cannot authorize new use, and a late observation cannot automatically reselect a
 rolled-back generation.
 
+An enrollment's explicit generation route does not select an unspecified
+independent reviewer. Reviewers omitted by the caller remain dynamically routed
+by SSoT; existing explicit review determinations are preserved.
+
 `SelectedGrowthRequest#construction_input(project_ref:, request_ref:)` returns
 neutral source/input material updates for the original owner's explicit request
 creation or revision. The owner retains the other declared materials and uses
