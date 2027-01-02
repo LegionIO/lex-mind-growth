@@ -8,6 +8,7 @@ require 'legion/json/helper'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/candidate_verification'
 require 'legion/extensions/mind_growth/helpers/local_adoption_sources'
+require 'legion/extensions/mind_growth/helpers/managed_adoption'
 
 module Legion
   module Extensions
@@ -20,6 +21,7 @@ module Legion
           include Legion::Logging::Helper
           include Legion::JSON::Helper
           include Legion::Extensions::MindGrowth::Helpers::LocalAdoptionSources
+          include Legion::Extensions::MindGrowth::Helpers::ManagedAdoption
 
           TARGET = 'lib/legion/extensions/mind_growth/helpers/canary_practice.rb'
           FEEDBACK_TARGET = 'lib/legion/extensions/mind_growth/helpers/revision_feedback.rb'
@@ -68,7 +70,7 @@ module Legion
           end
 
           def rollback(expected_generation_id: nil, **)
-            prepare!
+            prepare!(recovery: true)
             return rollback_source_set(expected_generation_id: expected_generation_id) if source_set_policy?
 
             locked do
@@ -106,7 +108,7 @@ module Legion
           # Read the durable selection and compare it with this process's
           # already-bound receipt. Selection itself never loads Ruby.
           def pending_selection(**)
-            prepare!
+            prepare!(recovery: managed_policy_requested?(policy: settings[:local_adoption]))
             return source_set_pending_selection if source_set_policy?
 
             pointer = selection
@@ -144,6 +146,9 @@ module Legion
               return { success: true, loaded: false, status: :disabled }
             end
 
+            managed_requested = managed_policy_requested?(policy: policy)
+            return unavailable_managed_descriptor(policy: policy) if managed_requested && !managed_owner_context?
+
             if adoption_command_absent?(policy: policy)
               @policy = policy
               result = evidence(pointer: nil, status: :baseline).merge(loaded: false, loaded_path: baseline_path,
@@ -153,12 +158,8 @@ module Legion
               return result
             end
 
-            prepare!(starting: true)
-            if source_set_policy?
-              result = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.deep_freeze(load_source_set)
-              self.class.record_loaded(result: result)
-              return result
-            end
+            prepare!(starting: true, recovery: managed_requested)
+            return load_selected_source_set(managed: managed_requested) if source_set_policy?
 
             pointer = selection
             if pointer && pointer[:generation_id]
@@ -185,6 +186,8 @@ module Legion
             self.class.record_loaded(result: result)
             result
           rescue Rejected => e
+            return rejected_managed_descriptor(error: e, policy: policy) if managed_requested
+
             raise SecurityError, e.message
           end
 
@@ -222,14 +225,17 @@ module Legion
           end
 
           def canary_scope_available?
+            return true if managed_release_policy?
             return true if settings[:canary].is_a?(Hash)
 
             enrollment = settings[:local_verification]
             enrollment.is_a?(Hash) && enrollment.dig(:enrollment, :job, :canary).is_a?(Hash)
           end
 
-          def prepare!(reading: false, starting: false)
+          def prepare!(reading: false, starting: false, recovery: false)
             @policy = settings[:local_adoption]
+            @recovery_read = recovery
+            @managed_record = managed_policy_record(policy: @policy, recovery: recovery)
             unless @policy.is_a?(Hash) && (reading || @policy[:enabled] == true) && @policy[:worker_id].is_a?(String) &&
                    @policy[:worker_id].match?(/\A[a-zA-Z0-9][\w.-]{0,127}\z/) && %w[explicit verified_scope].include?(@policy[:mode]) &&
                    settings[:enabled] == true && settings[:autonomous_build] == true && canary_scope_available?
@@ -275,6 +281,13 @@ module Legion
           end
 
           def validate_mode!
+            if managed_release_policy?
+              raise Rejected, 'Invalid managed source scopes' unless @policy[:source_scopes].nil? || @policy[:source_scopes].is_a?(Hash)
+
+              source_set_engine
+              return
+            end
+
             if @policy[:feature_set] || @policy[:source_scopes]
               unless source_set_policy? && @policy[:mode] == 'verified_scope' && @policy[:source_scopes].is_a?(Hash)
                 raise Rejected, 'An enrolled source-set policy is required'

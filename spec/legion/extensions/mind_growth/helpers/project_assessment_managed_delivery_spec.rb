@@ -60,7 +60,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
     allow(orchestrator).to receive(:assessment_owners_available?).and_return(true)
     allow(orchestrator).to receive(:decode_technical_need).and_return(need)
     allow(orchestrator).to receive(:scoped_technical_need?).and_return(true)
-    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed' })
+    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed', disposition: 'repair' })
   end
 
   around do |example|
@@ -74,6 +74,17 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   end
 
   describe 'managed Developer admission' do
+    it 'retains reuse and composition as advice without offering a construction successor' do
+      %w[reuse compose].each do |disposition|
+        allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed', disposition: disposition })
+        expect(orchestrator).not_to receive(:submit_managed_request)
+
+        result = orchestrator.send(:run_project_assessment, trace: trace, project_ref: project_ref, request_ref: request_ref)
+
+        expect(result).to include(success: true, status: :recorded, assessment: { status: 'assessed', disposition: disposition })
+      end
+    end
+
     it 'holds a managed assessment when the documented Requests API is not deployed' do
       result = orchestrator.send(:run_project_assessment, trace: trace, project_ref: project_ref, request_ref: request_ref)
 

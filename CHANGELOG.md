@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.118] - 2027-01-02
+
+### Added
+- Reconcile original managed qualification/source receipts for recovery without treating historical evidence as current eligibility.
+- Prepare inert selected execution descriptors and neutral construction material through the existing selection owner and original project custody.
+- Verify original parent/source links, refuse automatic reselection after rollback, and preserve actual cold Exec and context receipt identities separately from unknown provider consumption.
+- Keep reuse/composition advice from starting construction and preserve standalone/cold historical imports through explicit gem-rooted dependencies.
+
 ## [0.3.117] - 2027-01-02
 
 ### Changed

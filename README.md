@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.117
+**Version** 0.3.118
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -55,8 +55,10 @@ Omitting both typed inputs preserves the existing idea heuristic.
 missing result/use explicit. Historical canary status restores its original
 grades, attempt refusals, feedback and diagnostics through shared receipt checks.
 Status does not run Canary, call a model, grade, build or write a new admission.
-Managed publication remains held, and unknown selection/qualification versions
-remain untouched. Existing human release decisions and source-set checks apply.
+Managed publication requires the existing explicit verification pin, independent
+qualification, exact original parent bytes and current native owner checks.
+Unknown selection/qualification versions remain untouched. Qualification and the
+human release decision stay separate.
 
 `CandidateVerification#import_assessment(project_ref:, request_ref:,
 assessment_ref:, assessment_digest:)` reads the original terminal result through
@@ -72,6 +74,29 @@ qualification. Importing and reading do not execute a candidate or rerun Eval.
 the original terminal result, assessment and effect references without dispatch.
 Older Developer installations without this interface return an unavailable
 observation. A quorum, role label or diagnostic competition cannot select code.
+
+Managed `LocalAdoption#load_selected` rebuilds an inert execution descriptor;
+it never requires the selected Ruby in the daemon. Without an actual verified
+owner context it withholds the offer until an ordinary owner invocation can
+recheck it. Rollback authenticates original immutable invocation/source receipts,
+then separately checks the parent's current eligibility. Historical evidence
+cannot authorize new use, and a late observation cannot automatically reselect a
+rolled-back generation.
+
+`SelectedGrowthRequest#construction_input(project_ref:, request_ref:)` returns
+neutral source/input material updates for the original owner's explicit request
+creation or revision. The owner retains the other declared materials and uses
+its existing compare-and-swap API; this read never writes another stage's slot
+or submits work. It preserves the exact original UTF-8 public-input bytes and
+separate selection, source-set and execution commitments.
+
+`RetainedRepairUse#project_use(project_ref:, request_ref:, operation_id:,
+receipt_ref:, receipt_digest:)` reads the original observation operation and its
+committed receipt. It checks the actual cold Exec invocation and returned String,
+then the declared construction successor and context lineage. Matching an offered
+buffer, cached answer or native callable return cannot establish positive remote
+submission or deployed adapter conformance. Such evidence remains execution or
+matched-input evidence with consumption unknown; it grants no benefit or gain.
 
 The gem packages its CLI policy for the existing dormant host registry. The
 legacy host binding remains the active command owner until the host explicitly

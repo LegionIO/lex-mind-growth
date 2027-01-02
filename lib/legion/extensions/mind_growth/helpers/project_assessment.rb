@@ -90,6 +90,7 @@ module Legion
                        project_ref: request[:project_ref], request_ref: request[:request_ref], request_revision: original[:request_revision],
                        request_digest: original[:request_digest], trace: trace }
             return result unless result.dig(:assessment, :status) == 'assessed'
+            return result unless %w[repair create].include?(result.dig(:assessment, :disposition))
 
             admission = submit_managed_request(original: original, project_ref: request[:project_ref], request_ref: request[:request_ref],
                                                operation_id: material[:operation_id])
@@ -224,7 +225,21 @@ module Legion
               project_ref: binding[:project_ref], request_ref: binding[:request_ref],
               assessment_ref: assessment[:reference], assessment_digest: assessment[:digest]
             )
-            result.merge(status: :recorded, verification: verification)
+            observed = result.merge(status: :recorded, verification: verification)
+            adoption = select_managed_qualification(verification: verification)
+            adoption ? observed.merge(adoption: adoption) : observed
+          end
+
+          def select_managed_qualification(verification:, **)
+            policy = settings[:local_adoption]
+            return unless verification[:qualified] == true && policy[:enabled] == true && policy[:mode] == 'explicit'
+            return unless policy[:verification_id] == verification[:verification_id]
+
+            adoption = Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new
+            selected = adoption.pending_selection
+            return { success: false, status: :held, reason: :explicit_reselection_required } if selected[:rolled_back_from]
+
+            adoption.select(verification_id: verification[:verification_id])
           end
 
           def managed_status_projection(status:, binding:, **)

@@ -19,11 +19,21 @@ module Legion
             nil
           end
 
+          def source_verification(verification_id:, **)
+            record = verification(verification_id: verification_id)
+            return record unless record && record[:record_kind] == 'managed_qualification'
+
+            materialize_managed_source(record: record, recovery: true)
+          rescue LoadError, Legion::JSON::ParseError, Legion::Extensions::MindGrowth::Helpers::AssessmentInput::Rejected, IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :read_archived_managed_source)
+            nil
+          end
+
           private
 
-          def materialize_managed_source(record:, **)
+          def materialize_managed_source(record:, recovery: false, **)
             identity = record[:binding]
-            custody = managed_source_custody(identity: identity)
+            custody = recovery ? managed_recovery_custody(record: record) : managed_source_custody(identity: identity)
             return unless custody
 
             request = custody[:original][:request]
@@ -46,7 +56,8 @@ module Legion
             return unless changed.one?
 
             implementation = managed_implementation_material(custody: custody, assessment: record[:assessment])
-            return unless implementation && managed_implementation_sources?(implementation: implementation, sources: after, assessment: record[:assessment])
+            return unless managed_implementation_parent?(implementation: implementation, custody: custody)
+            return unless managed_implementation_sources?(implementation: implementation, sources: after, assessment: record[:assessment])
 
             managed_source_projection(record: record, before: before, after: after, changed: changed.first,
                                       candidate_digest: reference[:candidate_digest], implementation: implementation)
@@ -98,6 +109,13 @@ module Legion
                                     role: 'implementation')
           end
 
+          def managed_implementation_parent?(implementation:, custody:, **)
+            implementation.is_a?(Hash) &&
+              implementation[:original_request] == custody[:original].slice(:project_ref, :request_ref, :request_revision, :request_digest) &&
+              implementation[:scope_ref] == custody[:original][:scope_ref] &&
+              implementation[:parent_source_manifest] == custody[:original].dig(:request, :source_manifest)
+          end
+
           def managed_implementation_sources?(implementation:, sources:, assessment:, **)
             return false unless implementation.is_a?(Hash)
 
@@ -121,8 +139,9 @@ module Legion
           end
 
           def managed_source_bytes(custody:, operation_id:, reference:, checksum:, role:, **)
+            origin = custody.fetch(:origin, {})
             material = custody[:owner].read_material(scope_ref: custody[:original][:scope_ref], operation_id: operation_id,
-                                                     reference: reference, digest: checksum, role: role, task_context: custody[:task_context])
+                                                     reference: reference, digest: checksum, role: role, task_context: custody[:task_context], **origin)
             return unless material[:success] && material[:material].is_a?(String)
 
             bytes = material[:material]

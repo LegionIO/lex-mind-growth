@@ -131,7 +131,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
     allow(orchestrator).to receive(:assessment_owners_available?).and_return(true)
     allow(orchestrator).to receive(:decode_technical_need).and_return(need)
     allow(orchestrator).to receive(:scoped_technical_need?).and_return(true)
-    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed' })
+    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed', disposition: 'repair' })
   end
 
   around do |example|

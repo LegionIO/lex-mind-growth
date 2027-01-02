@@ -16,11 +16,15 @@ module Legion
           # Re-authenticate the published selection, not a job's proposed ID.
           # A rollback can select the same generation with a new selection ID.
           def source_set_pending_selection
-            prepare!(reading: true)
+            prepare!(reading: true, recovery: @recovery_read == true)
             source_set_reject!('An enrolled source-set policy is required') unless source_set_policy?
 
             pointer = selection
             state = current_source_set(pointer: pointer)
+            if managed_release_policy? && !current_managed_parent?(state: state)
+              return source_set_evidence(pointer: pointer, state: state, status: :held).merge(success: false, reason: :current_qualification_unavailable)
+            end
+
             status = source_selection_status(pointer: pointer, state: state)
             result = source_set_evidence(pointer: pointer, state: state, status: status)
             source_set_reject!('The selected generation changed while reading') unless selection == pointer
@@ -41,10 +45,14 @@ module Legion
               return Legion::Extensions::MindGrowth::Helpers::RetainedRepairUse.snapshot(reference: reference, current: current)
             end
 
-            prepare!(reading: true)
+            managed = managed_policy_requested?(policy: settings[:local_adoption])
+            prepare!(reading: true, recovery: managed)
             return unless source_set_policy?
 
-            source_set_archive(reference: reference, current: current).fetch(:state)
+            state = source_set_archive(reference: reference, current: current).fetch(:state)
+            return if managed && current && !current_managed_parent?(state: state)
+
+            state
           rescue Legion::Extensions::MindGrowth::Helpers::LocalAdoption::Rejected, Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet::Rejected,
                  Legion::JSON::ParseError, KeyError, IOError, SystemCallError, SecurityError => e
             handle_exception(e, level: :warn, operation: :snapshot_local_generation)
@@ -79,7 +87,14 @@ module Legion
             ids = state[:authorities].values.filter_map { |entry| entry[:verification_id] }.uniq
             return if ids.empty?
 
-            requests = ids.map { |id| source_set_authority.verified(verification_id: id)&.dig(:binding, :request) }
+            requests = ids.map do |id|
+              record = source_set_authority.verified(verification_id: id)
+              if record && record[:record_kind] == 'managed_qualification'
+                record[:binding].slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref, :origin)
+              else
+                record&.dig(:binding, :request)
+              end
+            end
             requests if requests.all?(Hash)
           end
 
@@ -148,6 +163,10 @@ module Legion
 
           def source_selection_status(pointer:, state:)
             loaded = self.class.loaded
+            if loaded && loaded[:descriptor_ready] == true && loaded[:pid] == ::Process.pid && loaded[:reference] == state[:reference] &&
+               loaded[:selection_id] == pointer&.[](:selection_id)
+              return :active
+            end
             return :baseline if pointer.nil? && !loaded&.dig(:loaded)
 
             expected = { pid: ::Process.pid, worker_store_path: @root, worker_id: @policy[:worker_id],
@@ -159,14 +178,17 @@ module Legion
           end
 
           def source_set_engine
+            scopes = @policy[:source_scopes]
+            scopes = {} if managed_release_policy? && scopes.nil?
             @source_set_engine ||= Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.new(
-              feature_set: @policy[:feature_set], source_scopes: @policy[:source_scopes], authority: source_set_authority
+              feature_set: @policy[:feature_set], source_scopes: scopes, authority: source_set_authority
             )
           end
 
           def source_set_authority
             @source_set_authority ||= Legion::Extensions::MindGrowth::Helpers::SourceSetAuthority.new(
-              parent_context: @retained_parent&.fetch(:context, nil) || @retained_parent&.dig(:decision, :retained_context)
+              parent_context: @retained_parent&.fetch(:context, nil) || @retained_parent&.dig(:decision, :retained_context),
+              recovery:       @recovery_read == true && managed_release_policy?
             )
           end
 
@@ -253,6 +275,9 @@ module Legion
               parent_ref = manifest.dig(:source_set, :transition, :parent_reference)
               parent = parent_ref && source_set_archive(reference: parent_ref, current: false)
               target = parent ? parent[:state] : source_set_baseline
+              if managed_generation?(manifest: manifest) && !current_managed_parent?(state: target)
+                source_set_reject!('The original parent is not currently eligible')
+              end
               pointer = publish(pointer: source_set_rollback_pointer(previous: previous, parent: parent, state: target))
               target = source_set_engine.with_reference(state: target, reference: source_set_reference(pointer: pointer)) if pointer[:generation_id]
               source_set_evidence(pointer: pointer, state: target, status: :rolled_back)
@@ -534,8 +559,10 @@ module Legion
           end
 
           def load_source_generation(pointer:, state:, selected_pointer:)
-            source_set_unbound!
             manifest = source_set_manifest(pointer: pointer)
+            return load_managed_descriptor(pointer: pointer, state: state, selected_pointer: selected_pointer) if managed_generation?(manifest: manifest)
+
+            source_set_unbound!
             paths = source_set_load_paths(manifest: manifest)
             source_set_reject!('The selected generation changed before binding') unless selection == selected_pointer
             require_source_set(paths: paths, manifest: manifest)
@@ -626,6 +653,10 @@ module Legion
             return {} unless pointer[:generation_id]
 
             record = source_set_authority.verified(verification_id: pointer[:verification_id])
+            if record && record[:record_kind] == 'managed_qualification'
+              return { producer_request_sha256: record[:binding][:request_digest], producer_run_id: nil }
+            end
+
             request = record&.dig(:binding, :request)
             source_set_reject!('The native producer request is unavailable') unless request.is_a?(Hash)
 

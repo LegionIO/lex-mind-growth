@@ -14,6 +14,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::CandidateVerification, '
   let(:owner) { Module.new }
   let(:implementation) do
     { scope_ref: 'scope-001', parent_ref: { reference: 'parent-control-001', digest: 'b' * 64 }, source_set_digest: 'c' * 64,
+      original_request: identity.slice(:project_ref, :request_ref, :request_revision, :request_digest),
+      parent_source_manifest: original[:request][:source_manifest],
       manifest: { entries: after.map { |path, bytes| { path: path, bytes: bytes, byte_length: bytes.bytesize, sha256: sha(bytes) } } } }
   end
   let(:candidate) { identity.merge(schema: 1, claim: 'project_candidate', sources: after) }

@@ -8,6 +8,8 @@ require 'legion/extensions/mind_growth/helpers/local_adoption'
 require 'legion/extensions/mind_growth/helpers/selected_baseline_custody'
 require 'legion/extensions/mind_growth/helpers/sibling_comparison_input'
 require 'legion/extensions/mind_growth/helpers/transfer_worker'
+require 'legion/extensions/mind_growth/helpers/assessment_input'
+require 'legion/extensions/mind_growth/helpers/managed_construction_input'
 
 module Legion
   module Extensions
@@ -19,6 +21,7 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::JSON::Helper
+          include Legion::Extensions::MindGrowth::Helpers::ManagedConstructionInput
 
           def resolve(request:, **)
             return held(:invalid_selected_job_request) unless request.is_a?(Hash)

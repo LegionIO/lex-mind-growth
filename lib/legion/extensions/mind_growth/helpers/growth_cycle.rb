@@ -90,11 +90,18 @@ module Legion
           end
 
           def current_growth_source
+            policy = settings[:local_adoption]
+            if policy.is_a?(Hash) && policy[:mode] == 'explicit' && policy[:feature_set].is_a?(String) && policy[:verification_id].is_a?(String)
+              Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.load_selected
+            end
             source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(feature_set: settings.dig(:local_adoption, :feature_set))
             adoption = source[:adoption] || {}
             log.info "operation=growth_source_binding pid=#{source[:pid]} status=#{source[:status]} " \
                      "generation_id=#{adoption[:generation_id]} source_set_sha256=#{adoption[:source_set_sha256]}"
             source
+          rescue SecurityError => e
+            handle_exception(e, level: :warn, operation: :read_growth_source_binding)
+            { pid: ::Process.pid, status: :held, reason: :selected_source_unavailable, methods: {}, adoption: nil }
           end
 
           def reactor_status
