@@ -98,16 +98,8 @@ module Legion
                 proposal.transition!(:approved)
                 Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
               end
-              result = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(
-                proposal_ids: [proposal_id], base_path: base_path, force: true
-              )
-              if result[:builds].empty?
-                log.info "[governance] build held for #{proposal_id}: #{result[:error] || result[:held]}"
-                { action: :build_held, result: result, tally: tally }
-              else
-                log.info "[governance] build triggered for #{proposal_id}"
-                { action: :build_triggered, build: result[:builds].first, tally: tally }
-              end
+              log.info "operation=governance_resolved proposal_id=#{proposal_id} decision=approved effect=none base_path_supplied=#{!base_path.nil?}"
+              { action: :approved, status: :observed, tally: tally }
             when :rejected
               log.info "[governance] proposal rejected: #{proposal_id}"
               proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)

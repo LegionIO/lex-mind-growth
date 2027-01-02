@@ -35,7 +35,8 @@ module Legion
             end
             records = paths.sort.filter_map do |path|
               record = read_record(path: path, max_bytes: limits[:result_bytes], max_depth: limits[:json_depth])
-              next unless record && record[:record_kind] == 'demand_assessment'
+              return { success: false, reason: :evidence_unavailable, count: nil, records: [] } unless record
+              next unless record[:record_kind] == 'demand_assessment'
 
               name = File.basename(path, '.json').split('-', 2)
               { assessment: record[:assessment], evidence_revision: record[:evidence_revision],
@@ -55,7 +56,7 @@ module Legion
             return unless original.is_a?(Hash)
 
             original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref, :operation_id,
-                           :material_ref, :material_digest)
+                           :material_ref, :material_digest, :custody)
           end
 
           def assessment_reference(reference:, **)
@@ -102,8 +103,12 @@ module Legion
           def native_assessment_origin_current?(original:, **)
             return false unless original.is_a?(Hash) && defined?(Legion::Extensions::Developer::Helpers::ProjectRequest)
 
-            owner = Legion::Extensions::Developer::Helpers::ProjectRequest
-            current = owner.resolve_request(project_ref: original[:project_ref], request_ref: original[:request_ref])
+            custody = resolve_project_custody(project_ref: original[:project_ref], request_ref: original[:request_ref])
+            return false unless custody[:success]
+            return false if original.key?(:custody) && original[:custody] != project_custody_identity(custody: custody)
+
+            owner = custody[:owner]
+            current = custody[:original]
             return false unless current[:success] && %i[project_ref request_ref request_revision request_digest scope_ref].all? do |key|
               current[key] == original[key]
             end
@@ -112,7 +117,7 @@ module Legion
             return false unless native_assessment_material_declared?(current: current, original: original)
 
             material = owner.read_material(scope_ref: current[:scope_ref], operation_id: original[:operation_id], reference: original[:material_ref],
-                                           digest: original[:material_digest], role: 'technical_need', task_context: nil)
+                                           digest: original[:material_digest], role: 'technical_need', task_context: custody[:task_context])
             return false unless material[:success] && material[:material].is_a?(String) && material[:material] == original[:material_bytes]
 
             decoded = Legion::Extensions::MindGrowth::Helpers::AssessmentInput.decode(bytes:     material[:material],

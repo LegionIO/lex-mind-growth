@@ -476,7 +476,7 @@ module Legion
             { valid: true, data: data, raw: raw,
               metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :debug, operation: :parse_transfer_response)
+            handle_exception(e, level: :warn, operation: :parse_transfer_response)
             { valid: false, data: nil, raw: raw.to_s,
               metadata: { request_id: response.request_id, routing: response.routing, tokens: response.tokens, stop: response.stop } }
           end

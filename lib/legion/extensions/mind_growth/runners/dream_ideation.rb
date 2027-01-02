@@ -35,17 +35,14 @@ module Legion
               name   = rec.is_a?(Hash) ? rec[:name] : rec.to_s
               result = Legion::Extensions::MindGrowth::Runners::Proposer.propose_concept(
                 name:        "lex-dream-#{name.to_s.downcase.gsub(/[^a-z0-9]/, '-')}",
-                description: "Dream-originated proposal for #{name} cognitive capability",
+                description: "Inventory-analysis proposal for #{name} cognitive capability",
                 enrich:      false
               )
               next unless result[:success]
 
               proposal_id = result[:proposal][:id]
               proposal    = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
-              proposal.origin = :dream
-
-              # Apply novelty bonus to the proposal's scores for dream-originated concepts
-              apply_novelty_bonus(proposal: proposal, bonus: dream[:novelty_bonus])
+              proposal.origin = :inventory_analysis
 
               Legion::Extensions::MindGrowth::Runners::Proposer.persist_proposal(proposal)
               proposals << proposal.to_h

@@ -118,9 +118,13 @@ module Legion
             stored = Legion::Extensions::Swarm::Runners::Workspace.workspace_put(
               charter_id: charter_id, key: key, value: summary, author: 'mind-growth'
             )
-            success = results.all? { |row| row[:success] == true && row[:compatible] != false }
+            success = charter_type != :parallel_build && results.all? { |row| row[:success] == true && row[:compatible] != false }
             log.debug { "operation=execute_swarm_build charter_id=#{charter_id} type=#{charter_type} results=#{results.size} stored=#{stored[:success]}" }
             report = { success: success, charter_id: charter_id, charter_type: charter_type, results: results }
+            if charter_type == :parallel_build
+              report[:status] = :held
+              report[:reason] = :original_request_required
+            end
             return report if stored[:success] == true
 
             report.merge(success: false, reason: :workspace_write_unconfirmed)
@@ -229,15 +233,7 @@ module Legion
           end
 
           def execute_parallel_build(proposal_ids:)
-            return [] if proposal_ids.empty?
-
-            batch = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(proposal_ids: proposal_ids)
-            results = batch[:builds] + batch[:held].map do |held|
-              { success: false, proposal_id: held[:proposal_id], error: held[:reason] }
-            end
-            return results if batch[:success] || results.any?
-
-            proposal_ids.map { |id| { success: false, proposal_id: id, error: batch[:error] } }
+            proposal_ids.map { |id| { success: false, proposal_id: id, error: :original_request_required } }
           end
 
           def compare_proposals(pair:)

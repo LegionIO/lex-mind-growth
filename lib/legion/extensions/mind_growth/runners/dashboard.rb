@@ -25,7 +25,7 @@ module Legion
 
           def category_distribution(extensions:, **)
             exts = Array(extensions)
-            dist = Helpers::Constants::CATEGORIES.to_h { |c| [c, 0] }
+            dist = Legion::Extensions::MindGrowth::Helpers::Constants::CATEGORIES.to_h { |c| [c, 0] }
 
             exts.each do |ext|
               cat = (ext[:category] || :cognition).to_sym
@@ -37,7 +37,7 @@ module Legion
           end
 
           def build_metrics(**)
-            stats = Runners::Proposer.proposal_stats[:stats]
+            stats = Legion::Extensions::MindGrowth::Runners::Proposer.proposal_stats[:stats]
             by_status = stats[:by_status] || {}
             total     = stats[:total] || 0
 
@@ -67,7 +67,7 @@ module Legion
 
           def top_extensions(extensions:, limit: 10, **)
             exts = Array(extensions)
-            ranked = Helpers::FitnessEvaluator.rank(exts)
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(exts)
             top = ranked.first(limit).map do |e|
               { name:             e[:name] || e[:extension_name],
                 invocation_count: e[:invocation_count] || 0,
@@ -80,7 +80,7 @@ module Legion
 
           def bottom_extensions(extensions:, limit: 10, **)
             exts = Array(extensions)
-            ranked = Helpers::FitnessEvaluator.rank(exts)
+            ranked = Legion::Extensions::MindGrowth::Helpers::FitnessEvaluator.rank(exts)
             bottom = ranked.last(limit).reverse.map do |e|
               { name:             e[:name] || e[:extension_name],
                 invocation_count: e[:invocation_count] || 0,
@@ -92,7 +92,7 @@ module Legion
           end
 
           def recent_proposals(limit: 10, **)
-            result = Runners::Proposer.list_proposals(limit: limit)
+            result = Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: limit)
             log.debug { "operation=recent_proposals limit=#{limit} returned=#{result[:count]}" }
             { success: true, proposals: result[:proposals], count: result[:count] }
           end
@@ -107,7 +107,7 @@ module Legion
               top_extensions:        top_extensions(extensions: exts)[:top],
               bottom_extensions:     bottom_extensions(extensions: exts)[:bottom],
               recent_proposals:      recent_proposals[:proposals],
-              health_summary:        Runners::Monitor.health_summary(extensions: exts),
+              health_summary:        Legion::Extensions::MindGrowth::Runners::Monitor.health_summary(extensions: exts),
               timestamp:             Time.now.utc.iso8601 }
           end
         end

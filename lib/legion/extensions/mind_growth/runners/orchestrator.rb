@@ -20,6 +20,10 @@ require 'legion/extensions/mind_growth/helpers/growth_source_status'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/validated_contract_trial'
 
+# Developer is optional for ordinary Growth. A selected Developer bundle
+# supplies the existing fixed origin resolver before native registration.
+require 'legion/extensions/developer/helpers/project_request' if Gem.loaded_specs.key?('lex-developer')
+
 module Legion
   module Extensions
     module MindGrowth
@@ -40,6 +44,12 @@ module Legion
             definition :run_growth_cycle,
                        desc: 'Review growth opportunities or prepare a locally scoped candidate.',
                        remote_invocable: false, mcp_exposed: false,
+                       entry_binding: if defined?(Legion::Extensions::Developer::Helpers::ProjectRequest)
+                                        { required: false, scope_kind: :project, selector: :request_kind,
+                                          chains: { construct: 'developer.construct.v1', consume: 'developer.consume.v1',
+                                                    consequence: 'developer.consequence.v1' },
+                                          origin_resolver: Legion::Extensions::Developer::Helpers::ProjectRequest }
+                                      end,
                        inputs: {
                          existing_extensions: { type: :array, required: false }, base_path: { type: :string, required: false },
                          max_proposals: { type: :integer, required: false }, force: { type: :boolean, required: false },
@@ -49,7 +59,9 @@ module Legion
                        outputs: { success: { type: :boolean }, status: { type: :string }, trace: { type: :object }, canary: { type: :object },
                                   verification: { type: :object }, adoption: { type: :object }, rollback: { type: :object },
                                   assessment: { type: :object }, project_ref: { type: :string }, request_ref: { type: :string },
-                                  request_revision: { type: :integer }, request_digest: { type: :string } }
+                                  request_revision: { type: :integer }, request_digest: { type: :string },
+                                  task_id: { type: :integer, persist: true }, next: { type: :object, persist: true },
+                                  reason: { type: :string, persist: true } }
             definition :run_approved_build,
                        desc: 'Consume one explicitly reviewed local operator build request.',
                        remote_invocable: false, mcp_exposed: false, inputs: {},
@@ -60,7 +72,11 @@ module Legion
           def run_growth_cycle(existing_extensions: nil, base_path: nil, max_proposals: nil, force: false, source_root: nil,
                                project_ref: nil, request_ref: nil, **)
             trace = { started_at: Time.now.utc, steps: [] }
-            return run_contract_intake(trace: trace, growth: settings, project_ref: project_ref, request_ref: request_ref) if project_ref || request_ref
+            if project_ref || request_ref
+              return run_managed_cycle(trace: trace, project_ref: project_ref, request_ref: request_ref,
+                                       legacy: { existing_extensions: existing_extensions, base_path: base_path,
+                                                 max_proposals: max_proposals, source_root: source_root, force: force })
+            end
             return failure(trace, :invalid_source_root) unless source_root.nil? || source_root.is_a?(String)
 
             trace[:source_root] = File.realpath(source_root) if source_root

@@ -2,6 +2,7 @@
 
 require 'tmpdir'
 require 'digest/sha2'
+require 'legion/extensions/mind_growth/helpers/legacy_fixture_comparison_v1'
 
 RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
   let(:client) { Legion::Extensions::MindGrowth::Client.new }
@@ -66,14 +67,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
 
   it 'invokes an independent local comparison only after the candidate has been saved' do
     evaluator = double('local static comparator')
-    stub_const('Legion::Extensions::Eval::Client', Class.new)
-    allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(evaluator)
+    hide_const('Legion::Extensions::Eval::Client') if defined?(Legion::Extensions::Eval::Client)
+    allow(Legion::Extensions::MindGrowth::Helpers::LegacyFixtureComparisonV1).to receive(:new).and_return(evaluator)
     expect(client.compare_candidate(reference: {})).to include(success: false, reason: :not_started)
     expect(Legion::LLM).not_to have_received(:chat)
     client.run_growth_cycle
     reference = { path => "expect(4).to eq(4)\n" }
-    expect(evaluator).to receive(:compare_fixtures).with(before: { path => source }, candidate: { path => revised }, reference: reference)
-                                                   .and_return(success: true, verified: true)
+    expect(evaluator).to receive(:compare).with(before: { path => source }, candidate: { path => revised }, reference: reference)
+                                          .and_return(success: true, verified: true)
     measured = client.compare_candidate(reference: reference)
     expect(measured).to include(assessment: { success: true, verified: true }, activated: false, verified: false)
     expect(Legion::LLM).to have_received(:chat).once
@@ -84,6 +85,34 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     result = Legion::Extensions::MindGrowth::Runners::Orchestrator.build_autonomous_proposals(proposal_ids: ['elsewhere'], force: true)
     expect(result).to include(success: false, error: :canary_only, builds: [])
     expect(Legion::LLM).not_to have_received(:chat)
+  end
+
+  it 'keeps a recorded native project job out of legacy construction even when business keywords are omitted' do
+    # Host verification and Catalog are boundary doubles here, not business
+    # evidence; the assertion is that this branch cannot start another effect.
+    binding = { scope_kind: 'project', scope_ref: 'guarded-scope', root_function_id: 71, chain_id: 1,
+                chain_name: 'developer.construct.v1', tenant_id: 'guarded-tenant', graph_revision: 'a' * 64,
+                invocation_ref: 81, invocation_digest: 'b' * 64, request_revision: 1, request_digest: 'b' * 64 }
+    context = { task_id: 91, function_id: 92, tenant_id: 'guarded-tenant', chain_id: 1, entry_binding: binding }
+    context_reader = Module.new
+    context_reader.define_singleton_method(:current_task_context) { context }
+    host_status = Module.new
+    host_status.define_singleton_method(:verified_entry_binding) { |task_context:| task_context[:entry_binding] }
+    registry = Module.new
+    snapshot = { operations: [{ function_id: 71, availability: { registered: true }, native_destination: { verified: true },
+                               entry_binding: { origin_resolver: { owner: 'Legion::Extensions::Developer::Helpers::ProjectRequest' } } }] }
+    registry.define_singleton_method(:operation_snapshot) { |**| snapshot }
+    stub_const('Legion::Context', context_reader)
+    stub_const('Legion::Runner', Module.new)
+    stub_const('Legion::Runner::Status', host_status)
+    stub_const('Legion::Extensions::Catalog', Module.new)
+    stub_const('Legion::Extensions::Catalog::Registry', registry)
+
+    expect(described_class.new.run(managed: false)).to include(success: false, reason: :shared_construction_required)
+    snapshot[:operations] = []
+    expect(described_class.new.run).to include(success: false, reason: :project_origin_unavailable)
+    expect(Legion::LLM).not_to have_received(:chat)
+    expect(File.read(@source)).to eq(source)
   end
 
   it 'leaves the admission available when the host is draining' do
@@ -255,8 +284,8 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
     end
 
     before do
-      stub_const('Legion::Extensions::Eval::Client', Class.new)
-      allow(Legion::Extensions::Eval::Client).to receive(:new).and_return(evaluator)
+      hide_const('Legion::Extensions::Eval::Client') if defined?(Legion::Extensions::Eval::Client)
+      allow(Legion::Extensions::MindGrowth::Helpers::LegacyFixtureComparisonV1).to receive(:new).and_return(evaluator)
       allow(editor).to receive(:apply_proposal).with(sources: { path => source }, edits: repair_edits)
                                                .and_return(success: true, sources: { path => second })
       allow(Legion::LLM).to receive(:chat).and_return(response, repair)
@@ -275,7 +304,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
         verified: true, executed: false, method: 'static_fixture_checks',
         status: measurement[:status], success: measurement[:passed]
       }
-      allow(evaluator).to receive(:compare_fixtures).and_return(report.merge(attributes))
+      allow(evaluator).to receive(:compare).and_return(report.merge(attributes))
       client.compare_candidate(reference: reference)
     end
 
@@ -432,7 +461,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::Canary do
         expect(client.run_growth_cycle).to include(status: 'task.skipped')
         ready = operator.compare_candidate(reference: reference)
         expect(ready).to include(success: false, diagnostic_status: :ready)
-        expect(Legion::Extensions::Eval::Client).to have_received(:new).with(fixture_measurements: readings).once
+        expect(Legion::Extensions::MindGrowth::Helpers::LegacyFixtureComparisonV1).to have_received(:new).with(measurements: readings).once
         expect(operator.compare_candidate(reference: reference)[:counterexample_id]).to eq(ready[:counterexample_id])
         expect(Legion::LLM).to have_received(:chat).twice
         result = client.run_growth_cycle.fetch(:canary)

@@ -1,6 +1,6 @@
 # lex-mind-growth
 
-**Version** 0.3.111
+**Version** 0.3.118
 
 A LegionIO cognitive architecture extension for autonomous cognitive expansion. Analyzes the current extension ecosystem against five reference cognitive models (Global Workspace, Free Energy Principle, Dual Process, Somatic Marker, Working Memory), identifies capability gaps, proposes new extensions to address them, evaluates proposals through a multi-dimensional scoring pipeline, and manages a staged build lifecycle for approved proposals.
 
@@ -22,18 +22,24 @@ Provides an autonomous growth loop for the cognitive architecture across multipl
 4. **Validate** — confirm proposal structure and fitness of live extensions
 5. **Govern** — vote-based governance with quorum and risk tiers
 6. **Monitor** — health scoring, usage stats, decay detection, and auto-pruning
-7. **Evolve** — evolutionary pressure: select weak extensions for improvement, merge, replace. Competitive tournament evolution (v0.2.1).
-8. **Swarm** — coordinate multi-agent build swarms with consensus voting (v0.2.0)
+7. **Evolve** — identify weak extensions and retain diagnostic comparisons. Reported metrics can record a winner but cannot replace an implementation; independent qualification and the existing selection owner control deployment.
+8. **Swarm** — retain collaboration charters, proposals, attributed ballots and status. A role-only parallel build is held until original managed request custody exists.
 9. **Introspect** — retrospective session reports, trend analysis, and learning extraction
 10. **CLI** — Inspect local proposals and status with `legionio ai mind-growth` in a host that loads this extension.
 
 ## Local demand assessment
 
 An existing local project owner can supply paired `project_ref:` and
-`request_ref:` to `client.run_growth_cycle`. Growth resolves the current request
-through Developer's existing custody API and reads its uniquely declared
-`technical_need` material. Missing, changed or ambiguous original material stays
-held. This does not create a project, request, task, trial or selection.
+`request_ref:` to `client.run_growth_cycle`. Growth first reconciles an already
+admitted request through the original owner's status and terminal receipts. This
+does not reopen intake or create another project, request or origin. The actual
+bound Growth root retains its normal native handoff.
+
+An unadmitted request still reads its uniquely declared `technical_need` material
+through Developer custody. Missing, changed or ambiguous original material stays
+held. Deterministic assessment creates no project, request, trial or selection;
+an eligible repair/create response uses the existing native admission and
+relationship for the original request.
 
 `ContractPreparation#assess_request(request:, inventory:, **)` calculates advice
 from a bounded version-1 technical need, the current Catalog snapshot and original
@@ -55,8 +61,74 @@ Omitting both typed inputs preserves the existing idea heuristic.
 missing result/use explicit. Historical canary status restores its original
 grades, attempt refusals, feedback and diagnostics through shared receipt checks.
 Status does not run Canary, call a model, grade, build or write a new admission.
-Managed publication remains held, and unknown selection/qualification versions
-remain untouched. Existing human release decisions and source-set checks apply.
+Original schema1 agent-fixture records retain their static, non-executing
+comparison in Growth's versioned compatibility reader. Those reports cannot
+qualify managed work. Explicit static/measured public-interface comparisons keep
+their supported Eval contract; managed qualification consumes original native
+schema2 assessment receipts.
+Managed publication requires the existing explicit verification pin, independent
+qualification, exact original parent bytes and current native owner checks.
+Unknown selection/qualification versions remain untouched. Qualification and the
+human release decision stay separate.
+
+`CandidateVerification#import_assessment(project_ref:, request_ref:,
+assessment_ref:, assessment_digest:)` reads the original terminal result through
+Developer's pure `Helpers::RequestStatus.read` interface. It requires the exact
+request revision, scope, result effect and independently committed Eval schema-2
+assessment. The imported immutable record keeps qualification separate from human
+release approval; it contains no synthesized approval. A completed construction
+without an independent grade cannot qualify. Negative measurements remain recorded,
+and changed, withdrawn or unavailable original custody withholds a saved
+qualification. Importing and reading do not execute a candidate or rerun Eval.
+
+`growth_status[:managed_requests]` uses that same pure owner reader, preserving
+the original terminal result, assessment and effect references without dispatch.
+Older Developer installations without this interface return an unavailable
+observation. A quorum, role label or diagnostic competition cannot select code.
+
+The existing hourly local wake observes retained original references even when
+autonomous construction is disabled or Codegen/Exec is absent. A filename only
+permits the wake; the runner rechecks enablement, shutdown, bounded evidence and
+the authentic current owner. Unavailable evidence stays held. Observation creates
+no proposal or request and performs no model call, qualification or selection.
+Explicit independent inventory, canary, enrollment, operator and rollback calls
+retain their existing paths.
+
+Managed `LocalAdoption#load_selected` rebuilds an inert execution descriptor;
+it never requires the selected Ruby in the daemon. Without an actual verified
+owner context it withholds the offer until an ordinary owner invocation can
+recheck it. Rollback authenticates original immutable invocation/source receipts,
+then separately checks the parent's current eligibility. Historical evidence
+cannot authorize new use, and a late observation cannot automatically reselect a
+rolled-back generation.
+
+The existing rollback command can authenticate an original managed source archive
+without a legacy Canary scope. It still requires the exact selected generation
+and LocalAdoption's original owner, parent and release checks.
+
+A restored baseline offers an inert execution descriptor only when the original
+control explicitly links its pre-admission implementation material and untouched
+source vector. Missing historical descriptors remain unavailable. Restoration
+never derives an executable parent by replacing bytes in the candidate descriptor.
+
+An enrollment's explicit generation route does not select an unspecified
+independent reviewer. Reviewers omitted by the caller remain dynamically routed
+by SSoT; existing explicit review determinations are preserved.
+
+`SelectedGrowthRequest#construction_input(project_ref:, request_ref:)` returns
+neutral source/input material updates for the original owner's explicit request
+creation or revision. The owner retains the other declared materials and uses
+its existing compare-and-swap API; this read never writes another stage's slot
+or submits work. It preserves the exact original UTF-8 public-input bytes and
+separate selection, source-set and execution commitments.
+
+`RetainedRepairUse#project_use(project_ref:, request_ref:, operation_id:,
+receipt_ref:, receipt_digest:)` reads the original observation operation and its
+committed receipt. It checks the actual cold Exec invocation and returned String,
+then the declared construction successor and context lineage. Matching an offered
+buffer, cached answer or native callable return cannot establish positive remote
+submission. Such evidence remains execution or
+matched-input evidence with consumption unknown; it grants no benefit or gain.
 
 The gem packages its CLI policy for the existing dormant host registry. The
 legacy host binding remains the active command owner until the host explicitly
@@ -682,7 +754,7 @@ All paths in this table are below `extensions.mind_growth`.
 | Setting | Current default | Effect of an explicit override |
 | --- | --- | --- |
 | `enabled` | `true` | Set `false` before startup to omit Growth from normal host discovery. |
-| `autonomous_build` | `true` | Set `false` to stop the gated Growth cycle and unattended build entry points while keeping standalone analysis available. |
+| `autonomous_build` | `true` | Set `false` to stop unattended construction while keeping standalone analysis and retained native request observation available. |
 | `approved_build.enabled` | `true` | Set `false` to refuse the reviewed operator command. Its default `request` is `nil`. |
 | `local_verification.enabled` | `true` | Set `false` to refuse local verification. Its default `request` is `nil`. |
 | `local_verification.repair.enabled` | `true` | Set `false` to withhold native repair generation. Its default `scope` is `nil`. |
@@ -743,8 +815,9 @@ Create the build directory before allowing unattended builds. It must be outside
 Git working tree (or its working directory when not in Git). Symlinks are resolved;
 per-request `base_path` overrides must stay within the configured directory.
 
-The timer, governance callbacks and parallel swarm builds share the same gate.
-The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
+The timer defaults to one hour. When retained native references exist it observes
+them without creating a request. Governance quorum and swarm roles remain diagnostic;
+they do not authorize construction. `growth_cycle_seconds` sets the interval at startup.
 `tick_budget_ms` is the reporting threshold for an isolated probe or benchmark.
 Both require positive integers. `benchmark_iterations` sets the default number
 of samples. An explicit positive integer `iterations:` takes precedence.

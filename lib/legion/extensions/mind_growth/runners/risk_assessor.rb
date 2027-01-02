@@ -19,12 +19,12 @@ module Legion
           HOT_PATH_CATEGORIES     = %i[perception memory].freeze
 
           def assess_risk(proposal_id:, **)
-            proposal = Runners::Proposer.get_proposal_object(proposal_id)
+            proposal = Legion::Extensions::MindGrowth::Runners::Proposer.get_proposal_object(proposal_id)
             return { success: false, error: :not_found } unless proposal
 
             dimensions = evaluate_dimensions(proposal)
             tier       = calculate_tier(dimensions)
-            recommendation = Helpers::Constants::RISK_RECOMMENDATIONS[tier]
+            recommendation = Legion::Extensions::MindGrowth::Helpers::Constants::RISK_RECOMMENDATIONS[tier]
             log.debug { "operation=assess_risk proposal_id=#{proposal_id} risk_tier=#{tier} recommendation=#{recommendation}" }
 
             { success: true, proposal_id: proposal_id, risk_tier: tier,
@@ -35,7 +35,7 @@ module Legion
             ids = if proposals
                     Array(proposals).map { |p| p.is_a?(Hash) ? p[:id] : p.to_s }
                   else
-                    Runners::Proposer.list_proposals(limit: 100)[:proposals].map { |p| p[:id] }
+                    Legion::Extensions::MindGrowth::Runners::Proposer.list_proposals(limit: 100)[:proposals].map { |p| p[:id] }
                   end
 
             results = ids.filter_map do |id|
@@ -45,7 +45,7 @@ module Legion
               result
             end
 
-            grouped = Helpers::Constants::RISK_TIERS.to_h { |tier| [tier, []] }
+            grouped = Legion::Extensions::MindGrowth::Helpers::Constants::RISK_TIERS.to_h { |tier| [tier, []] }
             results.each { |r| grouped[r[:risk_tier]] << r }
 
             log.debug { "operation=risk_summary requested=#{ids.size} assessed=#{results.size} missing=#{ids.size - results.size}" }

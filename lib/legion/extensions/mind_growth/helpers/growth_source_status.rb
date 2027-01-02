@@ -24,6 +24,7 @@ module Legion
             loaded status pid worker_id worker_store_path generation_id parent_generation_id producer_generation_id
             selection_id verification_id candidate_id scope_sha256 feature_set source_set_sha256 source_digests reference
             selected_manifest_path selected_manifest_sha256 rollback_target rolled_back_from loaded_path loaded_sha256
+            descriptor_ready execution_source_set_digest
           ].freeze
 
           def capture(feature_set: nil, **)
@@ -34,7 +35,7 @@ module Legion
             receipt = adoption.loaded if adoption
             canary = already_loaded(:Canary)
             methods = bound_methods(canary: canary, features: features)
-            adopted = receipt.is_a?(Hash) && receipt[:loaded] == true
+            adopted = receipt.is_a?(Hash) && (receipt[:loaded] == true || receipt[:descriptor_ready] == true)
             { pid: ::Process.pid, status: binding_status(methods: methods, receipt: receipt, features: features), methods: methods,
               adoption: adopted ? metadata_copy(receipt.slice(*RECEIPT_FIELDS)) : nil }
           end
@@ -81,6 +82,8 @@ module Legion
           end
 
           def binding_status(methods:, receipt:, features:)
+            managed = managed_binding_status(receipt: receipt)
+            return managed if managed
             return :unbound unless methods.size == features.size && methods.values.all? { |entry| entry[:sha256].is_a?(String) }
             return :bound if receipt.is_a?(Hash) && receipt[:loaded] == true
             return :baseline if receipt.is_a?(Hash) && receipt[:loaded] == false && receipt[:status].to_s == 'baseline'
@@ -90,6 +93,14 @@ module Legion
               actual[:owner] == expected[:owner] && actual[:path] == File.expand_path(File.basename(feature), __dir__)
             end
             baseline ? :baseline : :bound
+          end
+
+          def managed_binding_status(receipt:, **)
+            return unless receipt.is_a?(Hash)
+            return :descriptor_ready if receipt[:descriptor_ready] == true
+            return :held if receipt[:status] == :held
+
+            nil
           end
 
           def resolved_features(feature_set:)

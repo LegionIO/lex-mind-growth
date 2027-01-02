@@ -21,6 +21,15 @@ module Legion
               Legion::Extensions::Exec::Runners::Bundler.respond_to?(:verify_project)
           end
 
+          # A cheap wake hint only. The runner must reopen bounded original
+          # records and native owner custody before reporting their status.
+          def self.assessment_references?(root:, **)
+            return false unless root.is_a?(String) && !root.empty?
+
+            directory = File.join(root, 'contract-preparation')
+            File.directory?(directory) && Dir.each_child(directory).any? { |name| name.match?(/\A[0-9a-f]{16}-[0-9a-f]{64}\.json\z/) }
+          end
+
           # A configured parent can be outside the checkout even when its
           # named project is the checkout itself. Compare the actual directories.
           def self.working_project?(path:, **)

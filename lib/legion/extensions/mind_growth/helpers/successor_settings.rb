@@ -22,17 +22,17 @@ module Legion
             Legion::LLM.respond_to?(:chat)
           end
 
-          # A host that enables review but specifies no reviewer can use the
-          # enrolled lane. Never replace an explicit, incompatible review policy.
+          # An enrollment route selects generation, not an unspecified reviewer.
+          # Leave that review to SSoT and preserve explicit review determinations.
           def self.review_policy(route:)
             validation = Legion::Settings.dig(:codegen, :self_generate, :validation)
             enrollment = Legion::Extensions::MindGrowth::Helpers::SuccessorEnrollment
             return validation if enrollment.review_pinned?(validation: validation, route: route)
             return unless validation in { run_specs: true, llm_review: true }
-            return if validation.key?(:review_models) || validation.fetch(:review_k, 1) != 1
+            return unless validation[:review_models].nil? && validation.fetch(:review_k, 1) == 1
             return unless enrollment.pinned_route?(route: route, policy: 'enrollment_pinned_v1')
 
-            validation.merge(review_k: 1, review_models: [route])
+            validation
           end
 
           # A nil layer breaks recursive hash merging and array union between

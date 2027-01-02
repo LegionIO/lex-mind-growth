@@ -6,6 +6,7 @@ require 'legion/logging'
 require 'legion/extensions/mind_growth/helpers/build_workspace'
 require 'legion/extensions/mind_growth/helpers/approved_source_set'
 require 'legion/extensions/mind_growth/helpers/sibling_repair_invocation'
+require 'legion/extensions/mind_growth/helpers/managed_project_use'
 
 module Legion
   module Extensions
@@ -17,6 +18,8 @@ module Legion
         class RetainedRepairUse
           include Legion::JSON::Helper
           include Legion::Logging::Helper
+          include Legion::Settings::Helper
+          include Legion::Extensions::MindGrowth::Helpers::ManagedProjectUse
           extend Legion::JSON::Helper
           extend Legion::Logging::Helper
           extend Legion::Settings::Helper

@@ -50,7 +50,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
   # --- parent match ---
 
   describe '.parent_matches?' do
-    it 'matches the real gem source files against the manifest pins' do
+    it 'matches the sealed historical parent files against the manifest pins' do
       contract = v2_contract
       expect(helper.send(:parent_matches?, contract: contract)).to be(true)
     end
@@ -58,17 +58,12 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ValidatedContractTrial d
     it 'rejects a stale parent with different bytes' do
       Dir.mktmpdir('stale-parent-') do |tmp|
         contract = v2_contract
-        # Build a minimal tampered gem root
-        manifest[:input_comparison][:source_files].each do |row|
-          target = File.join(tmp, row[:path])
-          FileUtils.mkdir_p(File.dirname(target))
-          FileUtils.cp(File.join(gem_root, row[:path]), target)
-        end
-        # Tamper governance.rb
-        gov = File.join(tmp, 'lib/legion/extensions/mind_growth/runners/governance.rb')
+        package = File.join(tmp, 'growth-v2-709fbb0e391b39d4')
+        FileUtils.cp_r(v2_root, package)
+        gov = File.join(package, 'parents/governance.rb')
         File.write(gov, "#{File.read(gov)}\n# stale")
 
-        tampered_contract = contract.merge(gem_root: tmp)
+        tampered_contract = contract.merge(package_path: package)
         expect(helper.send(:parent_matches?, contract: tampered_contract)).to be(false)
       end
     end

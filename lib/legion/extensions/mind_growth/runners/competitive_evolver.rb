@@ -6,7 +6,6 @@ require 'securerandom'
 require 'legion/extensions/mind_growth/settings'
 require 'legion/extensions/mind_growth/helpers/validation'
 require 'legion/extensions/mind_growth/helpers/fitness_evaluator'
-require 'legion/extensions/mind_growth/runners/evolver'
 
 module Legion
   module Extensions
@@ -139,20 +138,13 @@ module Legion
             claimed = competition.merge(status: :evaluating).freeze
             return { success: false, reason: :stale_trials } unless @competitions.replace_pair(competition_id, competition, claimed)
 
-            begin
-              losers.each do |loser_name|
-                result = Legion::Extensions::MindGrowth::Runners::Evolver.replace_extension(
-                  old_name: loser_name, new_proposal_id: "winner:#{winner_name}"
-                )
-                return { success: false, reason: :replacement_failed } unless result[:success]
-              end
-              decided = competition.merge(status: :decided, winner: winner_name, decided_at: Time.now.utc).freeze
-            ensure
-              @competitions.replace_pair(competition_id, claimed, decided || competition)
-            end
-            log.info "operation=declare_winner competition_id=#{competition_id} winner=#{winner_name} replaced=#{losers.size}"
+            decided = competition.merge(status: :decided, winner: winner_name, decided_at: Time.now.utc).freeze
+            return { success: false, reason: :stale_trials } unless @competitions.replace_pair(competition_id, claimed, decided)
 
-            { success: true, winner: winner_name, losers: losers, competition_id: competition_id }
+            log.info "operation=declare_winner competition_id=#{competition_id} winner=#{winner_name} scope=reported_metrics activated=false"
+
+            { success: false, status: :recorded, winner: winner_name, losers: losers, competition_id: competition_id,
+              activated: false, reason: :independent_qualification_required }
           end
 
           def competition_status(competition_id:, **)

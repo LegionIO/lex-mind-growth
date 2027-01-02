@@ -79,6 +79,55 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet do
     expect(authority).not_to have_received(:verified)
   end
 
+  context 'with independently qualified managed source data' do
+    let(:id) { sha('managed verification') }
+    let(:path) { features.fetch('context').fetch(:path) }
+    let(:candidate) { sources.fetch(path).sub(':original', ':managed') }
+    let(:managed) do
+      record = native_record(feature: :context, base: baseline, id: id, candidate: candidate)
+      record.delete(:approved)
+      record.delete(:approval)
+      record.merge!(schema_version: 2, record_kind: 'managed_qualification', classification: 'managed_assessment',
+                    assessment: { reference: 'assessment-fixture', digest: sha('assessment'), artifact: { source_set_digest: sha('exec source vector') } },
+                    source_material: { before: sources, after: sources.merge(path => candidate),
+                                       implementation: { manifest: { source_set_digest: sha('exec source vector') }, runtime: { adapter: 'ruby' } } })
+      record[:binding].merge!(project_ref: 'project-fixture', request_ref: 'request-fixture', request_revision: 1,
+                              request_digest: sha('original immutable request'), scope_ref: 'scope-fixture')
+      record[:binding][:request][:scope_sha256] = record[:binding][:request_digest]
+      record
+    end
+
+    before { records[id] = managed }
+
+    it 'composes exact source bytes and native implementation evidence without inventing release approval' do
+      draft = set.compose(base: baseline, verification_id: id)
+      restored = set.verify(manifest: draft[:manifest], sources: draft[:sources], base: baseline)
+
+      expect(restored[:sources]).to eq(sources.merge(path => candidate))
+      expect(draft[:manifest]).to include(schema_version: 2, execution_descriptor: described_class.canonical(managed[:source_material][:implementation]))
+      expect(draft[:manifest][:original_request]).to include('project_ref' => 'project-fixture', 'request_revision' => 1)
+      expect(managed).not_to have_key(:approved)
+      expect(restored[:authorities][path][:provenance]).to include(classification: 'managed_assessment')
+    end
+
+    it 'refuses an independently qualified candidate against changed parent bytes' do
+      other = set.baseline(sources: sources.transform_values { |bytes| "#{bytes}# intervening edit\n" })
+
+      expect { set.compose(base: other, verification_id: id) }.to raise_error(described_class::Rejected, /parent source vector/)
+    end
+
+    it 'refuses a changed readonly sibling and a changed execution descriptor on replay' do
+      draft = set.compose(base: baseline, verification_id: id)
+      changed = Marshal.load(Marshal.dump(draft[:manifest]))
+      changed[:execution_descriptor]['runtime']['adapter'] = 'python'
+      expect { set.verify(manifest: changed, sources: draft[:sources], base: baseline) }.to raise_error(described_class::Rejected)
+      sibling = features.fetch('feedback').fetch(:path)
+      managed[:source_material][:after] = sources.merge(path => candidate, sibling => 'unqualified sibling')
+
+      expect { set.compose(base: baseline, verification_id: id) }.to raise_error(described_class::Rejected, /parent source vector/)
+    end
+  end
+
   it 'composes one registered source from the native target-only record and pinned readonly sibling' do
     draft, state, id = transition(base: baseline, feature: :context)
     path = features.fetch('context').fetch(:path)

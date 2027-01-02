@@ -155,8 +155,12 @@ module Legion
             base = validate_state(base: base)
             record, binding = verified_record(verification_id: verification_id)
             role, feature = changed_feature(binding: binding)
-            verify_parent!(base: base, binding: binding, feature: feature)
-            verify_scope!(binding: binding, role: role)
+            if record['classification'] == 'managed_assessment'
+              verify_managed_parent!(base: base, record: record, binding: binding)
+            else
+              verify_parent!(base: base, binding: binding, feature: feature)
+              verify_scope!(binding: binding, role: role)
+            end
             candidate = candidate_source(record: record, binding: binding, path: feature[:path])
             authorities = base[:authorities].merge(feature[:path] => verified_authority(record: record, verification_id: verification_id))
             next_state = state(reference: nil, sources: base[:sources].merge(feature[:path] => candidate), authorities: authorities)
@@ -164,15 +168,24 @@ module Legion
               schema_version: 1, transition: { feature: role, verification_id: verification_id,
                                                parent_reference: base[:reference], parent_source_set_sha256: base[:source_set_sha256] }
             )
+            if record['classification'] == 'managed_assessment'
+              manifest[:schema_version] = 2
+              manifest[:execution_descriptor] = record.fetch('source_material').fetch('implementation')
+              original_parent = record.fetch('source_material')['original_parent']
+              manifest[:original_parent] = original_parent if original_parent
+              manifest[:original_request] = binding.slice('project_ref', 'request_ref', 'request_revision', 'request_digest', 'scope_ref', 'origin', 'custody')
+            end
             self.class.deep_freeze({ manifest: manifest, sources: next_state[:sources] })
           rescue KeyError, TypeError, ArgumentError => e
             raise Rejected, e.message
           end
 
           def verify(manifest:, sources:, base:, **)
-            transition = normalized_map(manifest).fetch('transition')
+            declared = normalized_map(manifest)
+            transition = declared.fetch('transition')
             draft = compose(base: base, verification_id: transition.fetch('verification_id'))
-            unless self.class.canonical(manifest) == self.class.canonical(draft[:manifest]) && normalized_map(sources) == draft[:sources]
+            expected = declared.key?('original_parent') ? draft[:manifest] : draft[:manifest].except(:original_parent)
+            unless self.class.canonical(manifest) == self.class.canonical(expected) && normalized_map(sources) == draft[:sources]
               raise Rejected, 'manifest mismatch'
             end
 
@@ -237,12 +250,24 @@ module Legion
             raise Rejected, 'invalid verification identity' unless checksum?(verification_id)
 
             record = normalized_map(@authority.verified(verification_id: verification_id))
-            unless record['verification_id'] == verification_id && record['qualified'] == true && record['approved'] == true &&
-                   %w[generated model_generated_repair].include?(record['classification'])
+            managed = record['schema_version'] == 2 && record['record_kind'] == 'managed_qualification' && record['classification'] == 'managed_assessment'
+            approved = managed ? !record.key?('approved') && !record.key?('approval') : record['approved'] == true
+            unless record['verification_id'] == verification_id && record['qualified'] == true && approved &&
+                   (managed || %w[generated model_generated_repair].include?(record['classification']))
               raise Rejected, 'unapproved verification'
             end
 
             [record, normalized_map(record['binding'])]
+          end
+
+          def verify_managed_parent!(base:, record:, binding:)
+            material = normalized_map(record['source_material'])
+            before = normalized_map(material['before'])
+            after = normalized_map(material['after'])
+            unless before == base[:sources] && after == before.merge(normalized_map(record['candidate_sources'])) && after.keys.sort == feature_paths.sort &&
+                   binding.dig('request', 'scope_sha256') == binding['request_digest'] && checksum?(binding['request_digest'])
+              raise Rejected, 'managed parent source vector mismatch'
+            end
           end
 
           def changed_feature(binding:)
@@ -303,6 +328,14 @@ module Legion
 
           def verified_authority(record:, verification_id:)
             provenance = { classification: record['classification'] }
+            if record['classification'] == 'managed_assessment'
+              request = normalized_map(record['binding']).slice(
+                'project_ref', 'request_ref', 'request_revision', 'request_digest', 'scope_ref', 'origin', 'custody'
+              )
+              provenance.merge!(request:           request,
+                                assessment:        normalized_map(record['assessment']).slice('reference', 'digest'),
+                                source_set_digest: record.dig('assessment', 'artifact', 'source_set_digest'))
+            end
             if record['classification'] == 'model_generated_repair'
               admission = normalized_map(record.dig('binding', 'admission'))
               parent = normalized_map(admission['parent'])

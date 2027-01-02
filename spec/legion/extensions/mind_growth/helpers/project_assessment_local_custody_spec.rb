@@ -40,8 +40,9 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
       request_digest:   request_digest,
       scope_ref:        'scope-local-017',
       request:          {
-        materials:  [{ reference: 'technical-need-local-017', role: 'technical_need', sha256: material_digest }],
-        operations: { 'construct-local-017' => { input_ref: 'technical-need-local-017', materials: [], outputs: {} } }
+        initial_assignment: { operation_id: 'construct-local-017' },
+        materials:          [{ reference: 'technical-need-local-017', role: 'technical_need', sha256: material_digest }],
+        operations:         { 'construct-local-017' => { input_ref: 'technical-need-local-017', materials: [], outputs: {} } }
       }
     }
   end
@@ -107,12 +108,23 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
     end
   end
 
+  let(:request_status) do
+    digest = request_digest
+    Module.new.tap do |reader|
+      reader.define_singleton_method(:read) do |project_ref:, request_ref:, **|
+        { success: true, status: 'task.pending', project_ref: project_ref, request_ref: request_ref,
+          request_revision: 1, request_digest: digest, scope_ref: 'scope-local-017', root_task_id: 617 }
+      end
+    end
+  end
+
   before do
     stub_const('Legion::Context', context_api)
     stub_const('Legion::Extensions::Developer', Module.new)
     stub_const('Legion::Extensions::Developer::Helpers', Module.new)
     stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', fleet_owner)
     stub_const('Legion::Extensions::Developer::Helpers::LocalProjectRequest', local_owner)
+    stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', request_status)
     stub_const('Legion::Extensions::Developer::Runners', Module.new)
     stub_const('Legion::Extensions::Developer::Runners::Requests', requests)
     allow(Legion::Extensions::MindGrowth::Helpers::BuildWorkspace).to receive(:new).and_return(workspace)
@@ -120,7 +132,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
     allow(orchestrator).to receive(:assessment_owners_available?).and_return(true)
     allow(orchestrator).to receive(:decode_technical_need).and_return(need)
     allow(orchestrator).to receive(:scoped_technical_need?).and_return(true)
-    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed' })
+    allow(orchestrator).to receive(:prepare_growth_candidates).and_return(success: true, assessment: { status: 'assessed', disposition: 'repair' })
   end
 
   around do |example|
@@ -134,21 +146,21 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator, 'local pro
   it 'reads an owner-scoped local pair without a tenant or fleet fallback' do
     result = within(local_context) { orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref) }
 
-    expect(result).to include(success: true, status: 'accepted', project_ref: project_ref, request_ref: request_ref,
+    expect(result).to include(success: true, status: :pending, project_ref: project_ref, request_ref: request_ref,
                               request_revision: 1, operation_id: 'construct-local-017')
     expect(local_resolution_contexts).to contain_exactly(include(task_id: 517, principal_id: 'process:owner-a', operation_owner: :process))
-    expect(local_material_contexts).to contain_exactly(include(task_id: 517, principal_id: 'process:owner-a', operation_owner: :process))
+    expect(local_material_contexts).to be_empty
     expect(fleet_resolution_contexts).to be_empty
     expect(fleet_material_contexts).to be_empty
-    expect(submissions).to eq([[project_ref, request_ref]])
+    expect(submissions).to be_empty
   end
 
   it 'retains the existing fleet reader only for an explicit tenant context' do
     result = within(fleet_context) { orchestrator.run_growth_cycle(project_ref: project_ref, request_ref: request_ref) }
 
-    expect(result).to include(success: true, status: 'accepted', project_ref: project_ref, request_ref: request_ref)
+    expect(result).to include(success: true, status: :pending, project_ref: project_ref, request_ref: request_ref)
     expect(fleet_resolution_contexts).to contain_exactly(include(tenant_id: 'fleet-017'))
-    expect(fleet_material_contexts).to contain_exactly(include(tenant_id: 'fleet-017'))
+    expect(fleet_material_contexts).to be_empty
     expect(local_resolution_contexts).to be_empty
     expect(local_material_contexts).to be_empty
   end

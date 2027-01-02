@@ -34,6 +34,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation, 'bo
     expect(result).to include(success: false, status: 'refused', disposition: 'wait', reason: 'unsupported_schema')
   end
 
+  it 'reports unreadable retained evidence rather than treating it as an empty observation set' do
+    directory = File.join(@root, 'contract-preparation')
+    FileUtils.mkdir_p(directory, mode: 0o700)
+    File.write(File.join(directory, "#{'a' * 16}-#{'b' * 64}.json"), '{')
+    expect(preparation.assessment_records).to include(success: false, reason: :evidence_unavailable, records: [])
+  end
+
   it 'rejects unknown members and non-JSON input before consulting independent receipts' do
     [request.merge(candidate_class: 'ArbitraryReceiver'), request.merge(need_revision: :latest), []].each do |invalid|
       result = preparation.assess_request(request: invalid, inventory: {})
@@ -247,6 +254,68 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation, 'bo
           expect(result).to include(disposition: 'create', reason: 'commissioned_alternative', basis: 'commissioned_alternative')
           expect(result[:options].map { |option| option[:disposition] }).to eq(%w[reuse create])
         end
+      end
+    end
+
+    context 'with original native LOCAL custody' do
+      let(:native_context) do
+        { task_id: 51, function_id: 61, principal_id: 'process:original-owner', principal_type: :human,
+          principal_source: :process, operation_owner: :process, source: 'api' }
+      end
+      let(:material_bytes) { Legion::JSON.dump(request) }
+      let(:material_digest) { Digest::SHA256.hexdigest(material_bytes) }
+      let(:native_identity) do
+        { project_ref: 'project-native-001', request_ref: 'request-native-001', request_revision: 1,
+          request_digest: 'b' * 64, scope_ref: request[:scope_ref] }
+      end
+      let(:native_request) do
+        native_identity.merge(success: true, request: {
+                                materials:  [{ role: 'technical_need', reference: 'need-material-001', sha256: material_digest }],
+                                operations: { 'assess-001': { input_ref: 'need-material-001', materials: [], outputs: {} } }
+                              })
+      end
+      let(:original) do
+        native_identity.merge(operation_id: 'assess-001', material_ref: 'need-material-001', material_digest: material_digest,
+                              material_bytes: material_bytes)
+      end
+      let(:local_owner) { Module.new }
+      let(:fleet_owner) { Module.new }
+
+      before do
+        stub_const('Legion::Context', Module.new)
+        allow(Legion::Context).to receive(:current_task_context).and_return(native_context)
+        stub_const('Legion::Extensions::Developer', Module.new)
+        stub_const('Legion::Extensions::Developer::Helpers', Module.new)
+        stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', fleet_owner)
+        stub_const('Legion::Extensions::Developer::Helpers::LocalProjectRequest', local_owner)
+        allow(local_owner).to receive(:local_candidate?).with(task_context: native_context).and_return(true)
+        allow(local_owner).to receive(:local?).with(task_context: native_context).and_return(true)
+        allow(local_owner).to receive(:resolve_request)
+          .with(project_ref: 'project-native-001', request_ref: 'request-native-001', task_context: native_context).and_return(native_request)
+        allow(local_owner).to receive(:read_material)
+          .with(scope_ref: request[:scope_ref], operation_id: 'assess-001', reference: 'need-material-001',
+                digest: material_digest, role: 'technical_need', task_context: native_context)
+          .and_return(success: true, material: material_bytes)
+        expect(fleet_owner).not_to receive(:resolve_request)
+        expect(fleet_owner).not_to receive(:read_material)
+      end
+
+      it 'rechecks every native proof through the original LOCAL owner and actual task context' do
+        result = preparation.assess_request(request: request, inventory: inventory, original_request: original)
+
+        expect(result).to include(status: 'assessed', disposition: 'reuse', reason: 'direct_fit')
+        expect(preparation.assessment_records[:count]).to eq(1)
+        expect(local_owner).to have_received(:resolve_request).at_least(:twice)
+        expect(local_owner).to have_received(:read_material).at_least(:twice)
+      end
+
+      it 'withholds publication after the original native request revision changes' do
+        allow(local_owner).to receive(:resolve_request).and_return(native_request, native_request.merge(request_revision: 2))
+
+        expect(preparation.assess_request(request: request, inventory: inventory, original_request: original)).to include(
+          status: 'held', disposition: 'wait', reason: 'evidence_unavailable'
+        )
+        expect(preparation.assessment_records[:count]).to eq(0)
       end
     end
 

@@ -51,6 +51,54 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::SuccessorSettings do
     expect(described_class.pinned_generation_supported?(route: routing)).to be(true)
   end
 
+  it 'leaves an unspecified reviewer dynamic through the actual enrolled-job projection' do
+    validation = { syntax_check: true, run_specs: true, llm_review: true }
+    enrolled = job.merge(local_adoption: adoption, local_verification: job[:local_verification].merge(
+      enrollment: { route: routing }, successor: successor
+    ))
+    expect(Legion::LLM).not_to receive(:chat)
+    Legion::Settings.with_overlay(codegen: { self_generate: { validation: nil } }) do
+      Legion::Settings.with_overlay(codegen: { self_generate: { validation: validation } }) do
+        expect(described_class.review_policy(route: routing)).to eq(validation)
+        described_class.with_job(job: enrolled) do
+          current = Legion::Settings.dig(:codegen, :self_generate, :validation)
+          expect(current).to eq(validation)
+          expect(current).not_to have_key(:review_models)
+          expect(current).not_to have_key(:review_k)
+          expect(reader.settings.dig(:local_verification, :repair)).to eq(job[:local_verification][:repair])
+          expect(Legion::Settings.dig(:llm, :structured_output)).to include(retry_on_parse_failure: false, max_retries: 0)
+        end
+        expect(Legion::Settings.dig(:codegen, :self_generate, :validation)).to eq(validation)
+      end
+    end
+  end
+
+  it 'preserves an explicit reviewer determination without replacing it from the generation route' do
+    explicit = { run_specs: true, llm_review: true, review_k: 1, review_models: [routing.merge(model: 'caller-review-model')] }
+    enrolled = job.merge(local_adoption: adoption, local_verification: job[:local_verification].merge(
+      enrollment: { route: routing }, successor: successor
+    ))
+    Legion::Settings.with_overlay(codegen: { self_generate: { validation: nil } }) do
+      Legion::Settings.with_overlay(codegen: { self_generate: { validation: explicit } }) do
+        expect(described_class.review_policy(route: routing)).to be_nil
+        described_class.with_job(job: enrolled) do
+          expect(Legion::Settings.dig(:codegen, :self_generate, :validation)).to eq(explicit)
+        end
+        expect(Legion::Settings.dig(:codegen, :self_generate, :validation)).to eq(explicit)
+      end
+    end
+  end
+
+  it 'treats a nil reviewer as unspecified without inventing a review model' do
+    validation = { run_specs: true, llm_review: true, review_models: nil }
+    Legion::Settings.with_overlay(codegen: { self_generate: { validation: nil } }) do
+      Legion::Settings.with_overlay(codegen: { self_generate: { validation: validation } }) do
+        expect(described_class.review_policy(route: routing)).to eq(validation)
+        expect(validation[:review_models]).to be_nil
+      end
+    end
+  end
+
   it 'projects only B into the request thread while preserving controls and route pins' do
     result = nil
     block_result = described_class.with_job(job: job) do

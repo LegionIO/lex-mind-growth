@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.3.123] - 2027-01-02
+
+### Added
+- Preserve an actually declared original-parent execution descriptor through managed source verification and archives, retaining its independent control/material/input linkage and original bytes.
+- Refuse modified or wrong-custody parent descriptors instead of deriving a baseline executable from candidate bytes; historical missing descriptors remain unavailable.
+
+## [0.3.122] - 2027-01-02
+
+### Changed
+- Retain the published schema1 agent-fixture recognizer with Growth's compatibility records instead of calling Common Eval's implicit fixture grader; preserve original static reports and explicit generic interface comparison.
+- Allow the existing rollback entry to use authenticated managed source/archive proof while retaining legacy scope requirements and LocalAdoption's sole binding controls.
+
+## [0.3.121] - 2027-01-02
+
+### Fixed
+- Reconcile an already admitted original Developer request through the existing native Growth entry before requiring technical-need intake.
+- Preserve the active bound Growth root's normal handoff and unadmitted intake, and hold unavailable or mismatched original receipts without creating another request or context.
+
+## [0.3.120] - 2027-01-02
+
+### Fixed
+- Leave unspecified independent reviewer selection with SSoT instead of silently assigning the enrollment's generation route as its reviewer model.
+- Preserve explicit review determinations, ordinary public-chat execution and original frozen comparison controls without adding inference or scoring shortcuts.
+
+## [0.3.119] - 2027-01-02
+
+### Changed
+- Observe retained original project references on the existing local wake without requiring a local construction provider or autonomous build enablement.
+- Recheck current enablement, shutdown and native owner custody at invocation; unavailable or unreadable evidence stays held without creating proposals or requests.
+- Preserve explicit independent canary, enrollment, rollback, operator and inventory paths and the native timer lifecycle.
+
+## [0.3.118] - 2027-01-02
+
+### Added
+- Reconcile original managed qualification/source receipts for recovery without treating historical evidence as current eligibility.
+- Prepare inert selected execution descriptors and neutral construction material through the existing selection owner and original project custody.
+- Verify original parent/source links, refuse automatic reselection after rollback, and preserve actual cold Exec and context receipt identities separately from unknown provider consumption.
+- Keep reuse/composition advice from starting construction and preserve standalone/cold historical imports through explicit gem-rooted dependencies.
+
+## [0.3.117] - 2027-01-02
+
+### Changed
+- Preserve competition winner history as reported metrics while refusing deployment from supplied scores; only the existing independently qualified selection owner may change a binding.
+- Keep swarm proposal, charter and status APIs while refusing role-driven parallel construction without original managed request custody.
+- Import and reauthenticate independent managed assessment receipts through Developer's pure owner reader, keeping technical qualification separate from release approval and preserving negative measurements.
+- Reuse authentic project custody for assessment and qualification reads, and expose terminal managed results without directly invoking a sibling runner.
+- Recheck LOCAL demand-assessment proofs through their original owner instead of the fleet reader, retaining the native custody identity and distinct intake/result operation bindings.
+- Declare the published Self test dependency required by cold build fixtures, qualify sibling constants explicitly, and report response-decoding exceptions at warning level.
+
+## [0.3.116] - 2027-01-02
+
+### Changed
+- Retire eager quorum-to-construction behavior: governance now records approved quorum resolution without selecting or building a proposal, while retaining manual governance readback and historical hook compatibility.
+- Attribute proposals created from gap analysis to inventory analysis and leave their score maps unchanged; independent dream agenda evidence remains separate.
+- Resolve the v2 historical validation parent from sealed package artifacts, preserving its original statement, dependency, source-digest and target-pinning checks when current runtime source has evolved.
+
 ## [0.3.115] - 2027-01-02
 
 ### Fixed

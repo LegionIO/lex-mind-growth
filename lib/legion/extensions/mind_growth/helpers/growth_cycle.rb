@@ -32,6 +32,11 @@ module Legion
           DISPATCH_MARKER_SCHEMA_VERSION = 1
 
           def run_cycle_request(trace:, growth:, existing_extensions:, base_path:, max_proposals:, force:, source_root:)
+            observed = run_retained_managed_observation(trace:  trace,
+                                                        legacy: { existing_extensions: existing_extensions, base_path: base_path,
+                                                                  max_proposals: max_proposals, source_root: source_root, force: force })
+            return observed if observed
+
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
             if unprepared_enrollment?(growth: growth)
               return run_configured_enrollment(trace: trace, growth: growth, existing_extensions: existing_extensions,
@@ -90,11 +95,18 @@ module Legion
           end
 
           def current_growth_source
+            policy = settings[:local_adoption]
+            if policy.is_a?(Hash) && policy[:mode] == 'explicit' && policy[:feature_set].is_a?(String) && policy[:verification_id].is_a?(String)
+              Legion::Extensions::MindGrowth::Helpers::LocalAdoption.new.load_selected
+            end
             source = Legion::Extensions::MindGrowth::Helpers::GrowthSourceStatus.new.capture(feature_set: settings.dig(:local_adoption, :feature_set))
             adoption = source[:adoption] || {}
             log.info "operation=growth_source_binding pid=#{source[:pid]} status=#{source[:status]} " \
                      "generation_id=#{adoption[:generation_id]} source_set_sha256=#{adoption[:source_set_sha256]}"
             source
+          rescue SecurityError => e
+            handle_exception(e, level: :warn, operation: :read_growth_source_binding)
+            { pid: ::Process.pid, status: :held, reason: :selected_source_unavailable, methods: {}, adoption: nil }
           end
 
           def reactor_status
@@ -961,7 +973,7 @@ module Legion
 
             growth = settings
             scope = growth[:canary] || growth.dig(:local_verification, :enrollment, :job, :canary)
-            return failure(trace, :rollback_scope_required) unless scope.is_a?(Hash) && !scope.empty?
+            return failure(trace, :rollback_scope_required) unless (scope.is_a?(Hash) && !scope.empty?) || managed_rollback_scope?
             return failure(trace, :local_adoption_disabled) unless growth[:local_adoption][:enabled] == true
 
             expected = growth[:local_adoption][:rollback][:expected_generation_id]
@@ -970,6 +982,16 @@ module Legion
             trace[:completed_at] = Time.now.utc
             trace[:duration_ms] = ((trace[:completed_at] - trace[:started_at]) * 1000).round
             { success: result[:success] == true, rollback: result, trace: trace }
+          end
+
+          def managed_rollback_scope?(**)
+            policy = settings[:local_adoption]
+            return false unless policy.is_a?(Hash) && policy[:mode] == 'explicit' && policy[:feature_set].is_a?(String)
+            return false unless policy[:verification_id].is_a?(String)
+
+            record = Legion::Extensions::MindGrowth::Helpers::CandidateVerification.new.source_verification(verification_id: policy[:verification_id])
+            record.is_a?(Hash) && record[:record_kind] == 'managed_qualification' && record[:qualified] == true &&
+              record[:verification_id] == policy[:verification_id]
           end
 
           def verify_local_candidate(canary:, read_only: false)
