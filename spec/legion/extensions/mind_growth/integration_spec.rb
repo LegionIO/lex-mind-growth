@@ -68,7 +68,7 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
   end
 
   describe 'governance path (scores 0.6-0.9)' do
-    it 'holds proposal, then resolves to build_triggered on approve quorum' do
+    it 'holds proposal, then records approved quorum without starting construction' do
       prop = proposer.propose_concept(
         name: 'lex-gov-test', category: :cognition,
         description: 'governance path test', enrich: false
@@ -89,8 +89,9 @@ RSpec.describe 'Self-Improvement Pipeline Integration' do
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'a2')
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'a3')
 
+      expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:build_autonomous_proposals)
       resolved = governance.governance_resolved(proposal_id: proposal_id)
-      expect(resolved[:action]).to eq(:build_triggered)
+      expect(resolved).to include(action: :approved, status: :observed, tally: include(verdict: :approved))
     end
   end
 

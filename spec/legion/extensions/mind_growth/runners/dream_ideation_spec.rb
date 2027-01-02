@@ -43,13 +43,14 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
       expect(result[:count]).to be <= 2
     end
 
-    it 'sets origin to :dream on generated proposals' do
+    it 'attributes generated proposals to inventory analysis without a dream novelty bonus' do
       result = dream.generate_dream_proposals(max_proposals: 1)
-      expect(result[:proposals].first).to include(origin: :dream, scores: include(novelty: 0.15))
+      expect(result[:proposals].first).to include(origin: :inventory_analysis, scores: {})
 
       proposal_id = result[:proposals].first[:id]
       obj = proposer.get_proposal_object(proposal_id)
-      expect(obj.origin).to eq(:dream)
+      expect(obj.origin).to eq(:inventory_analysis)
+      expect(obj.scores).to be_empty
     end
 
     it 'accepts existing_extensions parameter' do
@@ -228,18 +229,18 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
   end
 
   describe 'dream settings' do
-    it 'retains the default novelty bonus on the stored proposal' do
+    it 'does not apply the configured dream novelty bonus to an inventory proposal' do
       result = dream.generate_dream_proposals(max_proposals: 1)
       expect(result[:proposals].size).to eq(1)
       obj = proposer.get_proposal_object(result[:proposals].first[:id])
-      expect(obj.scores[:novelty]).to eq(0.15)
+      expect(obj.scores).to be_empty
     end
 
     it 'preserves zero limits and bonuses with an explicit per-call count' do
       Legion::Settings.with_overlay(extensions: { mind_growth: { dream_ideation: { max_proposals: 0, novelty_bonus: 0 } } }) do
         expect(dream.generate_dream_proposals[:count]).to eq(0)
         proposal = dream.generate_dream_proposals(max_proposals: 1)[:proposals].first
-        expect(proposal[:scores][:novelty]).to eq(0)
+        expect(proposal[:scores]).to eq({})
       end
     end
 
@@ -247,7 +248,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::DreamIdeation do
       Legion::Settings.with_overlay(extensions: { mind_growth: { dream_ideation: { max_proposals: 3, novelty_bonus: 0.4 } } }) do
         result = dream.generate_dream_proposals
         expect(result[:count]).to eq(3)
-        expect(result[:proposals]).to all(include(origin: :dream, scores: include(novelty: 0.4)))
+        expect(result[:proposals]).to all(include(origin: :inventory_analysis, scores: {}))
       end
     end
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.116] - 2027-01-02
+
+### Changed
+- Retire eager quorum-to-construction behavior: governance now records approved quorum resolution without selecting or building a proposal, while retaining manual governance readback and historical hook compatibility.
+- Attribute proposals created from gap analysis to inventory analysis and leave their score maps unchanged; independent dream agenda evidence remains separate.
+- Resolve the v2 historical validation parent from sealed package artifacts, preserving its original statement, dependency, source-digest and target-pinning checks when current runtime source has evolved.
+
 ## [0.3.115] - 2027-01-02
 
 ### Fixed

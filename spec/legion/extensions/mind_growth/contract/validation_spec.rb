@@ -19,7 +19,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Contract do
   let(:v2_root) { File.join(gem_root, 'spec/support/growth_controls/growth-v2-709fbb0e391b39d4') }
   let(:manifest) { Legion::Extensions::MindGrowth::Contract::Author.verify_digests(root: v2_root) }
   let(:gov_path) { 'lib/legion/extensions/mind_growth/runners/governance.rb' }
-  let(:parent_bytes) { File.binread(File.join(gem_root, gov_path)) }
+  let(:parent_bytes) { File.binread(File.join(v2_root, 'parents/governance.rb')) }
   let(:a_spec) { File.binread(File.join(v2_root, 'a/spec.rb')) }
   let(:editor) { Legion::Extensions::Codegen::Client.new }
 

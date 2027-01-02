@@ -2,7 +2,7 @@
 
 require 'tmpdir'
 
-RSpec.describe 'Governance callback triggers build' do
+RSpec.describe 'Governance callback records decisions without construction' do
   let(:governance) { Legion::Extensions::MindGrowth::Runners::Governance }
   let(:proposer) { Legion::Extensions::MindGrowth::Runners::Proposer }
 
@@ -21,7 +21,7 @@ RSpec.describe 'Governance callback triggers build' do
   end
 
   describe '.governance_resolved' do
-    it 'triggers build when quorum approves' do
+    it 'records approved quorum without starting an autonomous build' do
       proposal = proposer.propose_concept(name: 'lex-test-governance', category: :cognition,
                                           description: 'test governance callback', enrich: false)
       proposal_id = proposal[:proposal][:id]
@@ -33,8 +33,9 @@ RSpec.describe 'Governance callback triggers build' do
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'agent-2')
       governance.vote_on_proposal(proposal_id: proposal_id, vote: :approve, agent_id: 'agent-3')
 
+      expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:build_autonomous_proposals)
       resolved = governance.governance_resolved(proposal_id: proposal_id)
-      expect(resolved[:action]).to eq(:build_triggered)
+      expect(resolved).to include(action: :approved, status: :observed, tally: include(verdict: :approved))
     end
 
     it 'does not trigger build when quorum rejects' do
@@ -77,9 +78,11 @@ RSpec.describe 'Governance callback triggers build' do
       proposer.get_proposal_object(id)
     end
 
-    it 'cannot start a build when autonomous builds are disabled' do
-      growth[:autonomous_build] = false
-
+    it 'observes an approved quorum without starting a build' do
+      expect(governance).to receive(:governance_resolved)
+        .with(proposal_id: kind_of(String), base_path: nil)
+        .and_call_original
+      expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:build_autonomous_proposals)
       proposal = vote_on_new_proposal(category: :cognition, vote: :approve)
 
       expect(proposal.status).to eq(:approved)

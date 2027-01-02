@@ -35,6 +35,18 @@
       }
     ]
   },
+  "historical_parent_files": [
+    {
+      "source_path": "lib/legion/extensions/mind_growth/runners/governance.rb",
+      "path": "parents/governance.rb",
+      "sha256": "71367bed219a289ffa256a85f9cfb65cdbbe22f90d7b06feb159b84a67fddc19"
+    },
+    {
+      "source_path": "lib/legion/extensions/mind_growth/helpers/proposal_store.rb",
+      "path": "parents/proposal_store.rb",
+      "sha256": "9ea123920dde2cf58b5b888ba23cdce510d17b99fb41d6a62b4285304b680d3e"
+    }
+  ],
   "route": {
     "provider": "vllm",
     "instance": "helios-0001",

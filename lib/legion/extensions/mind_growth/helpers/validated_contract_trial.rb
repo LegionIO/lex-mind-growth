@@ -133,7 +133,9 @@ module Legion
             control = contract[:manifest].fetch(contract[:role].to_sym)
             return { success: false, reason: :control_source_unavailable } unless validation_inputs_available?(contract: contract)
 
-            parent_bytes = File.binread(File.join(contract[:gem_root], weakness[:path]))
+            parent_bytes = parent_source_bytes(contract: contract, path: weakness[:path])
+            return { success: false, reason: :pinned_parent_unavailable } unless parent_bytes
+
             a_spec = File.binread(File.join(package, control[:spec_file][:path]))
             scope = json_load(File.binread(File.join(package, control[:scope_file][:path])))
 
@@ -214,8 +216,8 @@ module Legion
             return false if shas.empty?
 
             shas.all? do |path, expected|
-              target = File.join(contract[:gem_root], path)
-              File.file?(target) && Digest::SHA256.file(target).hexdigest == expected
+              source = parent_source_bytes(contract: contract, path: path)
+              source && Digest::SHA256.hexdigest(source) == expected
             end
           end
 
@@ -458,7 +460,9 @@ module Legion
                                        trial_id: contract[:trial_id], gem_root: contract[:gem_root],
                                        package: contract[:package_path])
             canary = json_load(File.binread(request[:scope_path]))
-            source = File.binread(File.join(contract[:gem_root], feature[:path]))
+            source = parent_source_bytes(contract: contract, path: feature[:path])
+            raise ArgumentError, 'pinned parent source is unavailable' unless source
+
             validate_target!(role: role, request: request, canary: canary, source: source,
                              repository: Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.repository(feature_set: contract[:feature_set]))
 
@@ -479,7 +483,7 @@ module Legion
                 selector: scope[:statements].first, span: span,
                 excerpt_sha256: Digest::SHA256.hexdigest(region[:before])
               )
-              verify_dependencies!(request: request, gem_root: contract[:gem_root])
+              verify_dependencies!(request: request, contract: contract)
             end
 
             { canary: canary, request: request, repair: scope }
@@ -510,6 +514,27 @@ module Legion
             end
 
             file.merge(path: path)
+          end
+
+          def self.parent_source_bytes(contract:, path:)
+            source_files = Array(contract.dig(:manifest, :input_comparison, :source_files))
+            expected = source_files.find { |row| row.is_a?(Hash) && row[:path] == path }
+            return File.binread(File.join(contract[:gem_root], path)) unless expected
+
+            artifact = Array(contract.dig(:manifest, :historical_parent_files)).find do |row|
+              row.is_a?(Hash) && row[:source_path] == path
+            end
+            return File.binread(File.join(contract[:gem_root], path)) unless artifact
+            return unless artifact.is_a?(Hash) && artifact[:sha256] == expected[:sha256]
+
+            artifact_path = Legion::Extensions::MindGrowth::Contract::Author.package_file(
+              root: contract.fetch(:package_path), path: artifact[:path]
+            )
+            bytes = File.binread(artifact_path)
+            bytes if Digest::SHA256.hexdigest(bytes) == expected[:sha256]
+          rescue Legion::Extensions::MindGrowth::Contract::Author::Incomplete, IOError, SystemCallError => e
+            new.handle_exception(e, level: :warn, operation: :read_historical_parent_source, path: path)
+            nil
           end
 
           def self.validate_target!(role:, request:, canary:, source:, repository:, **)
@@ -545,7 +570,7 @@ module Legion
               statements: statements, task: canary[:objective] }
           end
 
-          def self.verify_dependencies!(request:, gem_root:)
+          def self.verify_dependencies!(request:, contract:)
             dependency = json_load(File.binread(request[:verification_dependencies_path]))
             rows = dependency.is_a?(Hash) ? dependency[:readonly_sources] : nil
             raise ArgumentError, 'context dependency is malformed' unless dependency.is_a?(Hash) &&
@@ -557,9 +582,9 @@ module Legion
                                                                             row[:path].is_a?(String) &&
                                                                             row[:sha256].is_a?(String)
 
-              bytes = File.binread(File.join(gem_root, row[:path]))
+              bytes = parent_source_bytes(contract: contract, path: row[:path])
               raise ArgumentError, 'context dependency does not match baseline' unless
-                Digest::SHA256.hexdigest(bytes) == row[:sha256] && row[:source] == bytes
+                bytes && Digest::SHA256.hexdigest(bytes) == row[:sha256] && row[:source] == bytes
             end
 
             true
@@ -756,7 +781,7 @@ module Legion
                     :package_controls, :validation_inputs_available?, :attempted_trial?,
                     :valid_control_entry?, :read_receipt, :receipt_binding?,
                     :target, :baseline_request, :control_pin, :validate_target!, :repair_scope,
-                    :verify_dependencies!, :parent_source_shas, :baseline_request_matches?, :baseline_refused
+                    :verify_dependencies!, :parent_source_shas, :parent_source_bytes, :baseline_request_matches?, :baseline_refused
             private :baseline_marker_path, :baseline_attempted?, :baseline_episode_id, :continuation_predecessor?, :read_episode_evidence
           end
         end
