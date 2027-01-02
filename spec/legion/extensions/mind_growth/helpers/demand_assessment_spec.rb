@@ -34,6 +34,13 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::ContractPreparation, 'bo
     expect(result).to include(success: false, status: 'refused', disposition: 'wait', reason: 'unsupported_schema')
   end
 
+  it 'reports unreadable retained evidence rather than treating it as an empty observation set' do
+    directory = File.join(@root, 'contract-preparation')
+    FileUtils.mkdir_p(directory, mode: 0o700)
+    File.write(File.join(directory, "#{'a' * 16}-#{'b' * 64}.json"), '{')
+    expect(preparation.assessment_records).to include(success: false, reason: :evidence_unavailable, records: [])
+  end
+
   it 'rejects unknown members and non-JSON input before consulting independent receipts' do
     [request.merge(candidate_class: 'ArbitraryReceiver'), request.merge(need_revision: :latest), []].each do |invalid|
       result = preparation.assess_request(request: invalid, inventory: {})

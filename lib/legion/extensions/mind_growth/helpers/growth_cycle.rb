@@ -32,6 +32,11 @@ module Legion
           DISPATCH_MARKER_SCHEMA_VERSION = 1
 
           def run_cycle_request(trace:, growth:, existing_extensions:, base_path:, max_proposals:, force:, source_root:)
+            observed = run_retained_managed_observation(trace:  trace,
+                                                        legacy: { existing_extensions: existing_extensions, base_path: base_path,
+                                                                  max_proposals: max_proposals, source_root: source_root, force: force })
+            return observed if observed
+
             return failure(trace, :autonomous_build_disabled) unless growth[:enabled] == true && growth[:autonomous_build] == true
             if unprepared_enrollment?(growth: growth)
               return run_configured_enrollment(trace: trace, growth: growth, existing_extensions: existing_extensions,

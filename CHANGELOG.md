@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.119] - 2027-01-02
+
+### Changed
+- Observe retained original project references on the existing local wake without requiring a local construction provider or autonomous build enablement.
+- Recheck current enablement, shutdown and native owner custody at invocation; unavailable or unreadable evidence stays held without creating proposals or requests.
+- Preserve explicit independent canary, enrollment, rollback, operator and inventory paths and the native timer lifecycle.
+
 ## [0.3.118] - 2027-01-02
 
 ### Added

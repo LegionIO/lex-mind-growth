@@ -35,7 +35,8 @@ module Legion
             end
             records = paths.sort.filter_map do |path|
               record = read_record(path: path, max_bytes: limits[:result_bytes], max_depth: limits[:json_depth])
-              next unless record && record[:record_kind] == 'demand_assessment'
+              return { success: false, reason: :evidence_unavailable, count: nil, records: [] } unless record
+              next unless record[:record_kind] == 'demand_assessment'
 
               name = File.basename(path, '.json').split('-', 2)
               { assessment: record[:assessment], evidence_revision: record[:evidence_revision],

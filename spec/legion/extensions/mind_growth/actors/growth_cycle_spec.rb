@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+
 # Stub the framework actor base class since legionio gem is not available in test
 module Legion
   module Extensions
@@ -74,6 +76,31 @@ RSpec.describe Legion::Extensions::MindGrowth::Actor::GrowthCycle do
       hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
       stub_const('Legion::Extensions::Exec', Module.new)
       expect(actor.enabled?).to be_truthy
+    end
+
+    it 'wakes for retained references without construction providers or autonomous build enablement' do
+      hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
+      hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+      Dir.mktmpdir('growth-observation-', Etc.systmpdir) do |root|
+        directory = File.join(root, 'contract-preparation')
+        FileUtils.mkdir_p(directory)
+        File.write(File.join(directory, "#{'a' * 16}-#{'b' * 64}.json"), 'only a wake hint')
+        growth.merge!(base_path: root, autonomous_build: false)
+        expect(Legion::LLM).not_to receive(:chat)
+        expect(actor.enabled?).to be true
+        growth[:enabled] = false
+        expect(actor.enabled?).to be false
+      end
+    end
+
+    it 'does not reinterpret an unrelated workspace file as a pending reference' do
+      growth[:autonomous_build] = false
+      Dir.mktmpdir('growth-no-observation-', Etc.systmpdir) do |root|
+        FileUtils.mkdir_p(File.join(root, 'contract-preparation'))
+        File.write(File.join(root, 'contract-preparation', 'notes.txt'), 'not an assessment')
+        growth[:base_path] = root
+        expect(actor.enabled?).to be false
+      end
     end
   end
 

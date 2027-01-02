@@ -2,6 +2,7 @@
 
 require 'legion/extensions/actors/every'
 require 'legion/extensions/mind_growth/settings'
+require 'legion/extensions/mind_growth/helpers/build_workspace'
 
 module Legion
   module Extensions
@@ -26,7 +27,14 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            unless settings[:enabled] == true && settings[:autonomous_build] == true
+            return false unless settings[:enabled] == true
+
+            if Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.assessment_references?(root: settings[:base_path])
+              log.debug { 'operation=schedule_growth_cycle enabled=true reason=retained_growth_references' }
+              return true
+            end
+
+            unless settings[:autonomous_build] == true
               log.debug { 'operation=schedule_growth_cycle enabled=false reason=autonomous_build_disabled' }
               return false
             end

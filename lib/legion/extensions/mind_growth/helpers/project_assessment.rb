@@ -15,6 +15,27 @@ module Legion
 
           private
 
+          def run_retained_managed_observation(trace:, legacy:, **)
+            return unless legacy.except(:force).values.all?(&:nil?) && legacy[:force] == false
+            return if independent_growth_request?
+            return unless Legion::Extensions::MindGrowth::Helpers::BuildWorkspace.assessment_references?(root: settings[:base_path])
+            return failure(trace, :disabled) unless settings[:enabled] == true
+            return failure(trace, :shutting_down) if Legion::Settings.dig(:client, :shutting_down)
+
+            assessments = retained_assessment_status
+            return failure(trace, assessments[:reason] || :evidence_unavailable) unless assessments[:success] == true
+
+            observed = managed_assessment_status(records: assessments[:records])
+            trace[:steps] << { step: :managed_observation, result: observed }
+            trace[:completed_at] = Time.now.utc
+            { success: observed[:success], status: observed[:success] ? :recorded : :held, managed_requests: observed, trace: trace }
+          end
+
+          def independent_growth_request?(**)
+            settings[:canary] || settings.dig(:local_verification, :enrollment) || settings.dig(:contract_preparation, :route) ||
+              approved_build_requested? || local_rollback_requested? || local_verification_requested?
+          end
+
           def run_managed_cycle(trace:, project_ref:, request_ref:, legacy:, **)
             return failure(trace, :managed_request_pair_only) unless legacy.except(:force).values.all?(&:nil?) && legacy[:force] == false
 

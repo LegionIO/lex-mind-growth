@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+
 RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
   subject(:orchestrator) { described_class }
 
@@ -183,6 +185,100 @@ RSpec.describe Legion::Extensions::MindGrowth::Runners::Orchestrator do
 
       expect(result).to include(success: false, count: 1)
       expect(result[:records]).to contain_exactly(include(success: false, status: :held, reason: :project_custody_mismatch))
+    end
+  end
+
+  describe 'existing local observation wake' do
+    let(:binding) do
+      original.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref).merge(
+        operation_id: 'operation-growth-1', custody: { kind: 'fleet', tenant_id: fleet_context[:tenant_id] }
+      )
+    end
+
+    around do |example|
+      Dir.mktmpdir('growth-owner-observation-', Etc.systmpdir) do |root|
+        directory = File.join(root, 'contract-preparation')
+        FileUtils.mkdir_p(directory)
+        File.write(File.join(directory, "#{'a' * 16}-#{'b' * 64}.json"), 'wake hint, not authority')
+        Legion::Settings.with_overlay(extensions: { mind_growth: { base_path: root, autonomous_build: false } }) { example.run }
+      end
+    end
+
+    before do
+      expect(Legion::LLM).not_to receive(:chat)
+      expect(orchestrator).not_to receive(:submit_managed_request)
+      expect(Legion::Extensions::MindGrowth::Runners::Analyzer).not_to receive(:recommend_priorities)
+      allow(orchestrator).to receive(:retained_assessment_status).and_return(success: true, records: [{ original_request: binding }])
+    end
+
+    it 'reads the original request through its current owner without construction providers or new work' do
+      hide_const('Legion::Extensions::Codegen') if defined?(Legion::Extensions::Codegen)
+      hide_const('Legion::Extensions::Exec') if defined?(Legion::Extensions::Exec)
+      reader = Module.new
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', reader)
+      expect(reader).to receive(:read).with(project_ref: project_ref, request_ref: request_ref, task_context: fleet_context).and_return(
+        original.except(:request).merge(status: 'task.pending', root_task_id: 44)
+      )
+
+      result = orchestrator.run_growth_cycle
+
+      expect(result).to include(success: true, status: :recorded)
+      expect(result.dig(:managed_requests, :records)).to contain_exactly(include(status: 'task.pending', root_task_id: 44))
+    end
+
+    it 'holds an unavailable owner instead of opening a legacy attempt' do
+      result = orchestrator.run_growth_cycle
+      expect(result).to include(success: false, status: :held)
+      expect(result[:managed_requests]).to include(reason: :developer_status_unavailable)
+    end
+
+    it 'preserves a negative terminal receipt as read evidence without importing or selecting it' do
+      reader = Module.new
+      stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', reader)
+      expect(reader).to receive(:read).and_return(original.except(:request).merge(status: 'task.completed', outcome: 'declined', reason: :original_loss))
+      expect(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).not_to receive(:new)
+      expect(Legion::Extensions::MindGrowth::Helpers::LocalAdoption).not_to receive(:new)
+      result = orchestrator.run_growth_cycle
+      expect(result.dig(:managed_requests, :records)).to contain_exactly(include(status: 'task.completed', outcome: 'declined', reason: :original_loss))
+    end
+
+    it 'rechecks local enablement before reopening retained custody' do
+      expect(orchestrator).not_to receive(:retained_assessment_status)
+      Legion::Settings.with_overlay(extensions: { mind_growth: { enabled: false } }) do
+        expect(orchestrator.run_growth_cycle).to include(success: false, error: :disabled)
+      end
+    end
+
+    it 'rechecks shutdown before reopening any retained request' do
+      expect(orchestrator).not_to receive(:retained_assessment_status)
+      Legion::Settings.with_overlay(client: { shutting_down: true }) do
+        result = orchestrator.run_growth_cycle
+        expect(result).to include(success: false)
+        expect(result.dig(:trace, :failure_reason)).to eq(:shutting_down)
+      end
+    end
+
+    it 'keeps unreadable evidence held without falling through to proposals' do
+      allow(orchestrator).to receive(:retained_assessment_status).and_return(success: false, reason: :evidence_unavailable, records: [])
+      result = orchestrator.run_growth_cycle
+      expect(result).to include(success: false)
+      expect(result.dig(:trace, :failure_reason)).to eq(:evidence_unavailable)
+    end
+
+    it 'does not turn an empty native binding set into new work' do
+      allow(orchestrator).to receive(:retained_assessment_status).and_return(success: true, records: [])
+      result = orchestrator.run_growth_cycle
+      expect(result).to include(success: true, status: :recorded)
+      expect(result[:managed_requests]).to include(status: :empty, count: 0)
+    end
+
+    it 'preserves the explicit independent inventory path' do
+      expect(orchestrator).not_to receive(:retained_assessment_status)
+      allow(orchestrator).to receive(:current_growth_source).and_return(status: :baseline)
+      expect(orchestrator).to receive(:run_cycle_request).with(hash_including(existing_extensions: [])).and_return(
+        success: false, status: :held, reason: :independent_inventory_control
+      )
+      expect(orchestrator.run_growth_cycle(existing_extensions: [])).to include(reason: :independent_inventory_control)
     end
   end
 end

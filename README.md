@@ -75,6 +75,14 @@ the original terminal result, assessment and effect references without dispatch.
 Older Developer installations without this interface return an unavailable
 observation. A quorum, role label or diagnostic competition cannot select code.
 
+The existing hourly local wake observes retained original references even when
+autonomous construction is disabled or Codegen/Exec is absent. A filename only
+permits the wake; the runner rechecks enablement, shutdown, bounded evidence and
+the authentic current owner. Unavailable evidence stays held. Observation creates
+no proposal or request and performs no model call, qualification or selection.
+Explicit independent inventory, canary, enrollment, operator and rollback calls
+retain their existing paths.
+
 Managed `LocalAdoption#load_selected` rebuilds an inert execution descriptor;
 it never requires the selected Ruby in the daemon. Without an actual verified
 owner context it withholds the offer until an ordinary owner invocation can
@@ -95,7 +103,7 @@ receipt_ref:, receipt_digest:)` reads the original observation operation and its
 committed receipt. It checks the actual cold Exec invocation and returned String,
 then the declared construction successor and context lineage. Matching an offered
 buffer, cached answer or native callable return cannot establish positive remote
-submission or deployed adapter conformance. Such evidence remains execution or
+submission. Such evidence remains execution or
 matched-input evidence with consumption unknown; it grants no benefit or gain.
 
 The gem packages its CLI policy for the existing dormant host registry. The
@@ -722,7 +730,7 @@ All paths in this table are below `extensions.mind_growth`.
 | Setting | Current default | Effect of an explicit override |
 | --- | --- | --- |
 | `enabled` | `true` | Set `false` before startup to omit Growth from normal host discovery. |
-| `autonomous_build` | `true` | Set `false` to stop the gated Growth cycle and unattended build entry points while keeping standalone analysis available. |
+| `autonomous_build` | `true` | Set `false` to stop unattended construction while keeping standalone analysis and retained native request observation available. |
 | `approved_build.enabled` | `true` | Set `false` to refuse the reviewed operator command. Its default `request` is `nil`. |
 | `local_verification.enabled` | `true` | Set `false` to refuse local verification. Its default `request` is `nil`. |
 | `local_verification.repair.enabled` | `true` | Set `false` to withhold native repair generation. Its default `scope` is `nil`. |
@@ -783,8 +791,9 @@ Create the build directory before allowing unattended builds. It must be outside
 Git working tree (or its working directory when not in Git). Symlinks are resolved;
 per-request `base_path` overrides must stay within the configured directory.
 
-The timer, governance callbacks and parallel swarm builds share the same gate.
-The timer defaults to one hour. `growth_cycle_seconds` sets its interval at startup.
+The timer defaults to one hour. When retained native references exist it observes
+them without creating a request. Governance quorum and swarm roles remain diagnostic;
+they do not authorize construction. `growth_cycle_seconds` sets the interval at startup.
 `tick_budget_ms` is the reporting threshold for an isolated probe or benchmark.
 Both require positive integers. `benchmark_iterations` sets the default number
 of samples. An explicit positive integer `iterations:` takes precedence.
