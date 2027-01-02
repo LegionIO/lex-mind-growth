@@ -42,13 +42,15 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption, 'managed 
   let(:manifest) do
     manifest_for(sources: after_sources)
   end
+  let(:runtime) { Legion::Extensions::Exec::Helpers::IsolatedRuby.runtime }
+  let(:limits) { { max_files: 6, source_bytes: 65_536, input_bytes: 131_072, timeout_seconds: 15, output_bytes: 1_048_576 } }
+  let(:execution_limits) { { timeout_seconds: 15, output_bytes: 1_048_576, stderr_bytes: 65_536, cpu_seconds: 15, file_bytes: 1_048_576 } }
+  let(:parent_ref) { { reference: 'parent-controls', digest: 'b' * 64 } }
   let(:implementation) do
-    { scope_ref: identity[:scope_ref], source_set_digest: manifest[:source_set_digest], parent_ref: { reference: 'parent-controls', digest: 'b' * 64 },
+    { scope_ref: identity[:scope_ref], source_set_digest: manifest[:source_set_digest], parent_ref: parent_ref,
       original_request: identity.slice(:project_ref, :request_ref, :request_revision, :request_digest),
       parent_source_manifest: original[:request][:source_manifest],
-      manifest: manifest, runtime: Legion::Extensions::Exec::Helpers::IsolatedRuby.runtime,
-      limits: { max_files: 6, source_bytes: 65_536, input_bytes: 131_072, timeout_seconds: 15, output_bytes: 1_048_576 },
-      execution_limits: { timeout_seconds: 15, output_bytes: 1_048_576, stderr_bytes: 65_536, cpu_seconds: 15, file_bytes: 1_048_576 } }
+      manifest: manifest, runtime: runtime, limits: limits, execution_limits: execution_limits }
   end
   let(:candidate) { identity.merge(schema: 1, claim: 'project_candidate', sources: after_sources) }
   let(:materials) do
@@ -109,6 +111,7 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption, 'managed 
     stub_const('Legion::Extensions::Developer::Helpers::RequestStatus', status_reader)
     allow(Legion::Extensions::MindGrowth::Helpers::CandidateVerification).to receive(:new).and_wrap_original do |factory, **arguments|
       verifier = factory.call(**arguments)
+      allow(verifier).to receive(:require).and_call_original
       allow(verifier).to receive(:require).with('legion/extensions/developer/helpers/request_status').and_return(true)
       verifier
     end
@@ -246,6 +249,87 @@ RSpec.describe Legion::Extensions::MindGrowth::Helpers::LocalAdoption, 'managed 
         expect(Legion::Extensions::MindGrowth::Runners::Orchestrator.run_growth_cycle).to include(
           success: true, rollback: include(status: :already_rolled_back)
         )
+      end
+    end
+  end
+
+  context 'with an original declared parent descriptor' do
+    # These owner rows remain boundary fixtures. The separately owned native
+    # continuation is the authority for real project/control provenance.
+    let(:parent_manifest) { manifest_for(sources: before_sources) }
+    let(:parent_descriptor) do
+      source = Legion::Extensions::Exec::Helpers::SourceManifest.new(document: parent_manifest)
+      { schema_version: 1, scope_ref: identity[:scope_ref], manifest: parent_manifest, runtime: runtime,
+        limits: limits, execution_limits: execution_limits, source_set_digest: source.source_set_digest,
+        implementation_digest: source.implementation_digest(runtime: runtime) }
+    end
+    let(:parent_bytes) { Legion::JSON.dump(parent_descriptor) }
+    let(:control) do
+      { schema_version: 1, implementation_ref: { reference: 'parent-implementation', digest: sha(parent_bytes) },
+        observations: [{ public_input_ref: { reference: 'public-input', digest: sha(public_input) }, execution_ref: 'technical-parent-start' }] }
+    end
+    let(:control_bytes) { Legion::JSON.dump(control) }
+    let(:parent_ref) { { reference: 'parent-controls', digest: sha(control_bytes) } }
+    let(:original) do
+      value = super()
+      value[:request][:materials] = [
+        { reference: 'parent-controls', role: 'control', sha256: sha(control_bytes), byte_length: control_bytes.bytesize },
+        { reference: 'parent-implementation', role: 'implementation', sha256: sha(parent_bytes), byte_length: parent_bytes.bytesize },
+        { reference: 'public-input', role: 'public_input', sha256: sha(public_input), byte_length: public_input.bytesize }
+      ]
+      value
+    end
+    let(:materials) do
+      super().merge('parent-controls' => control_bytes, 'parent-implementation' => parent_bytes, 'public-input' => public_input)
+    end
+
+    it 'retains the exact original descriptor through selection archive, reversal and cold baseline invocation' do
+      with_release do |adoption, qualification|
+        selected = adoption.select(verification_id: qualification[:verification_id])
+        expect(selected[:success]).to be true
+        published = Legion::JSON.load(File.binread(selected[:selected_manifest_path]))
+        expect(published.dig(:source_set, :original_parent, :descriptor)).to eq(parent_descriptor)
+        expect(adoption.rollback(expected_generation_id: selected[:generation_id])).to include(status: :rolled_back)
+        ready = described_class.new.load_selected
+        expect(ready).to include(success: true, status: :baseline, loaded: false, descriptor_ready: true)
+        expect(ready[:execution_descriptor]).to eq(parent_descriptor)
+        observed = invoke_cold(source_manifest: ready[:execution_descriptor][:manifest])
+        expect(observed).to include(success: true, status: :observed)
+        expect(observed.dig(:observation, :raw_string_sha256)).to be_a(String)
+        expect(observed.dig(:observation, :output).include?('attr_reader :lease_limit')).to be false
+      end
+    end
+
+    it 'refuses a modified original descriptor before publishing a selection' do
+      parent_descriptor[:manifest][:receiver] = 'Different::Receiver'
+      with_release do |adoption, qualification|
+        expect(adoption.select(verification_id: qualification[:verification_id])).to include(success: false, status: :held)
+        expect(File).not_to exist(File.join(@base, 'local-adoption/managed-worker/selected.json'))
+      end
+    end
+
+    it 'verifies an older selection projection without backfilling missing parent metadata' do
+      with_release do |adoption, qualification|
+        baseline = adoption.baseline_snapshot
+        engine = Legion::Extensions::MindGrowth::Helpers::ApprovedSourceSet.new(
+          feature_set: 'codegen_sibling_v1', source_scopes: {}, authority: Legion::Extensions::MindGrowth::Helpers::SourceSetAuthority.new
+        )
+        draft = engine.compose(base: baseline, verification_id: qualification[:verification_id])
+        expect(draft[:manifest]).to have_key(:original_parent)
+        original = draft[:manifest].except(:original_parent)
+        bytes = Legion::JSON.dump(original)
+        verified = engine.verify(manifest: original, sources: draft[:sources], base: baseline)
+        expect(verified[:sources]).to eq(after_sources)
+        expect(Legion::JSON.dump(original)).to eq(bytes)
+        expect(original).not_to have_key(:original_parent)
+      end
+    end
+
+    it 'refuses a descriptor from an undeclared custody reference' do
+      control[:implementation_ref][:reference] = 'another-request-implementation'
+      with_release do |adoption, qualification|
+        expect(adoption.select(verification_id: qualification[:verification_id])).to include(success: false, status: :held)
+        expect(File).not_to exist(File.join(@base, 'local-adoption/managed-worker/selected.json'))
       end
     end
   end

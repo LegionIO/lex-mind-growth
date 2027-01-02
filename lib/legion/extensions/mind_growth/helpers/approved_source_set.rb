@@ -171,6 +171,8 @@ module Legion
             if record['classification'] == 'managed_assessment'
               manifest[:schema_version] = 2
               manifest[:execution_descriptor] = record.fetch('source_material').fetch('implementation')
+              original_parent = record.fetch('source_material')['original_parent']
+              manifest[:original_parent] = original_parent if original_parent
               manifest[:original_request] = binding.slice('project_ref', 'request_ref', 'request_revision', 'request_digest', 'scope_ref', 'origin', 'custody')
             end
             self.class.deep_freeze({ manifest: manifest, sources: next_state[:sources] })
@@ -179,9 +181,11 @@ module Legion
           end
 
           def verify(manifest:, sources:, base:, **)
-            transition = normalized_map(manifest).fetch('transition')
+            declared = normalized_map(manifest)
+            transition = declared.fetch('transition')
             draft = compose(base: base, verification_id: transition.fetch('verification_id'))
-            unless self.class.canonical(manifest) == self.class.canonical(draft[:manifest]) && normalized_map(sources) == draft[:sources]
+            expected = declared.key?('original_parent') ? draft[:manifest] : draft[:manifest].except(:original_parent)
+            unless self.class.canonical(manifest) == self.class.canonical(expected) && normalized_map(sources) == draft[:sources]
               raise Rejected, 'manifest mismatch'
             end
 

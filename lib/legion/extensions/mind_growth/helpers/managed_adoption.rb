@@ -89,6 +89,37 @@ module Legion
             )
           end
 
+          def load_original_parent_descriptor(result:, pointer:, state:, **)
+            return result unless managed_release_policy? && pointer && pointer[:rolled_back_reference]
+
+            archive = source_set_archive(reference: pointer[:rolled_back_reference], current: false)
+            manifest = archive[:manifest]
+            transition = manifest.dig(:source_set, :transition)
+            unless archive[:selection][:generation_id] == pointer[:rolled_back_from] && transition.is_a?(Hash) &&
+                   transition[:parent_reference].nil? && transition[:parent_source_set_sha256] == state[:source_set_sha256]
+              source_set_reject!('The original baseline archive changed')
+            end
+
+            parent = manifest.dig(:source_set, :original_parent)
+            return result if parent.nil?
+
+            descriptor = parent.is_a?(Hash) && parent[:descriptor]
+            unless managed_execution_descriptor?(descriptor: descriptor) && managed_descriptor_sources?(descriptor: descriptor, sources: state[:sources])
+              source_set_reject!('The original baseline execution descriptor is invalid')
+            end
+            source_set_reject!('The restored selection changed before descriptor publication') unless selection == pointer
+
+            result.merge(descriptor_ready: true, execution_descriptor: descriptor,
+                         execution_source_set_digest: descriptor[:source_set_digest])
+          end
+
+          def managed_descriptor_sources?(descriptor:, sources:, **)
+            entries = descriptor[:manifest][:entries]
+            return false unless entries.map { |entry| entry[:path] }.sort == sources.keys.sort
+
+            entries.all? { |entry| entry[:bytes] == sources[entry[:path]] }
+          end
+
           def managed_execution_descriptor?(descriptor:, **)
             require 'legion/extensions/exec/helpers/source_manifest'
             return false unless descriptor.is_a?(Hash) && descriptor[:manifest].is_a?(Hash) && descriptor[:runtime].is_a?(Hash)
@@ -98,7 +129,10 @@ module Legion
             return false unless limits.is_a?(Hash) && required.all? { |key| limits[key].is_a?(Integer) && limits[key].positive? }
 
             source = Legion::Extensions::Exec::Helpers::SourceManifest.new(document: descriptor[:manifest])
-            source.valid?(limits: limits, adapter: descriptor[:runtime][:adapter]) && source.source_set_digest == descriptor[:source_set_digest]
+            return false unless source.valid?(limits:  limits,
+                                              adapter: descriptor[:runtime][:adapter]) && source.source_set_digest == descriptor[:source_set_digest]
+
+            !descriptor.key?(:implementation_digest) || source.implementation_digest(runtime: descriptor[:runtime]) == descriptor[:implementation_digest]
           rescue LoadError => e
             handle_exception(e, level: :warn, operation: :read_managed_execution_descriptor)
             false

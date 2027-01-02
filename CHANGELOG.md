@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.123] - 2027-01-02
+
+### Added
+- Preserve an actually declared original-parent execution descriptor through managed source verification and archives, retaining its independent control/material/input linkage and original bytes.
+- Refuse modified or wrong-custody parent descriptors instead of deriving a baseline executable from candidate bytes; historical missing descriptors remain unavailable.
+
 ## [0.3.122] - 2027-01-02
 
 ### Changed

@@ -50,17 +50,93 @@ module Legion
             return unless before && candidate[:sources].is_a?(Hash)
 
             after = candidate[:sources].transform_keys(&:to_s)
-            return unless before.keys.sort == after.keys.sort && after.values.all?(String)
-
-            changed = before.keys.reject { |path| before[path] == after[path] }
-            return unless changed.one?
+            changed = managed_changed_source(before: before, after: after)
+            return unless changed
 
             implementation = managed_implementation_material(custody: custody, assessment: record[:assessment])
             return unless managed_implementation_parent?(implementation: implementation, custody: custody)
             return unless managed_implementation_sources?(implementation: implementation, sources: after, assessment: record[:assessment])
 
-            managed_source_projection(record: record, before: before, after: after, changed: changed.first,
-                                      candidate_digest: reference[:candidate_digest], implementation: implementation)
+            original_parent = managed_original_parent(custody: custody, assessment: record[:assessment], before: before, implementation: implementation)
+            return if original_parent == false
+
+            managed_source_projection(record: record, before: before, after: after, changed: changed,
+                                      candidate_digest: reference[:candidate_digest], implementation: implementation, original_parent: original_parent)
+          end
+
+          def managed_changed_source(before:, after:, **)
+            return unless before.keys.sort == after.keys.sort && after.values.all?(String)
+
+            changed = before.keys.reject { |path| before[path] == after[path] }
+            changed.first if changed.one?
+          end
+
+          def managed_original_parent(custody:, assessment:, before:, implementation:, **)
+            pair = assessment[:artifact][:parent_ref]
+            request = custody[:original][:request]
+            return unless pair && managed_initial_material?(request: request, pair: pair, role: 'control')
+
+            control = managed_source_material(custody: custody, operation_id: assessment[:operation_id], reference: pair[:reference],
+                                              checksum: pair[:digest], role: 'control')
+            return false unless control.is_a?(Hash)
+            return unless control.key?(:implementation_ref)
+
+            reference = control[:implementation_ref]
+            return false unless control[:schema_version] == 1 && managed_reference_pair?(value: reference)
+            return false unless managed_initial_material?(request: request, pair: reference, role: 'implementation')
+
+            descriptor = managed_source_material(custody: custody, operation_id: assessment[:operation_id], reference: reference[:reference],
+                                                 checksum: reference[:digest], role: 'implementation')
+            return false unless managed_original_parent_descriptor?(descriptor: descriptor, before: before, implementation: implementation,
+                                                                    scope_ref: custody[:original][:scope_ref])
+            return false unless managed_original_parent_inputs?(control: control, request: request)
+
+            { reference: reference[:reference], digest: reference[:digest], control_ref: pair, descriptor: descriptor }
+          end
+
+          def managed_initial_material?(request:, pair:, role:, **)
+            declarations = request[:materials]
+            declarations.is_a?(Array) && declarations.one? do |entry|
+              entry.is_a?(Hash) && entry[:role] == role && entry[:reference] == pair[:reference] && entry[:sha256] == pair[:digest]
+            end
+          end
+
+          def managed_original_parent_descriptor?(descriptor:, before:, implementation:, scope_ref:, **)
+            return false unless descriptor.is_a?(Hash) && descriptor[:schema_version] == 1 && descriptor[:scope_ref] == scope_ref
+            return false unless descriptor[:runtime].is_a?(Hash) && descriptor[:limits].is_a?(Hash)
+            return false unless %i[runtime limits execution_limits].all? { |key| descriptor[key] == implementation[key] }
+
+            manifest = descriptor[:manifest]
+            current = implementation[:manifest]
+            return false unless managed_original_parent_sources?(manifest: manifest, before: before)
+            return false unless %i[entry receiver method calling_convention dependencies].all? { |key| manifest[key] == current[key] }
+
+            require 'legion/extensions/exec/helpers/source_manifest'
+            source = Legion::Extensions::Exec::Helpers::SourceManifest.new(document: manifest)
+            source.valid?(limits: descriptor[:limits], adapter: descriptor[:runtime][:adapter]) &&
+              source.source_set_digest == descriptor[:source_set_digest] &&
+              source.implementation_digest(runtime: descriptor[:runtime]) == descriptor[:implementation_digest]
+          end
+
+          def managed_original_parent_sources?(manifest:, before:, **)
+            return false unless manifest.is_a?(Hash) && manifest[:entries].is_a?(Array) && manifest[:entries].all?(Hash)
+            return false unless manifest[:entries].map { |entry| entry[:path] }.sort == before.keys.sort
+
+            manifest[:entries].all? do |entry|
+              bytes = before[entry[:path]]
+              bytes && entry[:bytes] == bytes && entry[:byte_length] == bytes.bytesize && entry[:sha256] == Digest::SHA256.hexdigest(bytes)
+            end
+          end
+
+          def managed_original_parent_inputs?(control:, request:, **)
+            observations = control[:observations]
+            return false unless observations.is_a?(Array) && observations.any?
+
+            observations.all? do |observation|
+              observation.is_a?(Hash) && managed_reference_pair?(value: observation[:public_input_ref]) &&
+                managed_initial_material?(request: request, pair: observation[:public_input_ref], role: 'public_input') &&
+                observation[:execution_ref].is_a?(String) && !observation[:execution_ref].empty?
+            end
           end
 
           def managed_source_custody(identity:, **)
@@ -148,7 +224,7 @@ module Legion
             bytes if bytes.bytesize <= settings[:canary_limits][:input_bytes] && Digest::SHA256.hexdigest(bytes) == checksum
           end
 
-          def managed_source_projection(record:, before:, after:, changed:, candidate_digest:, implementation:, **)
+          def managed_source_projection(record:, before:, after:, changed:, candidate_digest:, implementation:, original_parent: nil, **)
             before_digests = before.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
             after_digests = after.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
             binding = record[:binding].merge(
@@ -158,8 +234,9 @@ module Legion
               source_snapshot: { source_digests: before_digests, target_path: changed,
                                  raw_target_sha256: before_digests.fetch(changed), raw_target_bytes: before.fetch(changed).bytesize }
             )
-            record.merge(binding: binding, candidate_sources: after.slice(changed),
-                         source_material: { before: before, after: after, implementation: implementation })
+            material = { before: before, after: after, implementation: implementation }
+            material[:original_parent] = original_parent if original_parent
+            record.merge(binding: binding, candidate_sources: after.slice(changed), source_material: material)
           end
         end
       end

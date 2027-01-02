@@ -165,7 +165,7 @@ module Legion
             loaded = self.class.loaded
             if loaded && loaded[:descriptor_ready] == true && loaded[:pid] == ::Process.pid && loaded[:reference] == state[:reference] &&
                loaded[:selection_id] == pointer&.[](:selection_id)
-              return :active
+              return state[:reference] ? :active : :baseline
             end
             return :baseline if pointer.nil? && !loaded&.dig(:loaded)
 
@@ -536,10 +536,11 @@ module Legion
             context_path = source_set_context_path
             unless pointer && pointer[:generation_id]
               baseline_paths = source_set_baseline_paths
-              return source_set_evidence(pointer: pointer, state: state, status: :baseline).merge(
+              result = source_set_evidence(pointer: pointer, state: state, status: :baseline).merge(
                 loaded: false, loaded_path: baseline_paths.fetch(context_path),
                 loaded_sha256: state[:source_digests][context_path], pid: ::Process.pid
               )
+              return load_original_parent_descriptor(result: result, pointer: pointer, state: state)
             end
 
             load_source_generation(pointer: pointer, state: state, selected_pointer: pointer)

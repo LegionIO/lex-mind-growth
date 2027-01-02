@@ -106,6 +106,11 @@ The existing rollback command can authenticate an original managed source archiv
 without a legacy Canary scope. It still requires the exact selected generation
 and LocalAdoption's original owner, parent and release checks.
 
+A restored baseline offers an inert execution descriptor only when the original
+control explicitly links its pre-admission implementation material and untouched
+source vector. Missing historical descriptors remain unavailable. Restoration
+never derives an executable parent by replacing bytes in the candidate descriptor.
+
 An enrollment's explicit generation route does not select an unspecified
 independent reviewer. Reviewers omitted by the caller remain dynamically routed
 by SSoT; existing explicit review determinations are preserved.
